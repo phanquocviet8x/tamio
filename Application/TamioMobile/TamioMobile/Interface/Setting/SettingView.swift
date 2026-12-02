@@ -357,6 +357,9 @@ struct SettingView: View {
                 }
             }
 
+            // MARK: Software Update
+            MobileUpdateSettingsSection()
+
             // MARK: About
             Section("About") {
                 NavigationLink {

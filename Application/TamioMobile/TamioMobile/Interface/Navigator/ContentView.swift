@@ -66,6 +66,11 @@ struct ContentView: View {
     @ObservedObject private var remoteStore = GhostRemoteStore.shared
     @ObservedObject private var monitors = MonitorCenter.shared
     @ObservedObject private var transfers = FileTransferManager.shared
+    @ObservedObject private var updateBadge = MobileUpdateBadgeStore.shared
+
+    private var updateBadgeCount: Int {
+        updateBadge.available == nil ? 0 : 1
+    }
 
     private var activeSessionCount: Int {
         terminals.terminals.count + remoteSessions.sessions.count + monitors.sessions.count + transfers.transfers.count
@@ -126,6 +131,7 @@ struct ContentView: View {
                 Tab("More", systemImage: "ellipsis.circle", value: AppRoute.more) {
                     NavigationStack { MoreView() }
                 }
+                .badge(updateBadgeCount)
             } else {
                 TabSection("Manage") {
                     Tab("Identities", systemImage: "key", value: AppRoute.identities) {
@@ -146,6 +152,7 @@ struct ContentView: View {
                     Tab("Settings", systemImage: "gearshape", value: AppRoute.settings) {
                         NavigationStack { SettingView() }
                     }
+                    .badge(updateBadgeCount)
                 }
 
                 if activeSessionCount > 0 {
@@ -206,6 +213,7 @@ struct ContentView: View {
                 .tag(AppRoute.sessions)
             NavigationStack { MoreView() }
                 .tabItem { Label("More", systemImage: "ellipsis.circle") }
+                .badge(updateBadgeCount)
                 .tag(AppRoute.more)
             NavigationStack { AssistantView() }
                 .tabItem { Label("Assistant", systemImage: "sparkles") }
@@ -226,7 +234,9 @@ struct ContentView: View {
                     Label("Ghost Remote", systemImage: "wifi").badge(remoteStore.pairedHosts.count).tag(AppRoute.ghostRemote)
                 }
                 Section {
-                    Label("Settings", systemImage: "gearshape").tag(AppRoute.settings)
+                    Label("Settings", systemImage: "gearshape")
+                        .badge(updateBadgeCount)
+                        .tag(AppRoute.settings)
                 }
             }
             .navigationTitle("Tamio")
@@ -463,6 +473,8 @@ struct MoreView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                MobileUpdateNoticeCard()
+
                 // 2x2 Quick Tool Tiles with native iOS 18+ Zoom transition
                 VStack(alignment: .leading, spacing: 10) {
                     sectionHeader("Manage")

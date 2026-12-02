@@ -19,6 +19,7 @@ import UIKit
 
 struct AboutView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var updateBadge = MobileUpdateBadgeStore.shared
     @State private var loveCount = 0
     @State private var showingWhatsNew = false
     @State private var copiedDiagnostics = false
@@ -90,6 +91,37 @@ struct AboutView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                Button {
+                    HapticsPreference.impact()
+                    MobileUpdateCenter.shared.checkNow()
+                } label: {
+                    HStack(spacing: 12) {
+                        AppleFeatureBadge(systemImage: "arrow.down.circle.fill", tint: .rxAccent, size: 30)
+                            .accessibilityHidden(true)
+
+                        Text("Software Update")
+                            .font(.body)
+                            .foregroundStyle(Color(uiColor: .label))
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+
+                        Spacer(minLength: 8)
+
+                        if let available = updateBadge.available {
+                            Text("v\(available)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(Color.rxAccent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.rxAccent.opacity(0.14), in: Capsule(style: .circular))
+                        }
 
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))

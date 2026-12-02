@@ -22,6 +22,7 @@
 		20B59378FFA0989450D0EAFD /* AssistantUI in Frameworks */ = {isa = PBXBuildFile; productRef = A58F501E4FBEB17B6A340A8D /* AssistantUI */; };
 		26461F21A6A78EB7B0772FA0 /* MobileHomeGlobeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7273F0D1CF600BE7EF3EB28 /* MobileHomeGlobeView.swift */; };
 		29E125DA41413236A4478919 /* TamioAssistant in Frameworks */ = {isa = PBXBuildFile; productRef = 2CA6F3F86519DC5DB04922A3 /* TamioAssistant */; };
+		2E37F15041992068A000C31E /* MobileUpdateCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6900EE8F068C88DEB708F1F9 /* MobileUpdateCenter.swift */; };
 		2E9E77CD312392010EB73993 /* KeyboardBarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 751C43259E0CCA342D3EFAB4 /* KeyboardBarStore.swift */; };
 		2F6327B957E22B5124DA9A17 /* SnippetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38D84A870D616452FBFA85B4 /* SnippetView.swift */; };
 		34158DDE28B52C4EAB1B79BC /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC856C5FF2A8CCA46A1DE701 /* TerminalView.swift */; };
@@ -160,6 +161,7 @@
 		5730A2E7A605BD59C14B9BCA /* LogRedirect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogRedirect.swift; sourceTree = "<group>"; };
 		6094102DDA369188B7AB4E64 /* TerminalSnippetSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSnippetSheet.swift; sourceTree = "<group>"; };
 		65075A1779401EEEF376382D /* PickMachineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickMachineView.swift; sourceTree = "<group>"; };
+		6900EE8F068C88DEB708F1F9 /* MobileUpdateCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileUpdateCenter.swift; sourceTree = "<group>"; };
 		6AF598C2E281C9697868C5C6 /* TamioMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TamioMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6EF4241321F7FA054A06E996 /* UIViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIViewController.swift; sourceTree = "<group>"; };
 		7349BE7DEA492FCB587BE49E /* TamioModule */ = {isa = PBXFileReference; lastKnownFileType = folder; name = TamioModule; path = ../../Foundation/TamioModule; sourceTree = SOURCE_ROOT; };
@@ -343,6 +345,7 @@
 				00376C3726FC4B078A5AE552 /* AgreementView.swift */,
 				EA04D6102BBF2D1161E9A113 /* AppleChrome.swift */,
 				D62132759EDA9D53C8FD2D8A /* LicenseView.swift */,
+				6900EE8F068C88DEB708F1F9 /* MobileUpdateCenter.swift */,
 				55250178314D28BA44B2C7D7 /* MobileWhatsNewSheet.swift */,
 			);
 			path = Generic;
@@ -748,6 +751,7 @@
 				FA5A1A8E8F08D0518F087410 /* MobileHomeOverviewDashboard.swift in Sources */,
 				6C832FD86818CC9C0A442329 /* MobileSSHFlightOverlay.swift in Sources */,
 				1EB33FAF0DDFDD7297F5F5B6 /* MobileTerminalLifecycle.swift in Sources */,
+				2E37F15041992068A000C31E /* MobileUpdateCenter.swift in Sources */,
 				717F4EC66929C82A190EA15A /* MobileWhatsNewSheet.swift in Sources */,
 				08BB76C8D795EBF5D6F339C9 /* MonitorView.swift in Sources */,
 				B7ED363D470AA0C5022B133A /* PickIdentityView.swift in Sources */,

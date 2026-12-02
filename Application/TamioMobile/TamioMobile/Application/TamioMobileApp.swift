@@ -58,6 +58,7 @@ struct TamioMobileApp: App {
         PortForwardBackend.shared.reportProblem = { UIBridge.presentError(with: $0) }
         NetworkPathWatcher.shared.start()
         BackgroundGraceController.install()
+        MobileUpdateCenter.shared.start()
 
         #if DEBUG
             Self.addPreviewServer()
@@ -161,11 +162,15 @@ struct TamioMobileApp: App {
                         }
                     }
             )
+            .mobileUpdateSheetHost()
             .onChange(of: scenePhase) { _, phase in
                 LiveStatusCenter.shared.setWindowVisible(phase == .active)
                 AppLockManager.shared.handleScenePhase(phase)
-                if phase == .active, MobileTerminalPreferences.autoReconnect {
-                    TerminalManager.shared.reconnectDroppedSessions()
+                if phase == .active {
+                    if MobileTerminalPreferences.autoReconnect {
+                        TerminalManager.shared.reconnectDroppedSessions()
+                    }
+                    MobileUpdateCenter.shared.checkInBackgroundIfStale()
                 }
                 SessionActivityController.shared.sync()
             }
@@ -175,7 +180,10 @@ struct TamioMobileApp: App {
     private func presentWhatsNewIfNeeded() {
         guard store.licenseAgreed, !showingAgreement, incomingBackup == nil else { return }
         #if DEBUG
-            guard ProcessInfo.processInfo.environment["TAMIO_PREVIEW_EDITOR"] == nil else { return }
+            let env = ProcessInfo.processInfo.environment
+            guard env["TAMIO_PREVIEW_EDITOR"] == nil,
+                  env["TAMIO_PREVIEW_IOS_UPDATE_STATE"] == nil
+            else { return }
         #endif
         guard WhatsNewStore.shouldPresent() else { return }
         showingWhatsNew = true
