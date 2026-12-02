@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.1"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,136 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "0.7.1",
+                releaseNotesURL: releaseNotesURL(for: "0.7.1"),
+                features: [
+                    WhatsNewFeature(
+                        id: "ios-more-home-log-polish",
+                        symbol: "doc.text.magnifyingglass",
+                        tint: .indigo,
+                        title: String(localized: "Polished More Hub, Home Cards & Log Viewer"),
+                        description: String(localized: "Redesigned More with a fleet & sync summary card and Ops Skills shortcut, rebuilt the diagnostic log viewer with session switching and level filters, gave Home server names a full-width row, and upgraded the 3D SSH flight HUD."),
+                        platform: .iOS
+                    ),
+                    WhatsNewFeature(
+                        id: "ios-software-update-ipa",
+                        symbol: "arrow.down.circle.fill",
+                        tint: .blue,
+                        title: String(localized: "Native Software Update & IPA Export"),
+                        description: String(localized: "Check GitHub Releases directly on iPhone and iPad with live download progress, SHA-256 verification, native Markdown release notes, and direct export to Files or Share Sheet for AltStore, SideStore, Feather, LiveContainer, and TrollStore."),
+                        platform: .iOS
+                    ),
+                    WhatsNewFeature(
+                        id: "macos-software-update-redesign",
+                        symbol: "arrow.down.circle.fill",
+                        tint: .blue,
+                        title: String(localized: "Redesigned Software Update & Reliable Restart"),
+                        description: String(localized: "Native styled release notes, a hero version-transition header, and a 3-step Download, Verify & Restart progress dock with background support — plus fixes for hanging on \"Preparing restart…\"."),
+                        platform: .macOS
+                    ),
+                    WhatsNewFeature(
+                        id: "macos-large-fleet-efficiency",
+                        symbol: "gauge.with.dots.needle.67percent",
+                        tint: .teal,
+                        title: String(localized: "Lower CPU & Smarter Polling for Large Fleets"),
+                        description: String(localized: "Capped concurrent background SSH sessions, adaptive polling intervals by fleet size and focus, shared Home/Monitor sessions, instant first-reading Home cards, and lightweight idle rendering."),
+                        platform: .macOS
+                    ),
+                    WhatsNewFeature(
+                        id: "bounded-ai-copilot-and-risk-fixes",
+                        symbol: "macwindow.on.rectangle",
+                        tint: .purple,
+                        title: String(localized: "Bounded AI Copilot Panels & Accurate Risk Grading"),
+                        description: String(localized: "Long multi-line SSH scripts now scroll cleanly inside live banners and approval cards without stretching floating windows or clipping buttons, and /dev/null redirections no longer trigger high-risk warnings."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "assistantkit-parity-and-optional-keys",
+                        symbol: "sparkles",
+                        tint: .orange,
+                        title: String(localized: "AssistantKit Full Parity & Optional Local Keys"),
+                        description: String(localized: "Unified macOS and iOS AI Assistant components under AssistantKit with Metal disintegration effects, custom Home sorting and Hide Offline, and optional API keys for Magpie and Ollama."),
+                        platform: .all
+                    ),
+                ]
+            ),
+            WhatsNewRelease(
+                version: "0.7.0",
+                releaseNotesURL: releaseNotesURL(for: "0.7.0"),
+                features: [
+                    WhatsNewFeature(
+                        id: "ios-software-update-ipa",
+                        symbol: "arrow.down.circle.fill",
+                        tint: .blue,
+                        title: String(localized: "Native Software Update & IPA Export"),
+                        description: String(localized: "Check GitHub Releases directly on iPhone and iPad with live download progress, SHA-256 verification, native Markdown release notes, and direct export to Files or Share Sheet for AltStore, SideStore, Feather, LiveContainer, and TrollStore."),
+                        platform: .iOS
+                    ),
+                    WhatsNewFeature(
+                        id: "macos-software-update-redesign",
+                        symbol: "arrow.down.circle.fill",
+                        tint: .blue,
+                        title: String(localized: "Redesigned Software Update & Reliable Restart"),
+                        description: String(localized: "Native styled release notes, a hero version-transition header, and a 3-step Download, Verify & Restart progress dock with background support — plus fixes for hanging on \"Preparing restart…\"."),
+                        platform: .macOS
+                    ),
+                    WhatsNewFeature(
+                        id: "macos-large-fleet-efficiency",
+                        symbol: "gauge.with.dots.needle.67percent",
+                        tint: .teal,
+                        title: String(localized: "Lower CPU & Smarter Polling for Large Fleets"),
+                        description: String(localized: "Capped concurrent background SSH sessions, adaptive polling intervals by fleet size and focus, shared Home/Monitor sessions, instant first-reading Home cards, and lightweight idle rendering."),
+                        platform: .macOS
+                    ),
+                    WhatsNewFeature(
+                        id: "bounded-ai-copilot-and-risk-fixes",
+                        symbol: "macwindow.on.rectangle",
+                        tint: .purple,
+                        title: String(localized: "Bounded AI Copilot Panels & Accurate Risk Grading"),
+                        description: String(localized: "Long multi-line SSH scripts now scroll cleanly inside live banners and approval cards without stretching floating windows or clipping buttons, and /dev/null redirections no longer trigger high-risk warnings."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "assistantkit-parity-and-optional-keys",
+                        symbol: "sparkles",
+                        tint: .orange,
+                        title: String(localized: "AssistantKit Full Parity & Optional Local Keys"),
+                        description: String(localized: "Unified macOS and iOS AI Assistant components under AssistantKit with Metal disintegration effects, custom Home sorting and Hide Offline, and optional API keys for Magpie and Ollama."),
+                        platform: .all
+                    ),
+                ]
+            ),
+            WhatsNewRelease(
+                version: "0.6.0",
+                releaseNotesURL: releaseNotesURL(for: "0.6.0"),
+                features: [
+                    WhatsNewFeature(
+                        id: "custom-sorting-hide-offline",
+                        symbol: "line.3.horizontal.decrease.circle.fill",
+                        tint: .blue,
+                        title: String(localized: "Custom Server Sorting & Hide Offline"),
+                        description: String(localized: "Reorder Home server cards by drag-and-drop, sort by Online First, Name, CPU, Memory, or Load, and hide offline hosts with a live hidden-count badge and one-tap restore."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "metal-disintegration-fx",
+                        symbol: "sparkles",
+                        tint: .purple,
+                        title: String(localized: "Metal GPU Fluid Disintegration Animation"),
+                        description: String(localized: "Deleting AI conversations or messages now plays a 2D Stable Fluids Metal particle disintegration effect with gentle haptics, respecting Reduce Motion."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "smoother-home-and-assistantkit",
+                        symbol: "gauge.with.needle.fill",
+                        tint: .teal,
+                        title: String(localized: "Standalone AssistantKit & Faster Home Dashboard"),
+                        description: String(localized: "Extracted the AI Assistant engine into Packages/AssistantKit, reduced Home card live subscriptions to one per card, and fixed overlapping AI History swipe cards on iOS."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "0.5.0",
                 releaseNotesURL: releaseNotesURL(for: "0.5.0"),

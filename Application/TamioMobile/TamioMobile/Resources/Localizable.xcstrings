@@ -88970,6 +88970,618 @@
           }
         }
       }
+    },
+    "Polished More Hub, Home Cards & Log Viewer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Polished More Hub, Home Cards & Log Viewer"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「その他」ハブ・ホームカード・ログビューアを刷新"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "더보기 허브, 홈 카드 및 진단 로그 뷰어 개선"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新更多页、首页卡片与诊断日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新更多頁、首頁卡片與診斷日誌"
+          }
+        }
+      }
+    },
+    "Redesigned More with a fleet & sync summary card and Ops Skills shortcut, rebuilt the diagnostic log viewer with session switching and level filters, gave Home server names a full-width row, and upgraded the 3D SSH flight HUD." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redesigned More with a fleet & sync summary card and Ops Skills shortcut, rebuilt the diagnostic log viewer with session switching and level filters, gave Home server names a full-width row, and upgraded the 3D SSH flight HUD."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「その他」タブにフリート・同期サマリーカードと運用スキルへの近道を追加し、セッション切替とレベル絞り込みを備えた診断ログビューアを刷新。ホームのサーバー名を全幅行にし、3D SSH フライト HUD も強化しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "더보기 탭에 플릿·동기화 요약 카드와 운영 스킬 바로가기를 추가하고, 세션 전환과 레벨 필터를 지원하는 진단 로그 뷰어를 새로 만들었으며, 홈 서버 이름을 전체 너비 행으로 배치하고 3D SSH 비행 HUD를 개선했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重构「更多」页面并新增集群同步概览卡片与运维技能入口，使用原生 SwiftUI 重建诊断日志查看器（支持会话切换与级别筛选），首页服务器名称独立整行展示，并升级 3D SSH 飞行 HUD 视觉效果。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重構「更多」頁面並新增叢集同步概覽卡片與維運技能入口，使用原生 SwiftUI 重建診斷日誌檢視器（支援工作階段切換與等級篩選），首頁伺服器名稱獨立整行顯示，並升級 3D SSH 飛行 HUD 視覺效果。"
+          }
+        }
+      }
+    },
+    "Native Software Update & IPA Export" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Native Software Update & IPA Export"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネイティブソフトウェアアップデートと IPA 書き出し"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네이티브 소프트웨어 업데이트 및 IPA 내보내기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生软件更新与 IPA 自签导出"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生軟體更新與 IPA 自簽匯出"
+          }
+        }
+      }
+    },
+    "Check GitHub Releases directly on iPhone and iPad with live download progress, SHA-256 verification, native Markdown release notes, and direct export to Files or Share Sheet for AltStore, SideStore, Feather, LiveContainer, and TrollStore." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check GitHub Releases directly on iPhone and iPad with live download progress, SHA-256 verification, native Markdown release notes, and direct export to Files or Share Sheet for AltStore, SideStore, Feather, LiveContainer, and TrollStore."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone や iPad から GitHub Releases の新バージョンを直接確認でき、リアルタイム進捗・SHA-256 検証・ネイティブ Markdown リリースノートに対応。AltStore、SideStore、Feather、LiveContainer、TrollStore 向けにファイルや共有シートへ直接書き出せます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone과 iPad에서 GitHub Releases 새 버전을 바로 확인하고 실시간 다운로드 진행률, SHA-256 검증, 네이티브 Markdown 릴리스 노트를 제공하며 AltStore, SideStore, Feather, LiveContainer, TrollStore용으로 파일 앱이나 공유 시트로 바로 내보낼 수 있습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 iPhone 与 iPad 上直接检测 GitHub Releases 新版本，支持实时下载进度、SHA-256 校验、原生 Markdown 更新说明，以及一键导出至「文件」或分享面板以配合 AltStore、SideStore、Feather、LiveContainer 与 TrollStore 自签安装。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 iPhone 與 iPad 上直接檢查 GitHub Releases 新版本，支援即時下載進度、SHA-256 驗證、原生 Markdown 更新說明，並可一鍵匯出至「檔案」或分享面板以配合 AltStore、SideStore、Feather、LiveContainer 與 TrollStore 自簽安裝。"
+          }
+        }
+      }
+    },
+    "Redesigned Software Update & Reliable Restart" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redesigned Software Update & Reliable Restart"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ソフトウェアアップデート画面の刷新と確実な再起動"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새롭게 단장한 소프트웨어 업데이트 및 안정적인 재시작"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新软件更新界面与可靠重启"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全新軟體更新介面與可靠重啟"
+          }
+        }
+      }
+    },
+    "Native styled release notes, a hero version-transition header, and a 3-step Download, Verify & Restart progress dock with background support — plus fixes for hanging on \"Preparing restart…\"." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Native styled release notes, a hero version-transition header, and a 3-step Download, Verify & Restart progress dock with background support — plus fixes for hanging on \"Preparing restart…\"."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネイティブ書式のリリースノート、バージョン移行ヘッダー、バックグラウンド対応の3段階（ダウンロード・検証・再起動）進捗ドックを導入し、「再起動を準備中…」で停止する不具合を修正しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네이티브 스타일 릴리스 노트, 버전 전환 헤더, 백그라운드 진행을 지원하는 3단계(다운로드·검증·재시작) 진행 독을 도입하고 \"재시작 준비 중…\"에서 멈추던 문제를 해결했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "升级为原生排版发布说明、版本过渡头部卡片以及支持后台继续的 3 步下载/校验/重启进度底座，同时修复更新过程中卡在「正在准备重启…」的问题。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "升級為原生排版發佈說明、版本過渡標頭卡片以及支援背景繼續的 3 步下載/驗證/重啟進度底座，同時修復更新過程中卡在「正在準備重新啟動…」的問題。"
+          }
+        }
+      }
+    },
+    "Lower CPU & Smarter Polling for Large Fleets" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lower CPU & Smarter Polling for Large Fleets"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大規模フリート向けの低 CPU 負荷と適応ポーリング"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대규모 플릿을 위한 낮은 CPU 사용량 및 스마트 폴링"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大规模集群更低 CPU 占用与智能轮询"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大規模叢集更低 CPU 佔用與智慧輪詢"
+          }
+        }
+      }
+    },
+    "Capped concurrent background SSH sessions, adaptive polling intervals by fleet size and focus, shared Home/Monitor sessions, instant first-reading Home cards, and lightweight idle rendering." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capped concurrent background SSH sessions, adaptive polling intervals by fleet size and focus, shared Home/Monitor sessions, instant first-reading Home cards, and lightweight idle rendering."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンド SSH 同時接続数の上限設定、台数やフォーカスに応じたポーリング間隔の適応化、ホームとモニターのセッション共有、初回取得時の即時表示、待機時の軽量描画を実装しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "백그라운드 동시 SSH 세션 수를 제한하고 서버 수와 앱 포커스에 따라 폴링 주기를 자동 조절하며, 홈과 모니터 간 세션을 공유해 첫 측정값을 즉시 표시하고 유휴 시 렌더링 부하를 줄였습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "限制后台并发 SSH 会话数并按节点规模与窗口聚焦动态调整轮询间隔，首页与监控共享实时会话，首帧读数到达即展示，并大幅降低静止状态下的界面开销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "限制背景並發 SSH 工作階段數並依節點規模與視窗聚焦動態調整輪詢間隔，首頁與監控共享即時工作階段，首筆讀數到達即顯示，並大幅降低靜止狀態下的介面開銷。"
+          }
+        }
+      }
+    },
+    "Bounded AI Copilot Panels & Accurate Risk Grading" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bounded AI Copilot Panels & Accurate Risk Grading"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI コパイロットの表示高さ制御と正確なリスク判定"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 코파일럿 패널 높이 제한 및 정확한 위험 등급 분류"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 悬浮窗自适应限高与更精准的风险分级"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 懸浮視窗自適應限高與更精準的風險分級"
+          }
+        }
+      }
+    },
+    "Long multi-line SSH scripts now scroll cleanly inside live banners and approval cards without stretching floating windows or clipping buttons, and /dev/null redirections no longer trigger high-risk warnings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Long multi-line SSH scripts now scroll cleanly inside live banners and approval cards without stretching floating windows or clipping buttons, and /dev/null redirections no longer trigger high-risk warnings."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "複数行の長い SSH スクリプトもライブバナーや承認カード内で快適にスクロールでき、フローティングウィンドウの崩れやボタン切れを防止。/dev/null へのリダイレクトによる高リスク誤判定も修正しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "긴 여러 줄 SSH 스크립트도 라이브 배너와 승인 카드 안에서 깔끔하게 스크롤되어 플로팅 창이 늘어나거나 버튼이 잘리지 않으며, /dev/null 리다이렉션의 고위험 오탐도 수정했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长多行 SSH 脚本现可在实时条带与审批卡片内限高滚动，不再撑爆悬浮窗或截断审批按钮；同时排除 /dev/null 重定向，避免触发高危误报。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "長多行 SSH 腳本現可在即時橫幅與審批卡片內限高捲動，不再撐爆懸浮視窗或截斷審批按鈕；同時排除 /dev/null 重新導向，避免觸發高風險誤報。"
+          }
+        }
+      }
+    },
+    "AssistantKit Full Parity & Optional Local Keys" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit Full Parity & Optional Local Keys"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit の完全パリティとローカル API キー任意化"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit 양 플랫폼 완전 정렬 및 로컬 API 키 선택 입력"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit 双端全对齐与本地免填密钥"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit 雙端全對齊與本機免填金鑰"
+          }
+        }
+      }
+    },
+    "Unified macOS and iOS AI Assistant components under AssistantKit with Metal disintegration effects, custom Home sorting and Hide Offline, and optional API keys for Magpie and Ollama." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unified macOS and iOS AI Assistant components under AssistantKit with Metal disintegration effects, custom Home sorting and Hide Offline, and optional API keys for Magpie and Ollama."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit で macOS と iOS の AI アシスタント UI を統一し、Metal 粒子消散エフェクト、ホームのカスタム並び替え・オフライン非表示、Magpie と Ollama での API キー任意入力に対応しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit 아래 macOS와 iOS AI 어시스턴트 UI를 완전히 통일하고, Metal 입자 소멸 효과, 홈 사용자 지정 정렬 및 오프라인 숨기기, Magpie·Ollama의 API 키 선택 입력을 지원합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 AssistantKit 下全面对齐 macOS 与 iOS 的 AI 助手界面组件，支持 Metal 流沙消散动效、首页自定义排序与隐藏离线节点，以及 Magpie 与 Ollama 免填 API Key。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 AssistantKit 下全面對齊 macOS 與 iOS 的 AI 助理介面元件，支援 Metal 流沙消散動效、首頁自訂排序與隱藏離線節點，以及 Magpie 與 Ollama 免填 API Key。"
+          }
+        }
+      }
+    },
+    "Custom Server Sorting & Hide Offline" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Server Sorting & Hide Offline"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバーのカスタム並び替えとオフライン非表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "서버 사용자 지정 정렬 및 오프라인 숨기기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义服务器排序与隐藏离线节点"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自訂伺服器排序與隱藏離線節點"
+          }
+        }
+      }
+    },
+    "Reorder Home server cards by drag-and-drop, sort by Online First, Name, CPU, Memory, or Load, and hide offline hosts with a live hidden-count badge and one-tap restore." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reorder Home server cards by drag-and-drop, sort by Online First, Name, CPU, Memory, or Load, and hide offline hosts with a live hidden-count badge and one-tap restore."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ホームのサーバーカードをドラッグ＆ドロップで並び替えたり、オンライン優先・名前・CPU・メモリ・負荷でソート可能。オフラインホストを非表示にして件数バッジからワンタップで復元できます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "홈 서버 카드를 드래그 앤 드롭으로 재정렬하고 온라인 우선, 이름, CPU, 메모리, 부하순으로 정렬할 수 있으며, 오프라인 호스트를 숨기고 배지에서 원탭으로 복원할 수 있습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持拖拽自定义首页服务器顺序，按在线优先、名称、CPU、内存或负载排序，并可一键隐藏离线主机、查看隐藏数量徽章与快速恢复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支援拖曳自訂首頁伺服器順序，依線上優先、名稱、CPU、記憶體或負載排序，並可一鍵隱藏離線主機、檢視隱藏數量徽章與快速恢復。"
+          }
+        }
+      }
+    },
+    "Metal GPU Fluid Disintegration Animation" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal GPU Fluid Disintegration Animation"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal GPU 流体・粒子消散アニメーション"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal GPU 유체 입자 소멸 애니메이션"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal GPU 流体流沙消散动效"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal GPU 流體流沙消散動效"
+          }
+        }
+      }
+    },
+    "Deleting AI conversations or messages now plays a 2D Stable Fluids Metal particle disintegration effect with gentle haptics, respecting Reduce Motion." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting AI conversations or messages now plays a 2D Stable Fluids Metal particle disintegration effect with gentle haptics, respecting Reduce Motion."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI の会話やメッセージを削除する際、2D Stable Fluids による Metal 粒子消散エフェクトと繊細な触覚フィードバックを再生します（視差効果を減らす設定に準拠）。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 대화나 메시지를 삭제할 때 2D Stable Fluids 기반 Metal 입자 소멸 효과와 부드러운 햅틱을 재생하며, 동작 줄이기 설정을 존중합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 AI 对话或消息时呈现基于 2D Stable Fluids 的 Metal 粒子流沙消散动效与细腻触觉反馈，并遵循系统减弱动态效果设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除 AI 對話或訊息時呈現基於 2D Stable Fluids 的 Metal 粒子流沙消散動效與細膩觸覺回饋，並遵循系統減少動態效果設定。"
+          }
+        }
+      }
+    },
+    "Standalone AssistantKit & Faster Home Dashboard" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standalone AssistantKit & Faster Home Dashboard"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立した AssistantKit とより高速なホームダッシュボード"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "독립형 AssistantKit 및 더 빨라진 홈 대시보드"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立 AssistantKit 与更流畅的首页仪表盘"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "獨立 AssistantKit 與更流暢的首頁儀表板"
+          }
+        }
+      }
+    },
+    "Extracted the AI Assistant engine into Packages/AssistantKit, reduced Home card live subscriptions to one per card, and fixed overlapping AI History swipe cards on iOS." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Extracted the AI Assistant engine into Packages/AssistantKit, reduced Home card live subscriptions to one per card, and fixed overlapping AI History swipe cards on iOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI アシスタントエンジンを独立パッケージ Packages/AssistantKit に切り出し、ホームカードのライブ購読を1カード1本に集約。iOS の AI 履歴スワイプ時のカード重なりも修正しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 어시스턴트 엔진을 독립 패키지 Packages/AssistantKit으로 분리하고 홈 카드 실시간 구독을 카드당 하나로 통합했으며, iOS AI 기록 스와이프 카드 겹침 문제를 수정했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 AI 助手核心引擎抽离至独立包 Packages/AssistantKit，把首页每张卡片的实时状态订阅合并为 1 路，并修复 iOS 端 AI 历史卡片滑动重叠问题。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將 AI 助理核心引擎抽離至獨立套件 Packages/AssistantKit，把首頁每張卡片的即時狀態訂閱合併為 1 路，並修復 iOS 端 AI 歷史卡片滑動重疊問題。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
