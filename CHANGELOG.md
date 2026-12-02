@@ -13,6 +13,9 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Fixed
+- **Fixed macOS Private Cloud Compute entitlement detection always reporting missing entitlement.** `Packages/AssistantKit` now checks the running macOS process's actual code-signature entitlements via `SecTaskCopyValueForEntitlement` (falling back to `Contents/embedded.provisionprofile` instead of `Contents/Resources/`), and explicitly treats simulator builds as unsupported.
+
 ## [0.7.1] - 2026-12-02
 
 ### Changed
