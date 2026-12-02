@@ -63,6 +63,7 @@ final class MacTerminalAIFloatingController: NSObject, ObservableObject, NSWindo
         if let existing = panel {
             existing.title = String(localized: "SSH AI Copilot — \(context.displayName)")
             if let hosting = existing.contentView?.subviews.compactMap({ $0 as? NSHostingView<AnyView> }).first {
+                hosting.sizingOptions = []
                 hosting.rootView = AnyView(rootView)
             } else {
                 installContent(rootView, in: existing)
@@ -130,13 +131,17 @@ final class MacTerminalAIFloatingController: NSObject, ObservableObject, NSWindo
     }
 
     private func installContent<V: View>(_ view: V, in target: NSPanel) {
-        let container = NSView(frame: target.contentRect(forFrameRect: target.frame))
+        let contentSize = target.contentRect(forFrameRect: target.frame).size
+        let container = NSView(frame: NSRect(origin: .zero, size: contentSize))
         container.autoresizingMask = [.width, .height]
 
         let backdrop = Mac.makeBackdrop(frame: container.bounds)
         container.addSubview(backdrop)
 
         let hosting = NSHostingView(rootView: AnyView(view))
+        // Keep AppKit in charge of the floating panel's frame so tall commands
+        // or approval cards never stretch the window beyond its bounds.
+        hosting.sizingOptions = []
         hosting.frame = container.bounds
         hosting.autoresizingMask = [.width, .height]
         container.addSubview(hosting)
@@ -208,6 +213,7 @@ struct MacTerminalAIPanel: View {
 
             if !assistant.isReadyToChat {
                 configureProviderState
+                    .layoutPriority(-1)
             } else {
                 subControlBar
 
@@ -217,6 +223,7 @@ struct MacTerminalAIPanel: View {
 
                 if !hasContent {
                     emptyQuickActions
+                        .layoutPriority(-1)
                 } else {
                     AssistantTranscriptView(
                         assistant: assistant,
@@ -245,6 +252,7 @@ struct MacTerminalAIPanel: View {
                             pendingAttachments = attachments
                         }
                     )
+                    .layoutPriority(-1)
                 }
 
                 UnifiedComposerView(
@@ -269,8 +277,10 @@ struct MacTerminalAIPanel: View {
                 )
                 .frame(maxWidth: presentation == .floating ? 820 : .infinity)
                 .padding(isCompactLayout ? 10 : 14)
+                .frame(maxWidth: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) {
             if let toastMessage {
                 Text(toastMessage)
@@ -608,12 +618,14 @@ private struct MacLiveSSHOperationStripHost: View {
     @State private var livePulse = false
 
     var body: some View {
-        let activeOp = session.activeSSHOperation
+        // Hide while awaiting approval: the command is not executing yet and is
+        // already presented in the in-place approval card below.
+        let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeSSHOperation
         Group {
             if let op = activeOp {
                 let stripBackground: Color = Color.accentColor.opacity(0.08)
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         ZStack {
                             if !reduceMotion && scenePhase == .active {
                                 Circle()
@@ -633,6 +645,7 @@ private struct MacLiveSSHOperationStripHost: View {
                                 .frame(width: 7, height: 7)
                         }
                         .frame(width: 14, height: 14)
+                        .padding(.top, 1)
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
@@ -646,14 +659,18 @@ private struct MacLiveSSHOperationStripHost: View {
                                 }
                             }
                             if let cmd = op.command, !cmd.isEmpty {
-                                Text("$ \(cmd)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.rxInk)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                AssistantBoundedScrollView(maxHeight: 68) {
+                                    Text("$ \(cmd)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.rxInk)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .help("$ \(cmd)")
                             }
                         }
-
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

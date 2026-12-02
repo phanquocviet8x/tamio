@@ -824,6 +824,7 @@ public struct AssistantMacView<
                         composerFocused = true
                     }
                 )
+                .layoutPriority(-1)
 
                 composerDock
             }
@@ -1018,10 +1019,10 @@ private struct AssistantMacLiveOperationStrip: View {
     @State private var pulse = false
 
     var body: some View {
-        let activeOp = session.activeOperation
+        let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeOperation
         Group {
             if let op = activeOp {
-                HStack(spacing: 9) {
+                HStack(alignment: .top, spacing: 9) {
                     ZStack {
                         if !reduceMotion && scenePhase == .active {
                             Circle()
@@ -1041,28 +1042,37 @@ private struct AssistantMacLiveOperationStrip: View {
                             .frame(width: 7, height: 7)
                     }
                     .frame(width: 14, height: 14)
+                    .padding(.top, 1)
 
                     Text(op.title)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(theme.accentColor)
+                        .fixedSize()
+                        .padding(.top, 1)
 
                     if let target = op.targets.first {
                         Text(op.targets.count > 1 ? "\(target) +\(op.targets.count - 1)" : target)
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                     }
 
                     if let cmd = op.command, !cmd.isEmpty {
-                        Text("$ \(cmd)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                        AssistantBoundedScrollView(maxHeight: 48, showsIndicators: false) {
+                            Text("$ \(cmd)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .help("$ \(cmd)")
+                    } else {
+                        Spacer(minLength: 0)
                     }
-
-                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)

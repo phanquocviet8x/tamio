@@ -787,11 +787,11 @@ public struct AssistantIOSLiveOperationStrip: View {
     }
 
     public var body: some View {
-        let activeOp = session.activeOperation
+        let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeOperation
         Group {
             if let op = activeOp {
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         ZStack {
                             if !reduceMotion && scenePhase == .active {
                                 Circle()
@@ -811,6 +811,7 @@ public struct AssistantIOSLiveOperationStrip: View {
                                 .frame(width: 7, height: 7)
                         }
                         .frame(width: 14, height: 14)
+                        .padding(.top, 1)
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
@@ -824,10 +825,13 @@ public struct AssistantIOSLiveOperationStrip: View {
                                 }
                             }
                             if let cmd = op.command, !cmd.isEmpty {
-                                Text("$ \(cmd)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                AssistantBoundedScrollView(maxHeight: 60) {
+                                    Text("$ \(cmd)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
 

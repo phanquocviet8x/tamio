@@ -126,10 +126,13 @@ public struct ToolApprovalCardView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.primary.opacity(0.06), in: Capsule())
-                    Text(reason)
-                        .font(compact ? .caption : .callout)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AssistantBoundedScrollView(maxHeight: compact ? 54 : 72, showsIndicators: false) {
+                        Text(reason)
+                            .font(compact ? .caption : .callout)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
 
@@ -157,7 +160,7 @@ public struct ToolApprovalCardView: View {
             // Scrollable Command / Parameter Detail Block (bounded height, never truncated)
             let trimmedDetail = request.detail.trimmingCharacters(in: .whitespacesAndNewlines)
             if showRawArguments {
-                ScrollView {
+                AssistantBoundedScrollView(maxHeight: compact ? 150 : 210) {
                     Text(request.argumentsJSON)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.primary)
@@ -166,7 +169,6 @@ public struct ToolApprovalCardView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                 }
-                .frame(maxHeight: compact ? 150 : 210)
                 .background(
                     Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -176,7 +178,7 @@ public struct ToolApprovalCardView: View {
                         .strokeBorder(riskTint.opacity(0.22), lineWidth: 0.5)
                 )
             } else if !trimmedDetail.isEmpty || !extraArgumentRows.isEmpty {
-                ScrollView {
+                AssistantBoundedScrollView(maxHeight: compact ? 150 : 210) {
                     VStack(alignment: .leading, spacing: 8) {
                         if !trimmedDetail.isEmpty {
                             Text(trimmedDetail)
@@ -210,7 +212,6 @@ public struct ToolApprovalCardView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: compact ? 150 : 210)
                 .background(
                     Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.045),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)

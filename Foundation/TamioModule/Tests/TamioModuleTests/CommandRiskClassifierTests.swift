@@ -18,6 +18,8 @@ final class CommandRiskClassifierTests: XCTestCase {
             "ss -tulpn | grep :443",
             "git status && git log -n 5",
             "cat /proc/meminfo | head -n 10",
+            "find /etc -name '*.conf' 2>/dev/null",
+            "command -v lsusb >/dev/null && lsusb 2>/dev/null",
         ]
         for cmd in safe {
             let result = CommandRiskClassifier.classify(command: cmd)
@@ -33,6 +35,7 @@ final class CommandRiskClassifierTests: XCTestCase {
             "docker compose up -d",
             "git pull origin main",
             "rm /tmp/old.log",
+            "cat > ~/probe.sh <<'EOF'\n#!/bin/bash\nlsusb 2>/dev/null\nEOF",
         ]
         for cmd in mods {
             let result = CommandRiskClassifier.classify(command: cmd)
@@ -56,6 +59,9 @@ final class CommandRiskClassifierTests: XCTestCase {
             "chmod -R 777 /etc",
             "docker system prune -af",
             "git reset --hard HEAD~3",
+            "echo '127.0.0.1 evil' >> /etc/hosts",
+            "echo x > /dev/sda",
+            "echo x > /dev/nullify",
         ]
         for cmd in dangerous {
             let result = CommandRiskClassifier.classify(command: cmd)

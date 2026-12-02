@@ -56,6 +56,7 @@ struct TerminalAICopilotSheet: View {
 
                     if !hasContent {
                         emptyQuickActions
+                            .layoutPriority(-1)
                     } else {
                         AssistantTranscriptView(
                             assistant: assistant,
@@ -86,6 +87,7 @@ struct TerminalAICopilotSheet: View {
                                 pendingAttachments = attachments
                             }
                         )
+                        .layoutPriority(-1)
                     }
 
                     MobileLiveSSHOperationStripHost(session: session)
@@ -331,12 +333,12 @@ private struct MobileLiveSSHOperationStripHost: View {
     @State private var livePulse = false
 
     var body: some View {
-        let activeOp = session.activeSSHOperation
+        let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeSSHOperation
         Group {
             if let op = activeOp {
                 let stripBg: Color = Color.accentColor.opacity(0.08)
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         ZStack {
                             if !reduceMotion && scenePhase == .active {
                                 Circle()
@@ -356,6 +358,7 @@ private struct MobileLiveSSHOperationStripHost: View {
                                 .frame(width: 7, height: 7)
                         }
                         .frame(width: 14, height: 14)
+                        .padding(.top, 1)
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
@@ -369,14 +372,16 @@ private struct MobileLiveSSHOperationStripHost: View {
                                 }
                             }
                             if let cmd = op.command, !cmd.isEmpty {
-                                Text("$ \(cmd)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                AssistantBoundedScrollView(maxHeight: 60) {
+                                    Text("$ \(cmd)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                         }
-
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)

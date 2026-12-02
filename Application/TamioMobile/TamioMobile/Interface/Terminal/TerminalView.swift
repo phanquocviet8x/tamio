@@ -18,6 +18,7 @@
 import MachineStatusView
 import SwiftUI
 import TamioAssistant
+import TamioAssistantUI
 import TamioDesign
 import TamioModule
 import TamioTerminal
@@ -870,7 +871,11 @@ private struct MobileTerminalLiveAIBannerHost: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activeOperation: AssistantActivitySummary.SSHOperation? {
-        guard let op = assistant.activeSession.activeSSHOperation else { return nil }
+        let session = assistant.activeSession
+        if session.approvalGate.hasPendingRequest && showsAICopilot {
+            return nil
+        }
+        guard let op = session.activeSSHOperation else { return nil }
         if activeContext.remoteType == .machine, activeContext.machine.isNotPlaceholder() {
             if op.hosts.isEmpty || op.hosts.contains(activeContext.machine.name) || op.hosts.contains(String(localized: "All Hosts")) {
                 return op
@@ -902,7 +907,7 @@ private struct MobileTerminalLiveAIBanner: View {
 
     var body: some View {
         let bannerBg: Color = Color.accentColor.opacity(0.14)
-        return HStack(spacing: 8) {
+        return HStack(alignment: .top, spacing: 8) {
             ZStack {
                 if !reduceMotion && scenePhase == .active {
                     Circle()
@@ -922,10 +927,12 @@ private struct MobileTerminalLiveAIBanner: View {
                     .frame(width: 7, height: 7)
             }
             .frame(width: 14, height: 14)
+            .padding(.top, 2)
 
             Image(systemName: "sparkles")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
+                .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(String(localized: "AI running on SSH:"))
@@ -933,24 +940,30 @@ private struct MobileTerminalLiveAIBanner: View {
                     .foregroundStyle(.primary)
 
                 if let cmd = operation.command, !cmd.isEmpty {
-                    Text("$ \(cmd)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AssistantBoundedScrollView(maxHeight: 44, showsIndicators: false) {
+                        Text("$ \(cmd)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } else if let reason = operation.reason, !reason.isEmpty {
-                    Text(reason)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AssistantBoundedScrollView(maxHeight: 44, showsIndicators: false) {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
-
-            Spacer(minLength: 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(String(localized: "Inspect"), action: onInspect)
                 .font(.caption2.weight(.semibold))
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
+                .fixedSize()
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(Color.accentColor.opacity(0.16), in: Capsule())

@@ -451,6 +451,7 @@ struct MacAssistantView: View {
                         pendingAttachments = attachments
                     }
                 )
+                .layoutPriority(-1)
 
                 composerDock
             }
@@ -709,10 +710,10 @@ private struct MacAssistantLiveSSHStrip: View {
     @State private var pulse = false
 
     var body: some View {
-        let activeOp = session.activeSSHOperation
+        let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeSSHOperation
         Group {
             if let op = activeOp {
-                HStack(spacing: 9) {
+                HStack(alignment: .top, spacing: 9) {
                     ZStack {
                         if !reduceMotion && scenePhase == .active {
                             Circle()
@@ -732,28 +733,37 @@ private struct MacAssistantLiveSSHStrip: View {
                             .frame(width: 7, height: 7)
                     }
                     .frame(width: 14, height: 14)
+                    .padding(.top, 1)
 
                     Text("Running on SSH")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.rxAccent)
+                        .fixedSize()
+                        .padding(.top, 1)
 
                     if let host = op.hosts.first {
                         Text(op.hosts.count > 1 ? "\(host) +\(op.hosts.count - 1)" : host)
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(.rxInkSecondary)
+                            .fixedSize()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                     }
 
                     if let cmd = op.command, !cmd.isEmpty {
-                        Text("$ \(cmd)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.rxInk)
-                            .lineLimit(1)
+                        AssistantBoundedScrollView(maxHeight: 48, showsIndicators: false) {
+                            Text("$ \(cmd)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.rxInk)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .help("$ \(cmd)")
+                    } else {
+                        Spacer(minLength: 0)
                     }
-
-                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)

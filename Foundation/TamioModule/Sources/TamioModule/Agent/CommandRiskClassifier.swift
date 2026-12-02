@@ -90,7 +90,7 @@ public enum CommandRiskClassifier {
         if matches(trimmed, pattern: #"(?i)\b(?:drop\s+(?:database|table|schema)|truncate\s+table)\b"#) {
             raise(.destructive, String(localized: "Drops or truncates database data"))
         }
-        if matches(trimmed, pattern: #"(?:>>?|tee\s+(?:-a\s+)?)\s*/(?:etc|boot|dev)/"#) {
+        if matches(trimmed, pattern: #"(?:>>?|tee\s+(?:-a\s+)?)\s*(?:/(?:etc|boot)/|/dev/(?!(?:null|stdout|stderr)(?:[\s;&|)\n"']|$)))"#) {
             raise(.destructive, String(localized: "Writes directly to system configuration or device"))
         }
         if matches(trimmed, pattern: #"\b(?:sed\s+-i|perl\s+-pi|chmod|chown|mv|cp|rm|truncate|cat\s*>)\b[^\n]*(?:/etc/ssh/sshd_config|/etc/sudoers|/etc/fstab|/etc/shadow|/etc/passwd)"#) {
@@ -495,10 +495,10 @@ public enum CommandRiskClassifier {
     }
 
     private static func containsOutputRedirection(_ segment: String) -> Bool {
-        // Ignore stderr-to-stdout merges (2>&1) and /dev/null sinks.
+        // Ignore stderr-to-stdout merges (2>&1) and standard /dev/{null,stdout,stderr} sinks.
         let cleaned = segment
             .replacingOccurrences(of: #"\b2>&1\b"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?:\d?>|>>)\s*/dev/null"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?:(?:&|\d)?>|>>)\s*/dev/(?:null|stdout|stderr)(?=[\s;&|)\n"']|$)"#, with: "", options: .regularExpression)
         var inSingle = false
         var inDouble = false
         for c in cleaned {
