@@ -13,6 +13,9 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Changed
+- **Brought `Packages/AssistantKit` (`AssistantUI`) to full native macOS and iOS UI parity and optional API key support for Magpie and Ollama.** Replicated calibrated theme tokens, frosted card chrome, 160-entry LRU Markdown caching, timeline activity rows, inspectable error popovers, FlowDown composer and in-place approval cards, macOS master-detail providers and skills sheets, iOS Quick Add provider gallery, vendor-grouped searchable model pickers, reusable half-sheet copilot, and 322 five-language strings, keeping API key fields always visible and optional for Magpie and local providers.
+
 ### Fixed
 - **Home cards on macOS now show fresh readings as they arrive.** Connected servers leave the animated loading state on their first reading, and subsequent samples update metrics across Standard, Telemetry, Compact, and List styles.
 - **Reduced CPU usage and background SSH churn with large server fleets on macOS.** Background live status shares at most six concurrent SSH sessions, releases idle sockets between rounds, shares sessions between Home cards and open monitors, and spaces routine polls adaptively by fleet size and app focus (at least 15 seconds per host, 30 seconds active / 120 seconds inactive at 2-second login spacing for 60 servers) while prioritizing visible stale cards and explicit metrics requests.
