@@ -131,6 +131,7 @@ struct MainView: View {
                env["TAMIO_PREVIEW_TERMINAL"] != nil
                || env["TAMIO_PREVIEW_SETTINGS"] != nil
                || env["TAMIO_PREVIEW_MENUBAR"] != nil
+               || env["TAMIO_PREVIEW_UPDATE_STATE"] != nil
                || env["TAMIO_BENCH"] != nil
             {
                 return

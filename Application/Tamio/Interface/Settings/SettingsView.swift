@@ -646,13 +646,15 @@ private struct UpdateSettings: View {
             return "Checking GitHub Releases…"
         case let .available(release):
             return "Tamio \(release.version) is available."
-        case let .downloading(release, progress, _, _):
+        case let .downloading(release, progress, _, _, _):
             let pct = Int((progress * 100).rounded())
             return "Downloading Tamio \(release.version) (\(pct)%)…"
-        case let .installing(_, step):
-            return LocalizedStringKey(step)
+        case let .installing(_, stage):
+            return LocalizedStringKey(stage.title)
         case let .readyToRelaunch(release, _):
             return "Tamio \(release.version) is ready to install and relaunch."
+        case let .relaunching(release):
+            return "Restarting to install Tamio \(release.version)…"
         case .upToDate:
             return "Up to date (Tamio \(UpdateCenter.currentVersion))."
         case let .failed(message):
@@ -671,7 +673,7 @@ private struct UpdateSettings: View {
     private var statusTint: Color {
         switch center.state {
         case .upToDate: return .rxSuccess
-        case .available, .downloading, .installing, .readyToRelaunch: return .rxAccent
+        case .available, .downloading, .installing, .readyToRelaunch, .relaunching: return .rxAccent
         case .failed: return .rxDanger
         case .checking: return .rxInkSecondary
         case .idle: return center.available != nil ? .rxAccent : .rxInkTertiary
@@ -682,7 +684,7 @@ private struct UpdateSettings: View {
         switch center.state {
         case .readyToRelaunch: return "Install & Relaunch…"
         case .available: return "View Update…"
-        case .downloading, .installing: return "Show Progress…"
+        case .downloading, .installing, .relaunching: return "Show Progress…"
         default: return "Check for Updates…"
         }
     }
@@ -717,7 +719,7 @@ private struct UpdateSettings: View {
                             .foregroundStyle(.rxInk)
                     }
                     HelpText(statusDescription)
-                    if case let .downloading(_, progress, _, _) = center.state {
+                    if case let .downloading(_, progress, _, _, _) = center.state {
                         ProgressView(value: progress)
                             .tint(.rxAccent)
                             .frame(maxWidth: 260)
@@ -1056,6 +1058,7 @@ struct MacAboutPanelView: View {
                 .buttonStyle(.rxPrimary)
 
                 Button("Check for Updates") {
+                    MainWindow.show()
                     UpdateCenter.shared.checkNow()
                     close()
                 }

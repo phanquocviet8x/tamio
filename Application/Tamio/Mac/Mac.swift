@@ -80,8 +80,42 @@ enum Mac {
         aboutPanel = panel
     }
 
-    @MainActor static func terminate() {
-        NSApp.terminate(nil)
+    /// Ends every attached sheet and auxiliary panel before asking AppKit to
+    /// terminate. Calling `NSApp.terminate(nil)` while a SwiftUI `.sheet` is
+    /// attached is silently ignored by AppKit.
+    @MainActor static func terminate(forceFallback: Bool = false) {
+        aboutPanel?.close()
+        for window in NSApp.windows {
+            endAttachedSheets(on: window)
+        }
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+            // SwiftUI sheet teardown can take one animation beat before AppKit
+            // clears the modal sheet state; retry once if the process is still live.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                for window in NSApp.windows {
+                    endAttachedSheets(on: window)
+                }
+                NSApp.terminate(nil)
+            }
+            guard forceFallback else { return }
+            // Final safety net for updater restarts so a detached swap script
+            // is never left waiting on a blocked AppKit termination.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                AppDelegate.shared?.finalizeBeforeForcedExit()
+                Darwin.exit(0)
+            }
+        }
+    }
+
+    @MainActor private static func endAttachedSheets(on window: NSWindow) {
+        for sheet in window.sheets {
+            endAttachedSheets(on: sheet)
+            window.endSheet(sheet, returnCode: .cancel)
+        }
     }
 
     /// Brings the app forward, with its main window (or `window`) in front.

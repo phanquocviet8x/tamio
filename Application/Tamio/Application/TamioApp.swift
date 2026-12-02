@@ -279,6 +279,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor func prepareForUpdaterRestart() {
         quitConfirmed = true
+        TerminalManager.shared.closeAll()
+    }
+
+    @MainActor func finalizeBeforeForcedExit() {
+        AgentSocket.shared.stop()
+        UserDefaults.standard.synchronize()
     }
 
     /// Asked when the app is about to quit. With terminals open, the answer
