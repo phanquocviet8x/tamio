@@ -13,6 +13,8 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Added
 - **Added native Software Update with IPA download and self-signing export on iOS & iPadOS.** Periodically checks `zxfccmm4/tamio` GitHub Releases for new `.ipa` builds with subtle More/Settings badges, a More hub notice card, a dedicated Settings › Software Update section, and an About entry; downloads `.ipa` packages with live progress, speed, and SHA-256 verification, renders Markdown release notes natively, and exports the downloaded `.ipa` directly to Files (`UIDocumentPickerViewController`) or the system Share Sheet for AltStore, SideStore, Feather, LiveContainer, and TrollStore self-signing.
 
