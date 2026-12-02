@@ -68,42 +68,31 @@ final class HomeFleetOverviewModel: ObservableObject {
     @Published private(set) var lastHeartbeatAt: Date?
     @Published private(set) var regions: [FleetRegionSummary] = []
 
-    private var boundMachineIDSet: Set<RDMachine.ID> = []
     private var boundMachines: [RDMachine] = []
     private var boundSessions: [RDMachine.ID: MonitorSession] = [:]
-    private var cancellables = Set<AnyCancellable>()
     private var nextID = 1
     private var lastSampledAt: Date = .distantPast
-    private static let maxStoredSnapshots = 160
+    private static let sampleInterval = 5.0
+    private static let maxStoredSnapshots = 61
 
     func bind(machines: [RDMachine], sessions: [MonitorSession]) {
-        let idSet = Set(machines.map(\.id))
-        let sessionMap = Dictionary(uniqueKeysWithValues: sessions.map { ($0.machine.id, $0) })
-        let sameMembership = idSet == boundMachineIDSet && Set(sessionMap.keys) == Set(boundSessions.keys)
-
         boundMachines = machines
-        boundSessions = sessionMap
+        boundSessions = Dictionary(uniqueKeysWithValues: sessions.map { ($0.machine.id, $0) })
+    }
 
-        if !sameMembership {
-            boundMachineIDSet = idSet
-            cancellables.removeAll()
-
-            for session in sessions {
-                session.$lastUpdate
-                    .merge(with: session.$phase.map { _ in Optional<Date>.none })
-                    .receive(on: DispatchQueue.main)
-                    .sink { [weak self] _ in
-                        self?.sampleNow(throttled: true)
-                    }
-                    .store(in: &cancellables)
-            }
-
+    /// The visible dashboard samples the cached fleet once per tick, even when
+    /// several servers update together. Returning to it reuses the same history.
+    func sampleWhileVisible() async {
+        while !Task.isCancelled {
             if snapshots.isEmpty {
                 seedFromSessionHistories()
             }
-            sampleNow(throttled: false)
-        } else {
-            recomputeRegions()
+            let remaining = Self.sampleInterval - Date().timeIntervalSince(lastSampledAt)
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+                continue
+            }
+            sampleNow()
         }
     }
 
@@ -172,11 +161,8 @@ final class HomeFleetOverviewModel: ObservableObject {
         lastHeartbeatAt = connected.compactMap(\.lastUpdate).max()
     }
 
-    private func sampleNow(throttled: Bool) {
+    private func sampleNow() {
         let now = Date()
-        if throttled, now.timeIntervalSince(lastSampledAt) < 2.0 {
-            return
-        }
         lastSampledAt = now
 
         var online = 0
@@ -302,18 +288,32 @@ struct HomeOverviewDashboard: View {
     static let enabledKey = "sb.moe.tamio.homeOverviewDashboardEnabled"
 
     let machines: [RDMachine]
+    let fleetSize: Int
     let sessions: [MonitorSession]
     let onHide: () -> Void
 
     @StateObject private var model = HomeFleetOverviewModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var inViewport = true
     @State private var containerWidth: CGFloat = 1000
 
     private var latest: HomeFleetOverviewModel.Snapshot? { model.snapshots.last }
+    private var isVisible: Bool { inViewport && scenePhase == .active }
+    private var isLargeFleet: Bool { fleetSize > 20 }
 
     var body: some View {
+        if #available(macOS 15.0, *) {
+            dashboard.onScrollVisibilityChange(threshold: 0.05) { inViewport = $0 }
+        } else {
+            dashboard
+        }
+    }
+
+    private var dashboard: some View {
         let wideKPI = containerWidth >= 820
         let wideRow2 = containerWidth >= 840
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             // Row 1: 4 Clean Native KPI Cards (single branch avoids ViewThatFits double-building)
             if wideKPI {
                 HStack(spacing: 12) {
@@ -334,14 +334,14 @@ struct HomeOverviewDashboard: View {
             // Row 2: Isolated child cards so chart hover / globe selection never invalidate the KPI row
             if wideRow2 {
                 HStack(alignment: .top, spacing: 12) {
-                    MacNodeDistributionCard(regions: model.regions)
+                    MacNodeDistributionCard(regions: model.regions, isVisible: isVisible, isLargeFleet: isLargeFleet)
                         .frame(maxWidth: .infinity)
                     MacLiveNetworkCard(model: model)
                         .frame(maxWidth: .infinity)
                 }
             } else {
                 VStack(spacing: 12) {
-                    MacNodeDistributionCard(regions: model.regions)
+                    MacNodeDistributionCard(regions: model.regions, isVisible: isVisible, isLargeFleet: isLargeFleet)
                     MacLiveNetworkCard(model: model)
                 }
             }
@@ -351,14 +351,14 @@ struct HomeOverviewDashboard: View {
                 containerWidth = width
             }
         }
-        .onAppear {
-            model.bind(machines: machines, sessions: sessions)
-        }
-        .onChange(of: Set(machines.map(\.id))) { _, _ in
+        .onChange(of: machines, initial: true) { _, _ in
             model.bind(machines: machines, sessions: sessions)
         }
         .onChange(of: Set(sessions.map(\.id))) { _, _ in
             model.bind(machines: machines, sessions: sessions)
+        }
+        .task(id: isVisible) {
+            if isVisible { await model.sampleWhileVisible() }
         }
     }
 
@@ -376,7 +376,7 @@ struct HomeOverviewDashboard: View {
                 CapsLabel("Online Nodes")
                 Spacer(minLength: 4)
                 HStack(spacing: 4) {
-                    RXLivePulseDot(color: statusTint, size: 6, isActive: online > 0)
+                    RXLivePulseDot(color: statusTint, size: 6, isActive: false)
                     Text(allOnline
                         ? String(localized: "All Online")
                         : (online > 0 ? String(localized: "\(total - online) Offline") : String(localized: "Offline")))
@@ -401,7 +401,7 @@ struct HomeOverviewDashboard: View {
 
             Spacer(minLength: 8)
 
-            MacHeartbeatCaption(lastHeartbeatAt: model.lastHeartbeatAt)
+            MacHeartbeatCaption(lastHeartbeatAt: model.lastHeartbeatAt, sampledAt: latest?.timestamp)
                 .padding(.bottom, 6)
 
             UsageBar(fraction: ratio, color: statusTint, height: 5)
@@ -552,15 +552,17 @@ struct HomeOverviewDashboard: View {
 
 private struct MacNodeDistributionCard: View {
     let regions: [FleetRegionSummary]
+    let isVisible: Bool
+    let isLargeFleet: Bool
 
-    @AppStorage(HomeGlobeStyle.storageKey) private var globeStyleRaw = HomeGlobeStyle.globe.rawValue
+    @AppStorage(HomeGlobeStyle.storageKey) private var globeStyleRaw: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedRegionCode: String?
     @State private var globeResetToken = 0
 
     private var globeStyle: HomeGlobeStyle {
-        HomeGlobeStyle(rawValue: globeStyleRaw) ?? .globe
+        globeStyleRaw.flatMap(HomeGlobeStyle.init(rawValue:)) ?? (isLargeFleet ? .map : .globe)
     }
 
     var body: some View {
@@ -611,7 +613,9 @@ private struct MacNodeDistributionCard: View {
                 regions: regions,
                 style: globeStyle,
                 selectedRegionCode: selectedRegionCode,
-                resetToken: globeResetToken
+                resetToken: globeResetToken,
+                isVisible: isVisible,
+                usesOnDemandGlobe: isLargeFleet
             ) { code in
                 withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
                     selectedRegionCode = (selectedRegionCode == code) ? nil : code
@@ -792,7 +796,7 @@ private struct MacLiveNetworkCard: View {
 
             if series.count < 2 {
                 VStack(spacing: 8) {
-                    RXLivePulseDot(color: .rxSeries2, size: 7, isActive: true)
+                    RXLivePulseDot(color: .rxSeries2, size: 7, isActive: false)
                     Text(String(localized: "Collecting aggregated fleet network samples…"))
                         .font(.caption)
                         .foregroundStyle(.rxInkSecondary)
@@ -929,19 +933,19 @@ private struct MacLiveNetworkCard: View {
 
 private struct MacHeartbeatCaption: View {
     let lastHeartbeatAt: Date?
+    let sampledAt: Date?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-            let caption: String = {
-                guard let hb = lastHeartbeatAt else { return String(localized: "Waiting for telemetry…") }
-                let secs = max(0, Int(timeline.date.timeIntervalSince(hb)))
-                return secs <= 1
-                    ? String(localized: "Updated just now")
-                    : String(localized: "Updated \(secs)s ago")
-            }()
-            Text(caption)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-        }
+        Text(caption)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.rxInkSecondary)
+    }
+
+    private var caption: String {
+        guard let lastHeartbeatAt, let sampledAt else { return String(localized: "Waiting for telemetry…") }
+        let seconds = max(0, Int(sampledAt.timeIntervalSince(lastHeartbeatAt)))
+        return seconds <= 1
+            ? String(localized: "Updated just now")
+            : String(localized: "Updated \(seconds)s ago")
     }
 }

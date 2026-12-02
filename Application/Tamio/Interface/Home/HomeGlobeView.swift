@@ -10,7 +10,8 @@
 //      with 3D geodesic tubes, glowing surface beacons, synchronized Rayleigh
 //      atmospheric corona, crisp interactive SwiftUI region badges, inertia
 //      drag-rotation, pinch-to-zoom, Option/Cmd-scroll zoom, and +/-/World controls.
-//    * macOS 14: Seamless Metal SceneKit fallback sharing the exact same bundled
+//    * macOS 14 and large fleets: SceneKit redraws only when the scene changes.
+//      It shares the bundled
 //      NASA textures, zoom controls, and inertia drag-rotation.
 //  - `Map` mode:
 //    * Direct AppKit `MKMapView` with unrestricted full-world zoom-out (`MKMapRect.world`),
@@ -110,6 +111,33 @@ private struct GlobeZoomCommand: Equatable {
     let action: GlobeZoomAction
 }
 
+/// Keep animation work tied to a gesture or transition so both 3D renderers
+/// can leave the scene untouched between interactions.
+@MainActor
+private final class GlobeMotion {
+    private var task: Task<Void, Never>?
+
+    func start(_ step: @escaping (TimeInterval) -> Bool) {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            var lastFrame = CACurrentMediaTime()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                let now = CACurrentMediaTime()
+                guard step(now - lastFrame) else { break }
+                lastFrame = now
+            }
+            self?.task = nil
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+}
+
 // MARK: - Unified Globe / Map Switcher Container
 
 struct HomeGlobeMapView: View, Equatable {
@@ -117,6 +145,8 @@ struct HomeGlobeMapView: View, Equatable {
     let style: HomeGlobeStyle
     let selectedRegionCode: String?
     let resetToken: Int
+    let isVisible: Bool
+    let usesOnDemandGlobe: Bool
     let onSelectRegion: (String) -> Void
 
     nonisolated static func == (lhs: HomeGlobeMapView, rhs: HomeGlobeMapView) -> Bool {
@@ -124,6 +154,8 @@ struct HomeGlobeMapView: View, Equatable {
             && lhs.style == rhs.style
             && lhs.selectedRegionCode == rhs.selectedRegionCode
             && lhs.resetToken == rhs.resetToken
+            && lhs.isVisible == rhs.isVisible
+            && lhs.usesOnDemandGlobe == rhs.usesOnDemandGlobe
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -162,7 +194,7 @@ struct HomeGlobeMapView: View, Equatable {
 
     @ViewBuilder
     private var globeViewport: some View {
-        if #available(macOS 15.0, *) {
+        if #available(macOS 15.0, *), !usesOnDemandGlobe {
             RealityKitEarthView(
                 regions: regions,
                 selectedRegionCode: selectedRegionCode,
@@ -170,6 +202,7 @@ struct HomeGlobeMapView: View, Equatable {
                 zoomCommand: zoomCommand,
                 isDark: colorScheme == .dark,
                 reduceMotion: reduceMotion,
+                isVisible: isVisible,
                 onSelectRegion: onSelectRegion
             )
         } else {
@@ -180,6 +213,7 @@ struct HomeGlobeMapView: View, Equatable {
                 zoomCommand: zoomCommand,
                 isDark: colorScheme == .dark,
                 reduceMotion: reduceMotion,
+                isVisible: isVisible,
                 onSelectRegion: onSelectRegion
             )
         }
@@ -265,7 +299,7 @@ private final class RealityGlobeEngine {
     private var cameraEntity: PerspectiveCamera?
     private var keyLight: DirectionalLight?
     private var fillLight: DirectionalLight?
-    private var updateSubscription: EventSubscription?
+    private let motion = GlobeMotion()
 
     // Cached PBR materials (built once per appearance)
     private var darkMaterial: PhysicallyBasedMaterial?
@@ -297,6 +331,11 @@ private final class RealityGlobeEngine {
 
     func setVisible(_ visible: Bool) {
         isVisible = visible
+        if visible {
+            updateMotion()
+        } else {
+            motion.stop()
+        }
     }
 
     func attach(to content: inout RealityViewCameraContent, regions: [FleetRegionSummary], selectedCode: String?, isDark: Bool, reduceMotion: Bool) {
@@ -372,17 +411,13 @@ private final class RealityGlobeEngine {
         rebuildOverlays()
         ensureEarthTexturesLoaded(isDark: isDark)
 
-        updateSubscription?.cancel()
-        updateSubscription = content.subscribe(to: SceneEvents.Update.self) { [weak self] event in
-            self?.stepFrame(dt: event.deltaTime)
-        }
+        updateMotion()
     }
 
     func detach() {
         textureLoadTask?.cancel()
         textureLoadTask = nil
-        updateSubscription?.cancel()
-        updateSubscription = nil
+        motion.stop()
     }
 
     func setViewSize(_ size: CGSize) {
@@ -462,6 +497,8 @@ private final class RealityGlobeEngine {
             cameraZ = targetCameraZ
             applyTransforms()
             updateCoronaIfNeeded(force: true)
+        } else {
+            updateMotion()
         }
     }
 
@@ -480,9 +517,11 @@ private final class RealityGlobeEngine {
 
     func handleDragEnded(velocityX: CGFloat, velocityY: CGFloat) {
         isDragging = false
+        guard !reduceMotion else { return }
         let zoomScale = min(1.1, max(0.45, (cameraZ - 1.0) / 2.6))
         velocityYaw = max(-0.16, min(0.16, Double(velocityX) * 0.00018 * zoomScale))
         velocityPitch = max(-0.10, min(0.10, Double(velocityY) * 0.00018 * zoomScale))
+        updateMotion()
     }
 
     func handlePinchChanged(magnification: CGFloat) {
@@ -509,6 +548,8 @@ private final class RealityGlobeEngine {
             cameraZ = targetCameraZ
             applyTransforms()
             updateCoronaIfNeeded(force: true)
+        } else {
+            updateMotion()
         }
     }
 
@@ -538,20 +579,28 @@ private final class RealityGlobeEngine {
         } else {
             targetPitch = targetP
             targetYaw = targetY
+            updateMotion()
         }
     }
 
-    private func stepFrame(dt rawDt: TimeInterval) {
-        guard isVisible else { return }
+    private var hasMotion: Bool {
+        cameraZ != targetCameraZ
+            || (!isDragging && (targetYaw != nil || abs(velocityYaw) > 0.00025 || abs(velocityPitch) > 0.00025))
+    }
+
+    private func updateMotion() {
+        guard isVisible, hasMotion else { return }
+        motion.start { [weak self] elapsed in self?.stepFrame(dt: elapsed) ?? false }
+    }
+
+    private func stepFrame(dt rawDt: TimeInterval) -> Bool {
+        guard hasMotion else { return false }
         let dt = min(0.05, max(0.001, rawDt))
-        var changed = false
 
         if abs(cameraZ - targetCameraZ) > 0.0015 {
             cameraZ += (targetCameraZ - cameraZ) * min(1.0, dt * 7.5)
-            changed = true
-        } else if cameraZ != targetCameraZ {
+        } else {
             cameraZ = targetCameraZ
-            changed = true
         }
 
         if !isDragging {
@@ -561,7 +610,6 @@ private final class RealityGlobeEngine {
                 let step = min(1.0, dt * 6.5)
                 yaw += dy * step
                 pitch += dp * step
-                changed = true
                 if abs(dy) < 0.0018, abs(dp) < 0.0018 {
                     yaw = ty
                     pitch = tp
@@ -574,17 +622,12 @@ private final class RealityGlobeEngine {
                 let decay = pow(0.91, dt * 60.0)
                 velocityYaw *= decay
                 velocityPitch *= decay
-                changed = true
-            } else if !reduceMotion, selectedCode == nil {
-                yaw += dt * 0.09
-                changed = true
             }
         }
 
-        if changed {
-            applyTransforms()
-            updateCoronaIfNeeded(force: false)
-        }
+        applyTransforms()
+        updateCoronaIfNeeded(force: false)
+        return hasMotion
     }
 
     private func applyTransforms() {
@@ -844,6 +887,7 @@ private struct RealityKitEarthView: View {
     let zoomCommand: GlobeZoomCommand?
     let isDark: Bool
     let reduceMotion: Bool
+    let isVisible: Bool
     let onSelectRegion: (String) -> Void
 
     @State private var engine = RealityGlobeEngine()
@@ -920,13 +964,12 @@ private struct RealityKitEarthView: View {
             }
             .onAppear {
                 engine.setViewSize(geo.size)
-                engine.setVisible(true)
                 installModifierScrollMonitor()
             }
             .onChange(of: geo.size) { _, newSize in
                 engine.setViewSize(newSize)
             }
-            .onScrollVisibilityChange(threshold: 0.05) { visible in
+            .onChange(of: isVisible, initial: true) { _, visible in
                 engine.setVisible(visible)
             }
             .onHover { hovering in
@@ -1066,6 +1109,7 @@ private struct SceneKitEarthView: NSViewRepresentable {
     let zoomCommand: GlobeZoomCommand?
     let isDark: Bool
     let reduceMotion: Bool
+    let isVisible: Bool
     let onSelectRegion: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1075,9 +1119,12 @@ private struct SceneKitEarthView: NSViewRepresentable {
     func makeNSView(context: Context) -> TamioGlobeSCNView {
         let view = TamioGlobeSCNView(frame: .zero, options: nil)
         view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        // 4x MSAA keeps the whole 60-card page below 60 fps while scrolling;
+        // 2x retains useful edge quality for the textured globe at much lower
+        // render cost.
+        view.antialiasingMode = .multisampling2X
         view.autoenablesDefaultLighting = false
-        view.rendersContinuously = !reduceMotion
+        view.rendersContinuously = false
         view.preferredFramesPerSecond = 60
         view.isJitteringEnabled = false
 
@@ -1099,13 +1146,11 @@ private struct SceneKitEarthView: NSViewRepresentable {
         return view
     }
 
-    static func dismantleNSView(_ nsView: TamioGlobeSCNView, coordinator _: Coordinator) {
-        nsView.delegate = nil
-        nsView.rendersContinuously = false
+    static func dismantleNSView(_: TamioGlobeSCNView, coordinator: Coordinator) {
+        coordinator.stopMotion()
     }
 
     func updateNSView(_ nsView: TamioGlobeSCNView, context: Context) {
-        nsView.rendersContinuously = !reduceMotion
         context.coordinator.onSelectRegion = onSelectRegion
         context.coordinator.update(
             regions: regions,
@@ -1113,16 +1158,18 @@ private struct SceneKitEarthView: NSViewRepresentable {
             resetToken: resetToken,
             zoomCommand: zoomCommand,
             isDark: isDark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            isVisible: isVisible
         )
     }
 
-    private final class RenderState: @unchecked Sendable {
+    @MainActor
+    private final class RenderState {
         static let minCameraZ: CGFloat = 1.48
         static let defaultCameraZ: CGFloat = 3.30
         static let maxCameraZ: CGFloat = 5.60
 
-        private let lock = NSLock()
+        private let motion = GlobeMotion()
         private let pitchNode: SCNNode
         private let yawNode: SCNNode
         private let cameraNode: SCNNode
@@ -1137,8 +1184,7 @@ private struct SceneKitEarthView: NSViewRepresentable {
         private var currentCameraZ: CGFloat = defaultCameraZ
         private var isUserDragging = false
         private var reduceMotion = false
-        private var hasSelection = false
-        private var lastRenderTime: TimeInterval = 0
+        private var isVisible = true
 
         init(pitchNode: SCNNode, yawNode: SCNNode, cameraNode: SCNNode) {
             self.pitchNode = pitchNode
@@ -1147,25 +1193,25 @@ private struct SceneKitEarthView: NSViewRepresentable {
         }
 
         func setInitial(pitch: CGFloat, yaw: CGFloat, cameraZ: CGFloat, reduceMotion: Bool) {
-            lock.lock()
             self.pitch = pitch
             self.yaw = yaw
             targetCameraZ = cameraZ
             currentCameraZ = cameraZ
             self.reduceMotion = reduceMotion
-            lock.unlock()
             applyImmediate(pitch: pitch, yaw: yaw, cameraZ: cameraZ)
         }
 
-        func setFlags(reduceMotion: Bool, hasSelection: Bool) {
-            lock.lock()
+        func setFlags(reduceMotion: Bool, isVisible: Bool) {
             self.reduceMotion = reduceMotion
-            self.hasSelection = hasSelection
-            lock.unlock()
+            self.isVisible = isVisible
+            if isVisible {
+                updateMotion()
+            } else {
+                motion.stop()
+            }
         }
 
         func setTarget(pitch: CGFloat, yaw: CGFloat, cameraZ: CGFloat) {
-            lock.lock()
             let instant = reduceMotion
             let clampedZ = max(Self.minCameraZ, min(Self.maxCameraZ, cameraZ))
             targetPitch = instant ? nil : pitch
@@ -1177,29 +1223,23 @@ private struct SceneKitEarthView: NSViewRepresentable {
                 self.pitch = pitch
                 self.yaw = yaw
                 currentCameraZ = clampedZ
-            }
-            lock.unlock()
-            if instant {
                 applyImmediate(pitch: pitch, yaw: yaw, cameraZ: clampedZ)
+            } else {
+                updateMotion()
             }
         }
 
         func multiplyZoom(by factor: CGFloat) {
-            lock.lock()
             targetCameraZ = max(Self.minCameraZ, min(Self.maxCameraZ, targetCameraZ * factor))
-            let instant = reduceMotion
-            let p = pitch
-            let y = yaw
-            let cz = targetCameraZ
-            if instant { currentCameraZ = cz }
-            lock.unlock()
-            if instant {
-                applyImmediate(pitch: p, yaw: y, cameraZ: cz)
+            if reduceMotion {
+                currentCameraZ = targetCameraZ
+                applyImmediate(pitch: pitch, yaw: yaw, cameraZ: currentCameraZ)
+            } else {
+                updateMotion()
             }
         }
 
         func handleDrag(dx: CGFloat, dy: CGFloat) {
-            lock.lock()
             isUserDragging = true
             targetYaw = nil
             targetPitch = nil
@@ -1208,29 +1248,30 @@ private struct SceneKitEarthView: NSViewRepresentable {
             let sens: CGFloat = 0.0085 * min(1.15, max(0.42, (currentCameraZ - 1.0) / 2.3))
             yaw += dx * sens
             pitch = max(-1.18, min(1.18, pitch - dy * sens))
-            let p = pitch
-            let y = yaw
-            let cz = currentCameraZ
-            let instant = reduceMotion
-            lock.unlock()
-            if instant {
-                applyImmediate(pitch: p, yaw: y, cameraZ: cz)
-            }
+            applyImmediate(pitch: pitch, yaw: yaw, cameraZ: currentCameraZ)
         }
 
         func handleDragEnded(vx: CGFloat, vy: CGFloat) {
-            lock.lock()
             isUserDragging = false
+            guard !reduceMotion else { return }
             velocityYaw = max(-0.18, min(0.18, vx * 0.008))
             velocityPitch = max(-0.12, min(0.12, -vy * 0.008))
-            lock.unlock()
+            updateMotion()
         }
 
-        func stepOnRenderThread(time: TimeInterval) {
-            lock.lock()
-            let dt: CGFloat = lastRenderTime == 0 ? (1.0 / 60.0) : CGFloat(min(0.05, max(0.001, time - lastRenderTime)))
-            lastRenderTime = time
+        private var hasMotion: Bool {
+            currentCameraZ != targetCameraZ
+                || (!isUserDragging && (targetYaw != nil || abs(velocityYaw) > 0.0003 || abs(velocityPitch) > 0.0003))
+        }
 
+        private func updateMotion() {
+            guard isVisible, hasMotion else { return }
+            motion.start { [weak self] elapsed in self?.stepFrame(elapsed) ?? false }
+        }
+
+        private func stepFrame(_ elapsed: TimeInterval) -> Bool {
+            guard hasMotion else { return false }
+            let dt = CGFloat(min(0.05, max(0.001, elapsed)))
             if abs(currentCameraZ - targetCameraZ) > 0.002 {
                 currentCameraZ += (targetCameraZ - currentCameraZ) * min(1.0, dt * 7.0)
             } else {
@@ -1256,19 +1297,11 @@ private struct SceneKitEarthView: NSViewRepresentable {
                     let decay = pow(0.91, dt * 60.0)
                     velocityYaw *= decay
                     velocityPitch *= decay
-                } else if !reduceMotion, !hasSelection {
-                    yaw += dt * 0.09
                 }
             }
 
-            let outPitch = pitch
-            let outYaw = yaw
-            let outZ = currentCameraZ
-            lock.unlock()
-
-            pitchNode.eulerAngles = SCNVector3(outPitch, 0, 0)
-            yawNode.eulerAngles = SCNVector3(0, outYaw, 0)
-            cameraNode.position = SCNVector3(0, 0, outZ)
+            applyImmediate(pitch: pitch, yaw: yaw, cameraZ: currentCameraZ)
+            return hasMotion
         }
 
         private func applyImmediate(pitch: CGFloat, yaw: CGFloat, cameraZ: CGFloat) {
@@ -1289,7 +1322,7 @@ private struct SceneKitEarthView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, SCNSceneRendererDelegate {
+    final class Coordinator {
         var onSelectRegion: (String) -> Void
 
         private let scene = SCNScene()
@@ -1387,7 +1420,6 @@ private struct SceneKitEarthView: NSViewRepresentable {
 
             view.scene = scene
             view.pointOfView = cameraNode
-            view.delegate = self
             rebuildOverlays(regions: regions, selectedCode: nil)
             lastRegions = regions
             lastIsDark = isDark
@@ -1399,9 +1431,10 @@ private struct SceneKitEarthView: NSViewRepresentable {
             resetToken: Int,
             zoomCommand: GlobeZoomCommand?,
             isDark: Bool,
-            reduceMotion: Bool
+            reduceMotion: Bool,
+            isVisible: Bool
         ) {
-            renderState.setFlags(reduceMotion: reduceMotion, hasSelection: selectedRegionCode != nil)
+            renderState.setFlags(reduceMotion: reduceMotion, isVisible: isVisible)
 
             if lastIsDark != isDark {
                 applyTextures(isDark: isDark)
@@ -1464,6 +1497,7 @@ private struct SceneKitEarthView: NSViewRepresentable {
         func handleDrag(dx: CGFloat, dy: CGFloat) { renderState.handleDrag(dx: dx, dy: dy) }
         func handleDragEnded(vx: CGFloat, vy: CGFloat) { renderState.handleDragEnded(vx: vx, vy: vy) }
         func handleZoomFactor(_ factor: CGFloat) { renderState.multiplyZoom(by: factor) }
+        func stopMotion() { renderState.setFlags(reduceMotion: false, isVisible: false) }
 
         func handleTap(at point: CGPoint, in view: SCNView) {
             let hits = view.hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
@@ -1477,10 +1511,6 @@ private struct SceneKitEarthView: NSViewRepresentable {
                     node = current.parent
                 }
             }
-        }
-
-        nonisolated func renderer(_: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-            renderState.stepOnRenderThread(time: time)
         }
 
         private func applyTextures(isDark: Bool) {
