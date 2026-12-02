@@ -13,6 +13,11 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-02
+
+### Changed
+- **Polished iOS More hub, Home cards, diagnostic log viewer, and 3D SSH flight overlay.** Redesigned `MoreView` with a fleet and sync summary card plus an Ops Skills shortcut, rebuilt `LogView` into a native SwiftUI diagnostic log viewer with current/previous session switching, live error/warning counts, level filter pills, search, tap-to-copy, and export, gave Home server card names a dedicated full-width row while splitting compact Nodes Overview controls into two rows, refined the 3D SSH flight overlay HUD and effects, and updated the Telegram link handle to `@st7eve` on macOS and iOS.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added
