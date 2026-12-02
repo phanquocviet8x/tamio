@@ -374,36 +374,110 @@ struct HomeView: View {
         sessions: [MonitorSession],
         hiddenOfflineCount: Int
     ) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            if showOverviewDashboard {
-                HStack(spacing: 6) {
-                    Text(String(localized: "Nodes Overview"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize()
-                    Text("\(visibleMachines.count)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+        let onlineCount = sessions.filter { $0.phase == .connected && $0.status.hasData }.count
+
+        if sizeClass == .regular {
+            HStack(alignment: .center, spacing: 8) {
+                overviewTitleCluster(
+                    visibleCount: visibleMachines.count,
+                    totalCount: groupMachines.count,
+                    onlineCount: onlineCount,
+                    sessions: sessions,
+                    groupMachines: groupMachines
+                )
+
+                Spacer(minLength: 8)
+
+                if live.isEnabled {
+                    hideOfflineToggleButton(hiddenCount: hiddenOfflineCount, showsLabel: true)
                 }
-            } else if live.isEnabled, groupMachines.count > 1 {
-                FleetStatusLine(machines: groupMachines, sessions: sessions)
+                sortOrderMenu(allMachines: allMachines, showsLabel: true)
+                dashboardToggleButton(showsLabel: true)
+                cardStyleSwitcher
             }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    overviewTitleCluster(
+                        visibleCount: visibleMachines.count,
+                        totalCount: groupMachines.count,
+                        onlineCount: onlineCount,
+                        sessions: sessions,
+                        groupMachines: groupMachines
+                    )
 
-            Spacer(minLength: 4)
+                    Spacer(minLength: 6)
 
-            if live.isEnabled {
-                hideOfflineToggleButton(hiddenCount: hiddenOfflineCount)
+                    if live.isEnabled {
+                        hideOfflineToggleButton(hiddenCount: hiddenOfflineCount, showsLabel: false)
+                    }
+                    dashboardToggleButton(showsLabel: false)
+                }
+
+                HStack(alignment: .center, spacing: 8) {
+                    sortOrderMenu(allMachines: allMachines, showsLabel: true)
+                    Spacer(minLength: 6)
+                    cardStyleSwitcher
+                }
             }
-            sortOrderMenu(allMachines: allMachines)
-            dashboardToggleButton
-            cardStyleSwitcher
+            .padding(.top, 2)
         }
     }
 
-    private func hideOfflineToggleButton(hiddenCount: Int) -> some View {
+    @ViewBuilder
+    private func overviewTitleCluster(
+        visibleCount: Int,
+        totalCount: Int,
+        onlineCount: Int,
+        sessions: [MonitorSession],
+        groupMachines: [RDMachine]
+    ) -> some View {
+        if showOverviewDashboard {
+            HStack(spacing: 8) {
+                Text(String(localized: "Nodes Overview"))
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+
+                HStack(spacing: 5) {
+                    if live.isEnabled, totalCount > 0 {
+                        Circle()
+                            .fill(onlineCount > 0 ? Color.rxSuccess : Color.secondary.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                        Text("\(onlineCount)/\(visibleCount)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(visibleCount)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 0.5)
+                )
+            }
+        } else if live.isEnabled, groupMachines.count > 1 {
+            FleetStatusLine(machines: groupMachines, sessions: sessions)
+        } else {
+            HStack(spacing: 8) {
+                Text(String(localized: "Servers"))
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("\(visibleCount)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            }
+        }
+    }
+
+    private func hideOfflineToggleButton(hiddenCount: Int, showsLabel: Bool) -> some View {
         let active = displayStore.hideOffline
         return Button {
             HapticsPreference.impact()
@@ -411,21 +485,21 @@ struct HomeView: View {
                 displayStore.hideOffline.toggle()
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: active ? "eye.slash.fill" : "eye.slash")
-                    .font(.system(size: 11, weight: .semibold))
-                if sizeClass == .regular {
+                    .font(.system(size: 11.5, weight: .semibold))
+                if showsLabel {
                     Text(String(localized: "Hide Offline"))
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.medium))
                 }
                 if active, hiddenCount > 0 {
                     Text("\(hiddenCount)")
-                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
                 }
             }
             .foregroundStyle(active ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, sizeClass == .regular ? 10 : 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, showsLabel ? 10 : 9)
+            .padding(.vertical, 6.5)
             .background(
                 active
                     ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
@@ -445,7 +519,7 @@ struct HomeView: View {
             : String(localized: "Hide offline servers"))
     }
 
-    private func sortOrderMenu(allMachines: [RDMachine]) -> some View {
+    private func sortOrderMenu(allMachines: [RDMachine], showsLabel: Bool) -> some View {
         let isCustom = displayStore.sortOrder == .custom
         return Menu {
             ForEach(HomeSortOrder.allCases) { order in
@@ -481,17 +555,20 @@ struct HomeView: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.system(size: 11, weight: .semibold))
-                if sizeClass == .regular {
+                if showsLabel {
                     Text(displayStore.sortOrder.shortTitle)
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.medium))
                 }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.65)
             }
             .foregroundStyle(isCustom ? Color.secondary : Color.accentColor)
-            .padding(.horizontal, sizeClass == .regular ? 10 : 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
             .background(
                 isCustom
                     ? Color(uiColor: .secondarySystemGroupedBackground)
@@ -508,24 +585,24 @@ struct HomeView: View {
         .accessibilityLabel(String(localized: "Sort Servers"))
     }
 
-    private var dashboardToggleButton: some View {
+    private func dashboardToggleButton(showsLabel: Bool) -> some View {
         Button {
             HapticsPreference.impact()
             withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
                 showOverviewDashboard.toggle()
             }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "globe.asia.australia.fill")
                     .font(.system(size: 11.5, weight: .semibold))
-                if sizeClass == .regular {
+                if showsLabel {
                     Text(String(localized: "Dashboard"))
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.medium))
                 }
             }
             .foregroundStyle(showOverviewDashboard ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, sizeClass == .regular ? 10 : 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, showsLabel ? 10 : 9)
+            .padding(.vertical, 6.5)
             .background(
                 showOverviewDashboard
                     ? Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.12)
@@ -793,79 +870,85 @@ private struct CardHeaderRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    MobileStatusDot(state: dotState)
-                        .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 3 }
+        VStack(alignment: .leading, spacing: 5) {
+            // Row 1: Status dot, optional flag, and full-width server name on its own line
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                MobileStatusDot(state: dotState)
+                    .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 3 }
 
-                    if let flag = machine.countryFlag {
-                        Text(flag)
-                            .font(.footnote)
-                            .fixedSize()
-                            .accessibilityHidden(true)
-                    }
+                if let flag = machine.countryFlag {
+                    Text(flag)
+                        .font(.footnote)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
 
-                    RedactableText(machine.name, redacted: redacted == .all)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                RedactableText(machine.name, redacted: redacted == .all)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
-                    if showRenewalReminder, let renewal = machine.renewalBadge() {
-                        let tint: Color = switch renewal.urgency {
-                        case .expired: .red
-                        case .urgent: .orange
-                        case .soon: .yellow
-                        case .normal: .secondary
+            // Row 2: OS/IP subtitle + optional renewal badge on the left, quick terminal button on the right
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 6) {
+                        CardSubtitleLine(
+                            machine: machine,
+                            releaseName: releaseName,
+                            uptimeSec: uptimeSec,
+                            redacted: redacted
+                        )
+
+                        if showRenewalReminder, let renewal = machine.renewalBadge() {
+                            let tint: Color = switch renewal.urgency {
+                            case .expired: .red
+                            case .urgent: .orange
+                            case .soon: .yellow
+                            case .normal: .secondary
+                            }
+                            Text(renewal.text)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(renewal.urgency == .soon ? .orange : tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.14), in: Capsule())
+                                .fixedSize()
                         }
-                        Text(renewal.text)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(renewal.urgency == .soon ? .orange : tint)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(tint.opacity(0.14), in: Capsule())
-                            .fixedSize()
+                    }
+
+                    if showServerNotes, !machine.trimmedComment.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Image(systemName: "note.text")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                            Text(machine.trimmedComment)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 
-                CardSubtitleLine(
-                    machine: machine,
-                    releaseName: releaseName,
-                    uptimeSec: uptimeSec,
-                    redacted: redacted
-                )
+                Spacer(minLength: 6)
 
-                if showServerNotes, !machine.trimmedComment.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Image(systemName: "note.text")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                        Text(machine.trimmedComment)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.top, 2)
+                Button {
+                    actions.openTerminal(machine.id)
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open Terminal")
             }
-
-            Spacer(minLength: 6)
-
-            Button {
-                actions.openTerminal(machine.id)
-            } label: {
-                Image(systemName: "terminal")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open Terminal")
         }
         .padding(.horizontal, 14)
         .padding(.top, 12)
@@ -1770,33 +1853,42 @@ private struct ServerCompactCard: View {
     }
 
     private var compactHeader: some View {
-        HStack(spacing: 5) {
-            if let flag = machine.countryFlag {
-                Text(flag).font(.caption).fixedSize().accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if let flag = machine.countryFlag {
+                    Text(flag).font(.caption).fixedSize().accessibilityHidden(true)
+                }
+                RedactableText(machine.name, redacted: redacted == .all)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            RedactableText(machine.name, redacted: redacted == .all)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 2)
-            Button {
-                actions.openTerminal(machine.id)
-            } label: {
-                Image(systemName: "terminal")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 24, height: 24)
-                    .background(
-                        Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    )
+
+            HStack {
+                Text(redacted != .none ? "••••••" : machine.remoteAddress)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 4)
+                Button {
+                    actions.openTerminal(machine.id)
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open Terminal")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open Terminal")
         }
         .padding(.horizontal, 9)
         .padding(.top, 9)
-        .padding(.bottom, 7)
+        .padding(.bottom, 6)
     }
 
     private struct ObservedCompactContent: View {
@@ -1815,33 +1907,42 @@ private struct ServerCompactCard: View {
                     .padding(.leading, 6)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 5) {
-                        if let flag = machine.countryFlag {
-                            Text(flag).font(.caption).fixedSize().accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if let flag = machine.countryFlag {
+                                Text(flag).font(.caption).fixedSize().accessibilityHidden(true)
+                            }
+                            RedactableText(machine.name, redacted: redacted == .all)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        RedactableText(machine.name, redacted: redacted == .all)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 2)
-                        Button {
-                            actions.openTerminal(machine.id)
-                        } label: {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 24, height: 24)
-                                .background(
-                                    Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                )
+
+                        HStack {
+                            Text(redacted != .none ? "••••••" : machine.remoteAddress)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                            Spacer(minLength: 4)
+                            Button {
+                                actions.openTerminal(machine.id)
+                            } label: {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 22, height: 22)
+                                    .background(
+                                        Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10),
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open Terminal")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open Terminal")
                     }
                     .padding(.horizontal, 9)
                     .padding(.top, 9)
-                    .padding(.bottom, 7)
+                    .padding(.bottom, 6)
 
                     CompactLiveStrip(session: session, machine: machine)
                 }

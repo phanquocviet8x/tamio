@@ -439,8 +439,12 @@ private struct SessionListRow: View {
 struct MoreView: View {
     @EnvironmentObject var store: TamioStore
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var live = LiveStatusCenter.shared
+    @ObservedObject private var sync = CloudSync.shared
     @ObservedObject private var remoteStore = GhostRemoteStore.shared
     @ObservedObject private var forwardBackend = PortForwardBackend.shared
+    @ObservedObject private var terminalManager = TerminalManager.shared
+    @ObservedObject private var updateBadge = MobileUpdateBadgeStore.shared
     @State private var pushed: Destination?
     @Namespace private var zoomNamespace
 
@@ -450,6 +454,7 @@ struct MoreView: View {
         case portForward
         case ghostRemote
         case aiProviders
+        case opsSkills
         case settings
         case about
         case diagnostics
@@ -460,7 +465,7 @@ struct MoreView: View {
             switch self {
             case .snippets, .identities, .portForward, .ghostRemote:
                 true
-            case .aiProviders, .settings, .about, .diagnostics:
+            case .aiProviders, .opsSkills, .settings, .about, .diagnostics:
                 false
             }
         }
@@ -470,14 +475,24 @@ struct MoreView: View {
         forwardBackend.container.count
     }
 
+    private var onlineServerCount: Int {
+        store.machineGroup.machines.filter { machine in
+            guard let session = live.session(for: machine.id) else { return false }
+            return session.phase == .connected && session.status.hasData
+        }.count
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 MobileUpdateNoticeCard()
+
+                // Hero Fleet & Sync Summary Card
+                fleetSummaryCard
 
                 // 2x2 Quick Tool Tiles with native iOS 18+ Zoom transition
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("Manage")
+                    sectionHeader("Workspace")
 
                     LazyVGrid(
                         columns: [
@@ -513,13 +528,16 @@ struct MoreView: View {
                             systemImage: "arrow.left.arrow.right",
                             tint: .blue,
                             badge: store.portForwardGroup.count > 0 ? "\(store.portForwardGroup.count)" : nil,
-                            badgeAccent: activeTunnelCount > 0 ? .green : nil
+                            badgeAccent: activeTunnelCount > 0 ? .green : nil,
+                            isActive: activeTunnelCount > 0
                         )
 
                         moreTile(
                             destination: .ghostRemote,
                             title: String(localized: "Ghost Remote"),
-                            subtitle: String(localized: "LAN & relay sessions"),
+                            subtitle: remoteStore.pairedHosts.isEmpty
+                                ? String(localized: "LAN & relay sessions")
+                                : String(localized: "\(remoteStore.pairedHosts.count) paired"),
                             systemImage: "wifi",
                             tint: .teal,
                             badge: remoteStore.pairedHosts.count > 0 ? "\(remoteStore.pairedHosts.count)" : nil
@@ -527,13 +545,14 @@ struct MoreView: View {
                     }
                 }
 
-                // AI & Preferences grouped card
+                // Intelligence & Ops
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("Application")
+                    sectionHeader("Intelligence")
 
-                    VStack(spacing: 0) {
-                        let appleReady = AppleIntelligenceStatus.current == .available
-                        let selection = AIProviderStore.shared.effectiveSelection(appleIntelligenceAvailable: appleReady)
+                    let appleReady = AppleIntelligenceStatus.current == .available
+                    let selection = AIProviderStore.shared.effectiveSelection(appleIntelligenceAvailable: appleReady)
+
+                    groupedCard {
                         moreCardRow(
                             destination: .aiProviders,
                             title: String(localized: "AI Providers"),
@@ -544,11 +563,26 @@ struct MoreView: View {
                                 length: 18
                             )
                             .frame(width: 30, height: 30)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Color.purple.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
 
                         rowDivider
 
+                        moreCardRow(
+                            destination: .opsSkills,
+                            title: String(localized: "Ops Skills"),
+                            detail: String(localized: "\(ServerOpsSkillStore.shared.enabledSkills.count) enabled")
+                        ) {
+                            AppleFeatureBadge(systemImage: "wand.and.stars", tint: .purple, size: 30)
+                        }
+                    }
+                }
+
+                // System & Support
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader("System")
+
+                    groupedCard {
                         moreCardRow(
                             destination: .settings,
                             title: String(localized: "Settings"),
@@ -560,9 +594,21 @@ struct MoreView: View {
                         rowDivider
 
                         moreCardRow(
+                            destination: .diagnostics,
+                            title: String(localized: "Diagnostic Logs"),
+                            detail: nil
+                        ) {
+                            AppleFeatureBadge(systemImage: "doc.text.magnifyingglass", tint: .indigo, size: 30)
+                        }
+
+                        rowDivider
+
+                        moreCardRow(
                             destination: .about,
                             title: String(localized: "About Tamio"),
-                            detail: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                            detail: updateBadge.available.map { "v\($0)" }
+                                ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String),
+                            detailTint: updateBadge.available != nil ? .rxAccent : nil
                         ) {
                             Image("TamioLogo")
                                 .resizable()
@@ -570,32 +616,14 @@ struct MoreView: View {
                                 .frame(width: 30, height: 30)
                                 .clipShape(.rect(cornerRadius: 7.5, style: .continuous))
                         }
-
-                        rowDivider
-
-                        moreCardRow(
-                            destination: .diagnostics,
-                            title: String(localized: "Diagnostics"),
-                            detail: nil
-                        ) {
-                            AppleFeatureBadge(systemImage: "doc.text.magnifyingglass", tint: .purple, size: 30)
-                        }
                     }
-                    .background(
-                        Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-                    )
                 }
 
                 Text(appVersion)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 6)
+                    .padding(.top, 2)
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
@@ -627,6 +655,133 @@ struct MoreView: View {
         }
     }
 
+    private var fleetSummaryCard: some View {
+        let totalServers = store.machineGroup.machines.count
+        let activeTerms = terminalManager.terminals.count
+        let syncInfo = syncStatusPresentation
+
+        return VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Image("TamioLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 40, height: 40)
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Tamio Workspace"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        totalServers == 0
+                            ? String(localized: "No servers configured yet")
+                            : String(localized: "\(onlineServerCount) of \(totalServers) servers online")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 5) {
+                    Image(systemName: syncInfo.icon)
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(syncInfo.label)
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(syncInfo.tint)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(syncInfo.tint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+            }
+
+            Divider()
+                .opacity(colorScheme == .dark ? 0.5 : 0.4)
+
+            HStack(spacing: 0) {
+                summaryStat(
+                    value: "\(totalServers)",
+                    label: String(localized: "Servers"),
+                    icon: "server.rack",
+                    tint: .blue
+                )
+                summaryStatDivider
+                summaryStat(
+                    value: "\(activeTerms)",
+                    label: String(localized: "Sessions"),
+                    icon: "terminal",
+                    tint: activeTerms > 0 ? .green : .secondary
+                )
+                summaryStatDivider
+                summaryStat(
+                    value: "\(activeTunnelCount)",
+                    label: String(localized: "Tunnels"),
+                    icon: "arrow.left.arrow.right",
+                    tint: activeTunnelCount > 0 ? .teal : .secondary
+                )
+            }
+        }
+        .padding(14)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
+        )
+        .shadow(
+            color: colorScheme == .dark ? .clear : Color.black.opacity(0.03),
+            radius: 10,
+            x: 0,
+            y: 3
+        )
+    }
+
+    private func summaryStat(value: String, label: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(value)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+                Text(label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private var summaryStatDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
+            .frame(width: 0.5, height: 24)
+    }
+
+    private var syncStatusPresentation: (label: String, icon: String, tint: Color) {
+        switch sync.status {
+        case .synced:
+            (String(localized: "iCloud Synced"), "checkmark.icloud.fill", .green)
+        case .syncing:
+            (String(localized: "Syncing…"), "arrow.triangle.2.circlepath.icloud.fill", .blue)
+        case .off:
+            (String(localized: "Sync Off"), "icloud.slash.fill", .secondary)
+        case .locked:
+            (String(localized: "Sync Locked"), "lock.icloud.fill", .orange)
+        case .unavailable, .unreadable, .failed:
+            (String(localized: "Sync Issue"), "exclamationmark.icloud.fill", .red)
+        }
+    }
+
     @ViewBuilder
     private func destinationView(for destination: Destination) -> some View {
         switch destination {
@@ -635,10 +790,30 @@ struct MoreView: View {
         case .portForward: PortForwardView()
         case .ghostRemote: GhostRemoteView()
         case .aiProviders: AIProviderSettingsView(store: AIProviderStore.shared)
+        case .opsSkills:
+            ServerOpsSkillsView(
+                store: ServerOpsSkillStore.shared,
+                assistant: ServerAssistant.shared,
+                showsDoneButton: false
+            )
         case .settings: SettingView()
         case .about: AboutView()
         case .diagnostics: LogView()
         }
+    }
+
+    private func groupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
+        )
     }
 
     private func sectionHeader(_ title: LocalizedStringKey) -> some View {
@@ -662,29 +837,38 @@ struct MoreView: View {
         systemImage: String,
         tint: Color,
         badge: String?,
-        badgeAccent: Color? = nil
+        badgeAccent: Color? = nil,
+        isActive: Bool = false
     ) -> some View {
         Button {
+            HapticsPreference.impact()
             pushed = destination
         } label: {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center) {
-                    AppleFeatureBadge(systemImage: systemImage, tint: tint, size: 34)
+                    AppleFeatureBadge(systemImage: systemImage, tint: tint, size: 36)
                     Spacer(minLength: 4)
                     if let badge {
-                        Text(badge)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(badgeAccent ?? .secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                (badgeAccent ?? Color.primary).opacity(badgeAccent == nil ? 0.06 : 0.14),
-                                in: Capsule()
-                            )
+                        HStack(spacing: 4) {
+                            if isActive {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 6, height: 6)
+                            }
+                            Text(badge)
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(badgeAccent ?? .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            (badgeAccent ?? Color.primary).opacity(badgeAccent == nil ? 0.06 : 0.14),
+                            in: Capsule()
+                        )
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -721,9 +905,11 @@ struct MoreView: View {
         destination: Destination,
         title: String,
         detail: String?,
+        detailTint: Color? = nil,
         @ViewBuilder icon: () -> Icon
     ) -> some View {
         Button {
+            HapticsPreference.impact()
             pushed = destination
         } label: {
             HStack(spacing: 12) {
@@ -734,8 +920,15 @@ struct MoreView: View {
                 Spacer(minLength: 8)
                 if let detail, !detail.isEmpty {
                     Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(detailTint != nil ? .caption.weight(.semibold).monospacedDigit() : .subheadline)
+                        .foregroundStyle(detailTint ?? .secondary)
+                        .padding(.horizontal, detailTint != nil ? 8 : 0)
+                        .padding(.vertical, detailTint != nil ? 3 : 0)
+                        .background {
+                            if let detailTint {
+                                Capsule().fill(detailTint.opacity(0.14))
+                            }
+                        }
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))

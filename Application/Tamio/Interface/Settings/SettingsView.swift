@@ -413,11 +413,11 @@ private struct AboutSettings: View {
                     }
                     .buttonStyle(.rx)
                     .help("@st7evechou")
-                    Link(destination: URL(string: "https://t.me/st7evee")!) {
+                    Link(destination: URL(string: "https://t.me/st7eve")!) {
                         Text("Telegram")
                     }
                     .buttonStyle(.rx)
-                    .help("@st7evee")
+                    .help("@st7eve")
                     Link(destination: URL(string: "mailto:zxfccmm@gmail.com?subject=Feedback%20for%20Tamio")!) {
                         Text("Email")
                     }

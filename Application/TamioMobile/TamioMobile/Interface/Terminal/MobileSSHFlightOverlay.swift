@@ -261,8 +261,8 @@ private struct FlightFramePose {
 
 private struct FlightKinematics {
     static let fovDegrees: Double = 36.0
-    static let wholeEarthDuration: Double = 0.52
-    static let postLandingHold: Double = 0.50
+    static let wholeEarthDuration: Double = 0.56
+    static let postLandingHold: Double = 0.56
 
     let origin: SSHGeoEndpoint
     let destination: SSHGeoEndpoint
@@ -374,10 +374,10 @@ private struct FlightKinematics {
 
         var sparks: [SIMD3<Float>] = []
         if p > 0.01 {
-            let count = 14
+            let count = 18
             sparks.reserveCapacity(count)
             for i in 0 ..< count {
-                let back = Double(i + 1) / Double(count) * min(0.14, p)
+                let back = Double(i + 1) / Double(count) * min(0.16, p)
                 sparks.append(sampleArc(at: max(0.0, p - back)))
             }
         }
@@ -740,24 +740,33 @@ private struct MobileSpaceStar: Identifiable {
     let phase: Double
     let speed: Double
     let brightness: Double
+    let tint: Color
 
     static let field: [MobileSpaceStar] = {
         var stars: [MobileSpaceStar] = []
-        stars.reserveCapacity(80)
+        stars.reserveCapacity(110)
         var seed: UInt64 = 0x5A17_BEEF_1337
         func nextUnit() -> Double {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return Double((seed >> 33) & 0xFFFF) / Double(0xFFFF)
         }
-        for i in 0 ..< 80 {
+        let palette: [Color] = [
+            Color(red: 0.86, green: 0.93, blue: 1.0),
+            Color(red: 0.72, green: 0.86, blue: 1.0),
+            Color(red: 0.98, green: 0.95, blue: 0.88),
+            Color(red: 0.78, green: 0.98, blue: 1.0),
+        ]
+        for i in 0 ..< 110 {
+            let colorIdx = Int(nextUnit() * Double(palette.count)) % palette.count
             stars.append(MobileSpaceStar(
                 id: i,
                 xFrac: nextUnit(),
                 yFrac: nextUnit(),
-                radius: CGFloat(0.65 + nextUnit() * 1.35),
+                radius: CGFloat(0.55 + nextUnit() * 1.45),
                 phase: nextUnit() * .pi * 2,
-                speed: 1.2 + nextUnit() * 2.6,
-                brightness: 0.25 + nextUnit() * 0.65
+                speed: 1.1 + nextUnit() * 2.8,
+                brightness: 0.22 + nextUnit() * 0.68,
+                tint: palette[colorIdx]
             ))
         }
         return stars
@@ -862,11 +871,11 @@ struct MobileSSHFlightOverlayView: View {
                         var sy = (star.yFrac * size.height + parallaxY).truncatingRemainder(dividingBy: size.height)
                         if sx < 0 { sx += size.width }
                         if sy < 0 { sy += size.height }
-                        let twinkle = 0.55 + 0.45 * sin(pose.elapsed * star.speed + star.phase)
+                        let twinkle = 0.52 + 0.48 * sin(pose.elapsed * star.speed + star.phase)
                         let alpha = star.brightness * twinkle
                         context.fill(
                             Path(ellipseIn: CGRect(x: sx - star.radius, y: sy - star.radius, width: star.radius * 2, height: star.radius * 2)),
-                            with: .color(Color(red: 0.86, green: 0.93, blue: 1.0).opacity(alpha))
+                            with: .color(star.tint.opacity(alpha))
                         )
                     }
                 }
@@ -950,13 +959,38 @@ struct MobileSSHFlightOverlayView: View {
                         let ringCount = landed ? 3 : 2
                         for ringIdx in 0 ..< ringCount {
                             let phase = (pose.elapsed * (landed ? 1.9 : 1.3) + Double(ringIdx) / Double(ringCount)).truncatingRemainder(dividingBy: 1.0)
-                            let radius = CGFloat(7 + phase * (landed ? 36 : 20))
-                            let alpha = (1.0 - phase) * (landed ? 0.95 : 0.58) * destProj.visibility
+                            let radius = CGFloat(7 + phase * (landed ? 38 : 22))
+                            let alpha = (1.0 - phase) * (landed ? 0.95 : 0.62) * destProj.visibility
                             context.stroke(
                                 Path(ellipseIn: CGRect(x: destProj.point.x - radius, y: destProj.point.y - radius, width: radius * 2, height: radius * 2)),
                                 with: .color(color.opacity(alpha)),
                                 lineWidth: landed ? 2.2 : 1.4
                             )
+                        }
+
+                        // Target lock-on rotating reticle as the plane approaches or lands
+                        if pose.flightProgress > 0.68 || landed {
+                            let lockProgress = landed ? 1.0 : min(1.0, (pose.flightProgress - 0.68) / 0.30)
+                            let lockRadius = CGFloat(24.0 - 9.0 * lockProgress)
+                            let spin = pose.elapsed * (landed ? 0.7 : 2.2)
+                            let lockAlpha = (0.35 + 0.55 * lockProgress) * destProj.visibility
+                            for seg in 0 ..< 4 {
+                                let startAngle = spin + Double(seg) * (.pi / 2.0) + 0.18
+                                let endAngle = startAngle + (.pi / 2.0) - 0.36
+                                var arc = Path()
+                                arc.addArc(
+                                    center: destProj.point,
+                                    radius: lockRadius,
+                                    startAngle: .radians(startAngle),
+                                    endAngle: .radians(endAngle),
+                                    clockwise: false
+                                )
+                                context.stroke(
+                                    arc,
+                                    with: .color((landed ? Color.rxSuccess : Color.rxSeries2).opacity(lockAlpha)),
+                                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                                )
+                            }
                         }
                     }
 
@@ -1013,29 +1047,47 @@ struct MobileSSHFlightOverlayView: View {
                     ? max(0.0, min(1.0, (pose.elapsed - 0.16) / 0.28))
                     : 1.0
                 if planeAppear > 0.01 {
+                    let cruiseScale = 1.0 + 0.36 * sin(pose.flightProgress * .pi)
                     ZStack {
+                        // Subtle jet contrail cone behind the aircraft heading
+                        if pose.phase == .inFlight {
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.65),
+                                    Color.rxSeries2.opacity(0.32),
+                                    Color.clear,
+                                ],
+                                startPoint: .trailing,
+                                endPoint: .leading
+                            )
+                            .frame(width: 34, height: 6)
+                            .blur(radius: 1.6)
+                            .offset(x: -20)
+                            .rotationEffect(.radians(headingRad))
+                        }
+
                         Circle()
                             .fill(
                                 RadialGradient(
                                     colors: [
-                                        (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.75),
-                                        (landed ? Color.rxSuccess : Color.rxAccent).opacity(0.25),
+                                        (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.78),
+                                        (landed ? Color.rxSuccess : Color.rxAccent).opacity(0.28),
                                         Color.clear,
                                     ],
                                     center: .center,
                                     startRadius: 2,
-                                    endRadius: 26
+                                    endRadius: 28
                                 )
                             )
-                            .frame(width: 52, height: 52)
+                            .frame(width: 56, height: 56)
 
                         Image(systemName: "airplane")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(.white)
-                            .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.9), radius: 8)
-                            .shadow(color: Color.black.opacity(0.6), radius: 4, y: 3)
+                            .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.95), radius: 8)
+                            .shadow(color: Color.black.opacity(0.65), radius: 4, y: 3)
                             .rotationEffect(.radians(headingRad))
-                            .scaleEffect(1.0 + 0.36 * sin(pose.flightProgress * .pi))
+                            .scaleEffect(cruiseScale)
                     }
                     .opacity(planeAppear)
                     .position(planeProj.point)
@@ -1071,8 +1123,9 @@ struct MobileSSHFlightOverlayView: View {
             }
         }()
         let coordText = formatCoord(lat: pose.currentLat, lon: pose.currentLon)
+        let pctText = "\(Int((pose.flightProgress * 100).rounded()))%"
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 11) {
             if sizeClass == .regular {
                 HStack(spacing: 12) {
                     originBlock
@@ -1085,22 +1138,21 @@ struct MobileSSHFlightOverlayView: View {
             } else {
                 HStack(alignment: .center, spacing: 8) {
                     originBlock
-                    Image(systemName: "arrow.right")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
+                    miniRouteTrack(progress: pose.flightProgress, landed: landed)
                     destinationBlock
-                    Spacer(minLength: 4)
                     skipButton
                 }
 
                 HStack(spacing: 8) {
-                    Image(systemName: landed ? "checkmark.circle.fill" : "airplane.departure")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(landed ? Color.green : Color.rxSeries2)
-                        .contentTransition(.symbolEffect(.replace))
-                    Text(statusTitle)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(landed ? Color.green : Color.rxSeries2)
+                            .frame(width: 6, height: 6)
+                            .shadow(color: (landed ? Color.green : Color.rxSeries2).opacity(0.8), radius: 4)
+                        Text(statusTitle)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
                     Spacer(minLength: 4)
                     Text(coordText)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -1114,10 +1166,14 @@ struct MobileSSHFlightOverlayView: View {
                             .font(.system(size: 10, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    Text(pctText)
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(landed ? Color.green : Color.rxSeries2)
                 }
             }
 
             GeometryReader { geo in
+                let fillWidth = max(6, geo.size.width * CGFloat(pose.flightProgress))
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12))
                     Capsule()
@@ -1128,21 +1184,60 @@ struct MobileSSHFlightOverlayView: View {
                                 endPoint: .trailing
                             )
                         )
-                        .frame(width: max(6, geo.size.width * CGFloat(pose.flightProgress)))
-                        .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.65), radius: 5)
+                        .frame(width: fillWidth)
+                        .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.70), radius: 5)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2), radius: 4)
+                        .offset(x: max(0, fillWidth - 4))
                 }
             }
             .frame(height: 4)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.65)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
         )
-        .shadow(color: Color.black.opacity(0.32), radius: 18, y: 6)
+        .shadow(color: Color.black.opacity(0.35), radius: 20, y: 8)
         .frame(maxWidth: 620)
+    }
+
+    private func miniRouteTrack(progress: Double, landed: Bool) -> some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let clamped = max(0.0, min(1.0, progress))
+            let planeX = max(7, min(w - 7, w * CGFloat(clamped)))
+            ZStack(alignment: .leading) {
+                Path { path in
+                    path.move(to: CGPoint(x: 4, y: geo.size.height / 2))
+                    path.addLine(to: CGPoint(x: max(4, w - 4), y: geo.size.height / 2))
+                }
+                .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .foregroundStyle(Color.primary.opacity(0.22))
+
+                Capsule()
+                    .fill(landed ? Color.green : Color.rxSeries2)
+                    .frame(width: planeX, height: 1.6)
+
+                Image(systemName: landed ? "checkmark.circle.fill" : "airplane")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(landed ? Color.green : Color.white)
+                    .shadow(color: (landed ? Color.green : Color.rxSeries2).opacity(0.9), radius: 3)
+                    .position(x: planeX, y: geo.size.height / 2)
+            }
+        }
+        .frame(minWidth: 34, maxWidth: 80, minHeight: 16, maxHeight: 16)
     }
 
     private var originBlock: some View {

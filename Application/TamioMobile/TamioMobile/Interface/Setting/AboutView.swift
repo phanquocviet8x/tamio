@@ -718,9 +718,9 @@ private struct AboutLinkItem: Identifiable {
             ),
             AboutLinkItem(
                 title: String(localized: "Join Telegram"),
-                subtitle: "@st7evee",
+                subtitle: "@st7eve",
                 icon: .asset("Telegramicon"),
-                url: URL(string: "https://t.me/st7evee")
+                url: URL(string: "https://t.me/st7eve")
             ),
             AboutLinkItem(
                 title: String(localized: "Send Feedback"),
