@@ -68,6 +68,8 @@ final class HomeFleetOverviewModel: ObservableObject {
     @Published private(set) var lastHeartbeatAt: Date?
     @Published private(set) var regions: [FleetRegionSummary] = []
 
+    private var boundMachineIDSet: Set<RDMachine.ID> = []
+    private var boundSessionIDSet: Set<MonitorSession.ID> = []
     private var boundMachines: [RDMachine] = []
     private var boundSessions: [RDMachine.ID: MonitorSession] = [:]
     private var nextID = 1
@@ -76,8 +78,37 @@ final class HomeFleetOverviewModel: ObservableObject {
     private static let maxStoredSnapshots = 61
 
     func bind(machines: [RDMachine], sessions: [MonitorSession]) {
+        let machineIDs = Set(machines.map(\.id))
+        let sessionIDs = Set(sessions.map(\.id))
+        let membershipChanged = machineIDs != boundMachineIDSet
+        let sessionsChanged = sessionIDs != boundSessionIDSet
+
         boundMachines = machines
         boundSessions = Dictionary(uniqueKeysWithValues: sessions.map { ($0.machine.id, $0) })
+
+        if membershipChanged {
+            let hadPreviousFleet = !boundMachineIDSet.isEmpty
+            boundMachineIDSet = machineIDs
+            boundSessionIDSet = sessionIDs
+            // Switching groups or search filters changes the fleet slice; drop
+            // the previous group's timeline so KPIs and charts reflect it at once.
+            if hadPreviousFleet {
+                snapshots = []
+                lastHeartbeatAt = nil
+            }
+            if snapshots.isEmpty {
+                seedFromSessionHistories()
+            }
+            sampleNow()
+        } else if sessionsChanged {
+            boundSessionIDSet = sessionIDs
+            if snapshots.isEmpty {
+                seedFromSessionHistories()
+            }
+            sampleNow()
+        } else {
+            recomputeRegions()
+        }
     }
 
     /// The visible dashboard samples the cached fleet once per tick, even when
@@ -136,8 +167,8 @@ final class HomeFleetOverviewModel: ObservableObject {
                     memPctSum += h.memory[idx]
                     memCount += 1
                 }
-                if idx < h.transmit.count { upSum += h.transmit[idx] }
-                if idx < h.receive.count { downSum += h.receive[idx] }
+                if idx < h.physicalTransmit.count { upSum += h.physicalTransmit[idx] }
+                if idx < h.physicalReceive.count { downSum += h.physicalReceive[idx] }
             }
 
             let avgMemPct = memCount > 0 ? memPctSum / Double(memCount) : 0
@@ -365,8 +396,8 @@ struct HomeOverviewDashboard: View {
     // MARK: - KPI 1: Online Nodes
 
     private var onlineNodesCard: some View {
-        let online = latest?.onlineCount ?? 0
-        let total = max(machines.count, latest?.totalCount ?? 0)
+        let total = machines.count
+        let online = min(total, latest?.onlineCount ?? 0)
         let allOnline = total > 0 && online == total
         let statusTint: Color = allOnline ? .rxSuccess : (online > 0 ? .rxWarning : .rxDanger)
         let ratio = total > 0 ? Double(online) / Double(total) : 0

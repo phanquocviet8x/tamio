@@ -203,6 +203,12 @@ public final class MonitorSession: ObservableObject, Identifiable, Equatable {
         delayTask?.cancel()
     }
 
+    /// Re-evaluates the current sleep deadline without forcing an immediate
+    /// refresh when the app becomes active again or the refresh interval drops.
+    @MainActor func reevaluateRefreshDelay() {
+        delayTask?.cancel()
+    }
+
     @MainActor private func wakeForScopeChange() {
         delayTask?.cancel()
         backgroundSlots?.withdraw(id)
@@ -431,6 +437,12 @@ public final class MonitorSession: ObservableObject, Identifiable, Equatable {
     /// Runs a detail query over the authenticated shell. A cached status can
     /// already be visible while the foreground shell is still reconnecting.
     @MainActor public func run(_ command: String, timeout: Double = 15) async -> String? {
+        guard phase == .connected, !isShutDown, !Task.isCancelled else { return nil }
+        // Hold detail for the duration of the command so a child view's `.task`
+        // running before its parent's `.onAppear { holdDetail() }` still wakes
+        // the foreground shell instead of bailing out while `isBackground`.
+        holdDetail()
+        defer { releaseDetail() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while !isBackground, phase == .connected, !isShutDown, !Task.isCancelled {
             if hasWarmShell {

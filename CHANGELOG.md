@@ -14,10 +14,9 @@ the user. To release, rename that heading to the version and date
 ## [Unreleased]
 
 ### Fixed
-- **Home cards on macOS now show fresh readings as they arrive.** Connected servers leave the animated loading state on their first reading, and subsequent samples update the metrics in all four card styles.
-- **Reduced background SSH logins while using other Mac apps.** With 60 monitored servers, routine summaries are spaced at least two minutes apart per server and their connections start at most once every two seconds. Returning to a visible card or asking for metrics gives stale readings priority.
-- **Kept Home responsive with large server lists and open monitors.** Server cards use static status dots, and hidden Mac monitor pages stop rendering. The visible monitor and its server cards share readings. Background status rotates through at most six SSH sessions with at least 15 seconds between refreshes of a server. A monitor updates the last connection time when it connects.
-- **Reduced idle CPU use on Home.** The fleet overview defaults to the flat map above 20 servers, the 3D globe rests between interactions, and overview charts update at most every five seconds while visible. Lists with more than 20 visible servers skip card hover effects. Larger fleets space out background refreshes, with at least 30 seconds between rounds for 60 servers.
+- **Home cards on macOS now show fresh readings as they arrive.** Connected servers leave the animated loading state on their first reading, and subsequent samples update metrics across Standard, Telemetry, Compact, and List styles.
+- **Reduced CPU usage and background SSH churn with large server fleets on macOS.** Background live status shares at most six concurrent SSH sessions, releases idle sockets between rounds, shares sessions between Home cards and open monitors, and spaces routine polls adaptively by fleet size and app focus (at least 15 seconds per host, 30 seconds active / 120 seconds inactive at 2-second login spacing for 60 servers) while prioritizing visible stale cards and explicit metrics requests.
+- **Kept Home and hidden monitor pages lightweight at rest.** Home server cards use static status indicators, lists above 20 visible servers skip card hover effects, hidden Mac monitor pages stop rendering, the fleet overview samples at most every five seconds while visible and active (updating immediately on group or search changes), and fleets above 20 servers default to the flat map with on-demand 3D globe rendering.
 
 ## [0.6.0] - 2026-12-01
 
@@ -44,6 +43,7 @@ the user. To release, rename that heading to the version and date
 ### Fixed
 - **Fixed an iOS crash when swipe-deleting servers (and identities, port forwards, or AI providers).** Removed `role: .destructive` from `.swipeActions` delete buttons that open an asynchronous confirmation dialog (keeping `.tint(.red)` styling) so UIKit's `UISwipeActionController` does not issue a duplicate `UICollectionView` row removal and raise `NSInternalInconsistencyException`, and batched server/identity/recent-connection store updates on delete.
 - **Displayed local region flags for LAN/private IP servers and fixed inaccurate SSH flight animation destinations across macOS and iOS.** Local and private-network servers (`localhost`, `127.0.0.0/8`, RFC 1918, CGNAT, link-local, `.local`, and private IPv6) now resolve their flag from the device's region without external GeoIP queries; expanded the shared `GeoCatalog` from 34 countries to 120+ countries/territories and major cloud/metro cities (removing the silent Tokyo fallback), persisted exact GeoIP coordinates and city names instead of discarding them, prevented false-positive two-letter acronym matches (such as `AI`, `LA`, `SH`, `BJ`, `SZ`, `CF`), removed artificial 500–1,900 km destination offsets for local and nearby hosts, dynamically refined in-flight destinations when GeoIP resolves before takeoff, and keyed the flight overlay by flight ID.
+
 ## [0.4.4] - 2026-11-29
 
 ### Fixed

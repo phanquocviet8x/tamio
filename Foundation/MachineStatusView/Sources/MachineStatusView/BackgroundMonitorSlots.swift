@@ -64,7 +64,7 @@ final class BackgroundMonitorSlots {
     }
 
     func release() {
-        inUse -= 1
+        inUse = max(0, inUse - 1)
         admitWaiters()
     }
 
@@ -102,6 +102,7 @@ final class BackgroundMonitorSlots {
                         let deadline = nextRoutineStart
                         pacingTask = Task { [weak self] in
                             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                            guard !Task.isCancelled else { return }
                             self?.pacingTask = nil
                             self?.admitWaiters()
                         }

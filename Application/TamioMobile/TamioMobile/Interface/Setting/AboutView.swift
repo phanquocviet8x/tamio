@@ -721,7 +721,7 @@ private struct AboutLinkItem: Identifiable {
             ),
             AboutLinkItem(
                 title: String(localized: "Contributors"),
-                subtitle: "@zxfccmm4 · @mizorewww · @missuo · @Lakr233 · @sarkrui · @SukkaW · @thedavidweng · @delete-cloud · @FahimFBA · @NyaMisty · @FaiChou",
+                subtitle: "@zxfccmm4 · @mizorewww · @missuo · @Lakr233 · @sarkrui · @SukkaW · @thedavidweng · @delete-cloud · @FahimFBA · @NyaMisty · @FaiChou · @dong4j",
                 icon: .symbol("person.2.fill", tint: .blue),
                 url: URL(string: "https://github.com/zxfccmm4/tamio/graphs/contributors")
             ),

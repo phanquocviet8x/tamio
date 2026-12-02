@@ -74,6 +74,17 @@ public final class LiveStatusCenter: ObservableObject {
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _, _ in self?.sync() }
             .store(in: &cancellables)
+        store.$monitorInterval
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                for session in self.sessions.values {
+                    session.reevaluateRefreshDelay()
+                }
+            }
+            .store(in: &cancellables)
         sync()
     }
 
@@ -88,6 +99,13 @@ public final class LiveStatusCenter: ObservableObject {
     /// An open Mac window still shows cached readings when another app is active.
     public func setApplicationActive(_ active: Bool) {
         slots.setApplicationActive(active)
+        if active {
+            // Recompute sleep deadlines so sessions parked on the longer
+            // inactive cadence switch back to the active interval.
+            for session in sessions.values {
+                session.reevaluateRefreshDelay()
+            }
+        }
     }
 
     /// The one session that provides both cached and foreground status.
@@ -145,7 +163,9 @@ public final class LiveStatusCenter: ObservableObject {
         leaseTimer?.cancel()
         guard let next = leasedUntil.values.min() else { return }
         leaseTimer = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow)))
+            // Add a small margin so clock skew between ContinuousClock and Date
+            // does not wake slightly before expiry and reschedule immediately.
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow) + 0.25))
             guard let self, !Task.isCancelled else { return }
             self.sync()
             self.scheduleLeaseSweep()
