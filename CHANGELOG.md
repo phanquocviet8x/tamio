@@ -13,6 +13,8 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-03
+
 ### Changed
 - **Refactored Diagnostic Logs on iOS and macOS with a unified capture engine and high-density inspection UI.** Added a shared `DiagnosticLogCapture` tee-pipe and structured parser in `TamioModule` (preserving live Xcode/Terminal output, adding timestamps, retaining previous-run crash logs, fixing post-clear log attachment, and supporting in-process `OSLog` inspection); redesigned iOS `LogView` with a large title, composable `+ Add Filter` capsule menu and removable filter chips, edge-to-edge three-line rows (framed subsystem icon, colored status dot with inline metadata, unwrapped headline, bottom tag and `#line HH:mm:ss`), and a structured Detail view; added macOS Diagnostic Logs under Settings › Diagnostics (plus About shortcut and `⇧⌘L`) with a split-pane Detail Inspector, export panel, Reveal in Finder, and full 5-language localization.
 
