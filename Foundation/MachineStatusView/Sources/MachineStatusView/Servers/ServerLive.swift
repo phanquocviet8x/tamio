@@ -11,41 +11,36 @@ import TamioModule
 
 public extension View {
     /// Bringing a server row back into view should refresh an old reading
-    /// without waking all the offscreen sessions after a Mac app switch.
-    @ViewBuilder func refreshVisibleServerStatus(_ machine: RDMachine.ID) -> some View {
-        #if os(macOS)
-            modifier(VisibleServerRefresh(machine: machine))
-        #else
-            self
-        #endif
+    /// without waking all the offscreen sessions after an app switch.
+    func refreshVisibleServerStatus(_ machine: RDMachine.ID, active: Bool = true) -> some View {
+        modifier(VisibleServerRefresh(machine: machine, active: active))
     }
 }
 
-#if os(macOS)
-    private struct VisibleServerRefresh: ViewModifier {
-        let machine: RDMachine.ID
-        @Environment(\.scenePhase) private var phase
-        @State private var visible = false
+private struct VisibleServerRefresh: ViewModifier {
+    let machine: RDMachine.ID
+    let active: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
 
-        func body(content: Content) -> some View {
-            Group {
-                if #available(macOS 15, *) {
-                    content.onScrollVisibilityChange(threshold: 0.05) { visible = $0 }
-                } else {
-                    content.onGeometryChange(for: Bool.self) { proxy in
-                        guard let viewport = proxy.bounds(of: .scrollView) else { return false }
-                        return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
-                    } action: { visible = $0 }
-                }
+    func body(content: Content) -> some View {
+        Group {
+            if #available(macOS 15, iOS 18, *) {
+                content.onScrollVisibilityChange(threshold: 0.05) { visible = $0 }
+            } else {
+                content.onGeometryChange(for: Bool.self) { proxy in
+                    guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                    return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+                } action: { visible = $0 }
             }
-            .onChange(of: visible && phase == .active) { _, requested in
-                if requested {
-                    LiveStatusCenter.shared.session(for: machine)?.prioritizeRefreshIfNeeded()
-                }
+        }
+        .onChange(of: visible && active && phase == .active) { _, requested in
+            if requested {
+                LiveStatusCenter.shared.session(for: machine)?.prioritizeRefreshIfNeeded()
             }
         }
     }
-#endif
+}
 
 /// Live figures of a server while its monitor is open.
 public struct ServerLiveState {

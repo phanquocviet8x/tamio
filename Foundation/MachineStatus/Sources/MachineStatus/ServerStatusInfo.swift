@@ -211,7 +211,18 @@ public class ServerStatus: ObservableObject, Equatable {
         let at: Date
     }
 
+    /// Maximum age for reusing the previous round's kernel counters across
+    /// short-lived background polls; older gaps take a fresh 1-second pair so
+    /// rates do not average across sleep or long offline stretches.
+    static let maxReusableSampleAge: TimeInterval = 180
+
     private var previousSample: Sample?
+
+    static func canReuseSample(previousScope: Scope, previousAt: Date, for targetScope: Scope, now: Date) -> Bool {
+        guard previousScope == .full || targetScope == .summary else { return false }
+        let age = now.timeIntervalSince(previousAt)
+        return age >= 0 && age <= maxReusableSampleAge
+    }
 
     /// Drops the once-per-connection static readings so the next refresh
     /// pulls them again, and the last counters: the rates of a new
@@ -238,10 +249,18 @@ public class ServerStatus: ObservableObject, Equatable {
         // The shell multiplexes channels internally; claiming it Sendable
         // is for the compiler, like the legacy model callbacks.
         nonisolated(unsafe) let remote = remote
+        let requestStartedAt = Date()
         staticsLock.lock()
         let includeStatic = sessionHostname == nil || sessionReleaseName == nil
         let previous = previousSample
         staticsLock.unlock()
+        // Decide once whether this round reuses the previous sample so the
+        // remote script's `sampled` flag and local delta calculation match.
+        let reusablePrevious: Sample? = previous.flatMap { sample in
+            Self.canReuseSample(previousScope: sample.scope, previousAt: sample.at, for: scope, now: requestStartedAt)
+                ? sample
+                : nil
+        }
         let group = DispatchGroup()
         let queue = Self.queue
 
@@ -252,7 +271,7 @@ public class ServerStatus: ObservableObject, Equatable {
             defer { group.leave() }
             // A summary sample has no per-core or disk rows to rate a full
             // round against, so a round that widens the scope samples twice.
-            let sampled = previous.map { $0.scope == .full || scope == .summary } ?? false
+            let sampled = reusablePrevious != nil
             let script = Self.monitorScript(includeStatic: includeStatic, scope: scope, sampled: sampled)
             mergedOutput.store(Self.downloadResultFrom(shell: remote, command: script, timeout: timeout))
             readAt.store(Date())
@@ -277,11 +296,11 @@ public class ServerStatus: ObservableObject, Equatable {
         // are then per second of the gap between the two reads; a first
         // round's gap is the script's own second.
         var interval = 1.0
-        if let previous, previous.scope == .full || scope == .summary {
-            sections["cpu-a"] = previous.cpu
-            sections["net-a"] = previous.net
-            sections["disk-a"] = previous.disk
-            interval = max(0.5, readAt.load().timeIntervalSince(previous.at))
+        if let reusablePrevious {
+            sections["cpu-a"] = reusablePrevious.cpu
+            sections["net-a"] = reusablePrevious.net
+            sections["disk-a"] = reusablePrevious.disk
+            interval = max(0.5, readAt.load().timeIntervalSince(reusablePrevious.at))
         }
         staticsLock.lock()
         previousSample = Sample(scope: scope, cpu: sections["cpu-b"], net: sections["net-b"], disk: sections["disk-b"], at: readAt.load())

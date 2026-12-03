@@ -378,13 +378,20 @@ public final class MonitorSession: ObservableObject, Identifiable, Equatable {
         let opened = !(shell.isConnected && shell.isAuthenticated)
         if opened {
             if background { Self.signposter.emitEvent("Background connection attempt") }
-            status.resetSessionStatics()
+            // Foreground reconnects reset statics and take an immediate 1s
+            // sample pair; background summary polls close the shell after each
+            // round, so keeping a recent baseline avoids repeating `/bin/sleep 1`
+            // and static probes on every routine check.
+            if !background {
+                status.resetSessionStatics()
+            }
             let outcome = shell.connectAndAuthenticate(
                 identity: identity,
                 autoIdentities: TamioStore.shared.workerIdentitiesForAutoAuth,
                 for: machine
             )
             guard outcome == .success else {
+                status.resetSessionStatics()
                 let error = shell.hostKeyRefusal ?? shell.getLastError() ?? String(localized: "Unable to connect or authenticate")
                 closeShell()
                 return .failed(error)
@@ -394,6 +401,7 @@ public final class MonitorSession: ObservableObject, Identifiable, Equatable {
         let banner = opened && !background ? shell.remoteBanner : nil
         let read = !isShutDown && status.requestInfoAndWait(with: shell, timeout: timeout, scope: scope)
         if background, read { Self.signposter.emitEvent("Background summary read") }
+        if !read { status.resetSessionStatics() }
         if background || !read { closeShell() }
         #if DEBUG
             Self.trace("\(machine.name) round \(read ? "read" : "empty")")

@@ -20,6 +20,19 @@ extension Notification.Name {
     static let tamioOpenAssistant = Notification.Name("sb.moe.tamio.openAssistant")
 }
 
+private struct HomeTabActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False while another tab is selected in a persistent `TabView` so Home
+    /// pauses globe rendering, dashboard sampling, and live metric re-sorts.
+    var isHomeTabActive: Bool {
+        get { self[HomeTabActiveKey.self] }
+        set { self[HomeTabActiveKey.self] = newValue }
+    }
+}
+
 enum AppRoute: Hashable {
     case home
     case servers
@@ -109,6 +122,7 @@ struct ContentView: View {
         TabView(selection: $selection) {
             Tab("Home", systemImage: "square.grid.2x2", value: AppRoute.home) {
                 NavigationStack { HomeView() }
+                    .environment(\.isHomeTabActive, selection == .home)
             }
 
             Tab("Servers", systemImage: "server.rack", value: AppRoute.servers) {
@@ -202,6 +216,7 @@ struct ContentView: View {
     private var legacyPhoneShell: some View {
         TabView(selection: $selection) {
             NavigationStack { HomeView() }
+                .environment(\.isHomeTabActive, selection == .home)
                 .tabItem { Label("Home", systemImage: "square.grid.2x2") }
                 .tag(AppRoute.home)
             NavigationStack { ServersView() }

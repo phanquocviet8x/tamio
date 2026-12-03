@@ -4,23 +4,20 @@
 //
 //  Native iOS / iPadOS region visualization for the Home Fleet Overview:
 //  - `3D Globe` mode:
-//    * iOS 18+: Native RealityKit (`RealityView`) Metal PBR 4K NASA Earth
-//      (Blue Marble day / Black Marble night city lights), 3D geodesic arcs,
-//      glowing surface beacons, 3D-anchored `BillboardComponent` region badges,
-//      synchronized Rayleigh atmospheric corona, inertia touch drag-rotation,
-//      two-finger pinch-to-zoom, and +/-/World controls.
-//    * iOS 17: Seamless Metal SceneKit fallback sharing the exact same bundled
-//      NASA textures, `SCNBillboardConstraint` badges, pan/pinch/tap gestures.
+//    * On-demand Metal SceneKit 3D Earth using bundled NASA Blue Marble (day)
+//      and Black Marble (night city lights), Fresnel atmospheric glow, 3D
+//      geodesic arcs, glowing beacons, billboard region badges, inertia drag
+//      rotation, pinch-to-zoom, and +/-/World controls. Renders only during
+//      interactions or data updates (0 FPS while idle) to prevent thermal
+//      throttling during long Home sessions.
 //  - `Map` mode:
-//    * Interactive 4K NASA 360° flat world map with automatic VPS fleet framing,
+//    * Interactive NASA 360° flat world map with automatic VPS fleet framing,
 //      seamless horizontal wrapping, strictly in-place zoom down to 1.0x full
 //      world, great-circle arcs, and clickable region badges.
 //
 
 import CoreLocation
 import Foundation
-import Observation
-import RealityKit
 import SceneKit
 import SwiftUI
 import TamioDesign
@@ -103,6 +100,33 @@ private struct GlobeZoomCommand: Equatable {
     let action: GlobeZoomAction
 }
 
+/// Keeps animation work tied strictly to an active gesture or camera transition
+/// so the 3D globe leaves Metal completely idle between interactions.
+@MainActor
+private final class GlobeMotion {
+    private var task: Task<Void, Never>?
+
+    func start(_ step: @escaping (TimeInterval) -> Bool) {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            var lastFrame = CACurrentMediaTime()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+                let now = CACurrentMediaTime()
+                guard step(now - lastFrame) else { break }
+                lastFrame = now
+            }
+            self?.task = nil
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+}
+
 // MARK: - Unified Globe / Map Switcher Container
 
 struct MobileHomeGlobeMapView: View, Equatable {
@@ -110,6 +134,7 @@ struct MobileHomeGlobeMapView: View, Equatable {
     let style: HomeGlobeStyle
     let selectedRegionCode: String?
     let resetToken: Int
+    let isVisible: Bool
     let onSelectRegion: (String) -> Void
 
     nonisolated static func == (lhs: MobileHomeGlobeMapView, rhs: MobileHomeGlobeMapView) -> Bool {
@@ -117,6 +142,7 @@ struct MobileHomeGlobeMapView: View, Equatable {
             && lhs.style == rhs.style
             && lhs.selectedRegionCode == rhs.selectedRegionCode
             && lhs.resetToken == rhs.resetToken
+            && lhs.isVisible == rhs.isVisible
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -153,19 +179,10 @@ struct MobileHomeGlobeMapView: View, Equatable {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: style)
     }
 
-    @ViewBuilder
     private var globeViewport: some View {
-        if #available(iOS 18.0, *) {
-            MobileRealityKitEarthView(
-                regions: regions,
-                selectedRegionCode: selectedRegionCode,
-                resetToken: resetToken,
-                zoomCommand: zoomCommand,
-                isDark: colorScheme == .dark,
-                reduceMotion: reduceMotion,
-                onSelectRegion: onSelectRegion
-            )
-        } else {
+        ZStack {
+            MobileEarthSpaceBackdrop(isDark: colorScheme == .dark)
+
             MobileSceneKitEarthView(
                 regions: regions,
                 selectedRegionCode: selectedRegionCode,
@@ -173,6 +190,7 @@ struct MobileHomeGlobeMapView: View, Equatable {
                 zoomCommand: zoomCommand,
                 isDark: colorScheme == .dark,
                 reduceMotion: reduceMotion,
+                isVisible: isVisible,
                 onSelectRegion: onSelectRegion
             )
         }
@@ -230,711 +248,22 @@ struct MobileHomeGlobeMapView: View, Equatable {
     }
 }
 
-// MARK: - iOS 18+ Native RealityKit PBR 3D Earth (NASA Blue & Black Marble)
+private struct MobileEarthSpaceBackdrop: View {
+    let isDark: Bool
 
-@available(iOS 18.0, *)
-@MainActor
-@Observable
-private final class MobileRealityGlobeOverlayState {
-    var earthScreenRadius: CGFloat = 95
-}
-
-@available(iOS 18.0, *)
-@MainActor
-private final class MobileRealityGlobeEngine {
-    static let fovDegrees: Double = 36.0
-    static let minCameraZ: Double = 1.72
-    static let defaultCameraZ: Double = 3.78
-    static let focusCameraZ: Double = 2.65
-    static let worldOverviewCameraZ: Double = 4.45
-    static let maxCameraZ: Double = 6.20
-
-    let overlayState = MobileRealityGlobeOverlayState()
-
-    private var rootEntity: Entity?
-    private var pitchEntity: Entity?
-    private var yawEntity: Entity?
-    private var earthMeshEntity: ModelEntity?
-    private var arcsEntity: Entity?
-    private var markersEntity: Entity?
-    private var cameraEntity: PerspectiveCamera?
-    private var keyLight: DirectionalLight?
-    private var fillLight: DirectionalLight?
-    private var updateSubscription: EventSubscription?
-
-    private var darkMaterial: PhysicallyBasedMaterial?
-    private var lightMaterial: PhysicallyBasedMaterial?
-
-    private var yaw: Double = -116.0 * .pi / 180.0
-    private var pitch: Double = 18.0 * .pi / 180.0
-    private var velocityYaw: Double = 0
-    private var velocityPitch: Double = 0
-    private var targetYaw: Double?
-    private var targetPitch: Double?
-    private var cameraZ: Double = defaultCameraZ
-    private var targetCameraZ: Double = defaultCameraZ
-    private var isDragging = false
-    private var pinchBaseCameraZ: Double?
-
-    private var regions: [FleetRegionSummary] = []
-    private var selectedCode: String?
-    private var lastResetToken = 0
-    private var lastZoomCommandID = 0
-    private var lastIsDark: Bool?
-    private var reduceMotion = false
-    private var isVisible = true
-    private var textureLoadTask: Task<Void, Never>?
-    private var viewSize: CGSize = .zero
-    private var lastCoronaState: (Double, CGFloat)?
-
-    func setVisible(_ visible: Bool) {
-        isVisible = visible
-    }
-
-    func attach(to content: inout RealityViewCameraContent, regions: [FleetRegionSummary], selectedCode: String?, isDark: Bool, reduceMotion: Bool) {
-        self.regions = regions
-        self.selectedCode = selectedCode
-        self.reduceMotion = reduceMotion
-
-        content.camera = .virtual
-
-        let cam = PerspectiveCamera()
-        cam.camera.fieldOfViewInDegrees = Float(Self.fovDegrees)
-        cam.camera.near = 0.05
-        cam.camera.far = 30.0
-        cam.position = [0, 0, Float(cameraZ)]
-        cam.look(at: [0, 0, 0], from: [0, 0, Float(cameraZ)], relativeTo: nil)
-        content.add(cam)
-        cameraEntity = cam
-
-        let key = DirectionalLight()
-        key.light.color = UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 1.0)
-        key.light.intensity = isDark ? 2600 : 4400
-        key.look(at: [0, 0, 0], from: [-2.4, 1.9, 3.6], relativeTo: nil)
-        content.add(key)
-        keyLight = key
-
-        let fill = DirectionalLight()
-        fill.light.color = UIColor(red: 0.72, green: 0.86, blue: 1.0, alpha: 1.0)
-        fill.light.intensity = isDark ? 1550 : 2100
-        fill.look(at: [0, 0, 0], from: [2.8, -1.2, 2.5], relativeTo: nil)
-        content.add(fill)
-        fillLight = fill
-
-        let rim = DirectionalLight()
-        rim.light.color = UIColor(red: 0.44, green: 0.78, blue: 1.0, alpha: 1.0)
-        rim.light.intensity = 1750
-        rim.look(at: [0, 0, 0], from: [0.0, 1.8, -2.6], relativeTo: nil)
-        content.add(rim)
-
-        let root = Entity()
-        let pitchNode = Entity()
-        let yawNode = Entity()
-
-        let sphereMesh = MeshResource.generateSphere(radius: 1.0)
-        let earthMat = immediateEarthMaterial(isDark: isDark)
-        let earthEntity = ModelEntity(mesh: sphereMesh, materials: [earthMat])
-        earthEntity.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
-        yawNode.addChild(earthEntity)
-
-        let arcs = Entity()
-        let markers = Entity()
-        yawNode.addChild(arcs)
-        yawNode.addChild(markers)
-        pitchNode.addChild(yawNode)
-        root.addChild(pitchNode)
-        content.add(root)
-
-        rootEntity = root
-        pitchEntity = pitchNode
-        yawEntity = yawNode
-        earthMeshEntity = earthEntity
-        arcsEntity = arcs
-        markersEntity = markers
-        lastIsDark = isDark
-
-        let initial = overviewAngles(for: regions)
-        pitch = Double(initial.pitch)
-        yaw = Double(initial.yaw)
-        cameraZ = Self.defaultCameraZ
-        targetCameraZ = Self.defaultCameraZ
-        applyTransforms()
-        rebuildOverlays()
-        ensureEarthTexturesLoaded(isDark: isDark)
-
-        updateSubscription?.cancel()
-        updateSubscription = content.subscribe(to: SceneEvents.Update.self) { [weak self] event in
-            self?.stepFrame(dt: event.deltaTime)
-        }
-    }
-
-    func detach() {
-        textureLoadTask?.cancel()
-        textureLoadTask = nil
-        updateSubscription?.cancel()
-        updateSubscription = nil
-    }
-
-    func setViewSize(_ size: CGSize) {
-        guard size != viewSize, size.width > 10, size.height > 10 else { return }
-        viewSize = size
-        updateCoronaIfNeeded(force: true)
-    }
-
-    func sync(
-        regions: [FleetRegionSummary],
-        selectedCode: String?,
-        resetToken: Int,
-        zoomCommand: GlobeZoomCommand?,
-        isDark: Bool,
-        reduceMotion: Bool
-    ) {
-        self.reduceMotion = reduceMotion
-
-        if lastIsDark != isDark {
-            lastIsDark = isDark
-            earthMeshEntity?.model?.materials = [immediateEarthMaterial(isDark: isDark)]
-            ensureEarthTexturesLoaded(isDark: isDark)
-            keyLight?.light.intensity = isDark ? 2600 : 4400
-            fillLight?.light.intensity = isDark ? 1550 : 2100
-        }
-
-        let hadNoRegions = self.regions.isEmpty
-        let dataChanged = regions != self.regions || selectedCode != self.selectedCode
-        self.regions = regions
-
-        if dataChanged {
-            let selectionChanged = selectedCode != self.selectedCode
-            self.selectedCode = selectedCode
-            rebuildOverlays()
-
-            if selectionChanged {
-                if let code = selectedCode, let region = regions.first(where: { $0.code == code }) {
-                    let angles = EarthGeoMath.earthRigAngles(focusingLat: region.latitude, lon: region.longitude)
-                    flyTo(pitch: Double(angles.pitch), yaw: Double(angles.yaw), cameraZ: Self.focusCameraZ)
-                } else {
-                    let focus = overviewAngles(for: regions)
-                    flyTo(pitch: Double(focus.pitch), yaw: Double(focus.yaw), cameraZ: Self.defaultCameraZ)
-                }
-            }
-        }
-
-        if hadNoRegions, !regions.isEmpty, selectedCode == nil {
-            let focus = overviewAngles(for: regions)
-            flyTo(pitch: Double(focus.pitch), yaw: Double(focus.yaw), cameraZ: Self.defaultCameraZ)
-        }
-
-        if resetToken != lastResetToken {
-            lastResetToken = resetToken
-            if selectedCode == nil {
-                let focus = overviewAngles(for: regions)
-                flyTo(pitch: Double(focus.pitch), yaw: Double(focus.yaw), cameraZ: Self.defaultCameraZ)
-            }
-        }
-
-        if let cmd = zoomCommand, cmd.id != lastZoomCommandID {
-            lastZoomCommandID = cmd.id
-            applyZoomAction(cmd.action)
-        }
-    }
-
-    func applyZoomAction(_ action: GlobeZoomAction) {
-        switch action {
-        case .zoomIn:
-            targetCameraZ = max(Self.minCameraZ, targetCameraZ * 0.76)
-        case .zoomOut:
-            targetCameraZ = min(Self.maxCameraZ, targetCameraZ * 1.32)
-        case .worldOverview:
-            let focus = overviewAngles(for: regions)
-            flyTo(pitch: Double(focus.pitch), yaw: Double(focus.yaw), cameraZ: Self.worldOverviewCameraZ)
-        }
-        if reduceMotion {
-            cameraZ = targetCameraZ
-            applyTransforms()
-            updateCoronaIfNeeded(force: true)
-        }
-    }
-
-    func handleDragChanged(dx: CGFloat, dy: CGFloat) {
-        isDragging = true
-        targetYaw = nil
-        targetPitch = nil
-        velocityYaw = 0
-        velocityPitch = 0
-        let zoomScale = min(1.15, max(0.42, (cameraZ - 1.0) / 2.6))
-        let sens = 0.0085 * zoomScale
-        yaw += Double(dx) * sens
-        pitch = max(-1.18, min(1.18, pitch + Double(dy) * sens))
-        applyTransforms()
-    }
-
-    func handleDragEnded(velocityX: CGFloat, velocityY: CGFloat) {
-        isDragging = false
-        let zoomScale = min(1.1, max(0.45, (cameraZ - 1.0) / 2.6))
-        velocityYaw = max(-0.16, min(0.16, Double(velocityX) * 0.00018 * zoomScale))
-        velocityPitch = max(-0.10, min(0.10, Double(velocityY) * 0.00018 * zoomScale))
-    }
-
-    func handlePinchChanged(magnification: CGFloat) {
-        if pinchBaseCameraZ == nil {
-            pinchBaseCameraZ = cameraZ
-        }
-        let base = pinchBaseCameraZ ?? cameraZ
-        let clampedMag = max(0.25, min(4.0, Double(magnification)))
-        let next = max(Self.minCameraZ, min(Self.maxCameraZ, base / clampedMag))
-        cameraZ = next
-        targetCameraZ = next
-        applyTransforms()
-        updateCoronaIfNeeded(force: true)
-    }
-
-    func handlePinchEnded() {
-        pinchBaseCameraZ = nil
-    }
-
-    func regionCode(from tappedEntity: Entity) -> String? {
-        var current: Entity? = tappedEntity
-        while let node = current {
-            if node.name.hasPrefix("region.") {
-                return String(node.name.dropFirst("region.".count))
-            }
-            current = node.parent
-        }
-        return nil
-    }
-
-    private func flyTo(pitch targetP: Double, yaw targetY: Double, cameraZ targetZ: Double) {
-        velocityYaw = 0
-        velocityPitch = 0
-        targetCameraZ = max(Self.minCameraZ, min(Self.maxCameraZ, targetZ))
-        if reduceMotion {
-            pitch = targetP
-            yaw = targetY
-            cameraZ = targetCameraZ
-            targetPitch = nil
-            targetYaw = nil
-            applyTransforms()
-            updateCoronaIfNeeded(force: true)
-        } else {
-            targetPitch = targetP
-            targetYaw = targetY
-        }
-    }
-
-    private func stepFrame(dt rawDt: TimeInterval) {
-        guard isVisible else { return }
-        let dt = min(0.05, max(0.001, rawDt))
-        var changed = false
-
-        if abs(cameraZ - targetCameraZ) > 0.0015 {
-            cameraZ += (targetCameraZ - cameraZ) * min(1.0, dt * 7.5)
-            changed = true
-        } else if cameraZ != targetCameraZ {
-            cameraZ = targetCameraZ
-            changed = true
-        }
-
-        if !isDragging {
-            if let ty = targetYaw, let tp = targetPitch {
-                let dy = shortestAngleDelta(from: yaw, to: ty)
-                let dp = tp - pitch
-                let step = min(1.0, dt * 6.5)
-                yaw += dy * step
-                pitch += dp * step
-                changed = true
-                if abs(dy) < 0.0018, abs(dp) < 0.0018 {
-                    yaw = ty
-                    pitch = tp
-                    targetYaw = nil
-                    targetPitch = nil
-                }
-            } else if abs(velocityYaw) > 0.00025 || abs(velocityPitch) > 0.00025 {
-                yaw += velocityYaw
-                pitch = max(-1.18, min(1.18, pitch + velocityPitch))
-                let decay = pow(0.91, dt * 60.0)
-                velocityYaw *= decay
-                velocityPitch *= decay
-                changed = true
-            } else if !reduceMotion, selectedCode == nil {
-                yaw += dt * 0.09
-                changed = true
-            }
-        }
-
-        if changed {
-            applyTransforms()
-            updateCoronaIfNeeded(force: false)
-        }
-    }
-
-    private func applyTransforms() {
-        pitchEntity?.orientation = simd_quatf(angle: Float(pitch), axis: [1, 0, 0])
-        yawEntity?.orientation = simd_quatf(angle: Float(yaw), axis: [0, 1, 0])
-        cameraEntity?.position = [0, 0, Float(cameraZ)]
-    }
-
-    private func updateCoronaIfNeeded(force: Bool) {
-        guard viewSize.height > 10 else { return }
-        if !force, let prev = lastCoronaState,
-           abs(prev.0 - cameraZ) < 0.001,
-           prev.1 == viewSize.height
-        {
-            return
-        }
-        lastCoronaState = (cameraZ, viewSize.height)
-        overlayState.earthScreenRadius = EarthGeoMath.projectedEarthRadius(
-            cameraZ: cameraZ,
-            fovDegrees: Self.fovDegrees,
-            viewHeight: viewSize.height
+    var body: some View {
+        RadialGradient(
+            colors: isDark
+                ? [Color(red: 0.06, green: 0.11, blue: 0.21), Color(red: 0.025, green: 0.04, blue: 0.08)]
+                : [Color(red: 0.85, green: 0.91, blue: 0.98), Color(red: 0.72, green: 0.82, blue: 0.94)],
+            center: .center,
+            startRadius: 36,
+            endRadius: 240
         )
     }
-
-    private func overviewAngles(for regions: [FleetRegionSummary]) -> (pitch: CGFloat, yaw: CGFloat) {
-        let coords = regions.map { (lat: $0.latitude, lon: $0.longitude) }
-        if let center = EarthGeoMath.centroid(of: coords) {
-            return EarthGeoMath.earthRigAngles(focusingLat: center.lat, lon: center.lon)
-        }
-        return EarthGeoMath.earthRigAngles(focusingLat: 22.0, lon: 118.0)
-    }
-
-    private func shortestAngleDelta(from current: Double, to target: Double) -> Double {
-        var d = (target - current).truncatingRemainder(dividingBy: .pi * 2)
-        if d > .pi { d -= .pi * 2 }
-        if d < -.pi { d += .pi * 2 }
-        return d
-    }
-
-    private func immediateEarthMaterial(isDark: Bool) -> PhysicallyBasedMaterial {
-        if isDark, let cached = darkMaterial { return cached }
-        if !isDark, let cached = lightMaterial { return cached }
-        if let pack = EarthTextureCache.shared.cachedTextures(isDark: isDark) {
-            return makeEarthMaterial(from: pack, isDark: isDark)
-        }
-        var placeholder = PhysicallyBasedMaterial()
-        placeholder.metallic = .init(floatLiteral: 0.0)
-        placeholder.roughness = .init(floatLiteral: 0.65)
-        placeholder.baseColor = .init(tint: isDark
-            ? UIColor(red: 0.08, green: 0.16, blue: 0.30, alpha: 1)
-            : UIColor(red: 0.25, green: 0.52, blue: 0.82, alpha: 1))
-        return placeholder
-    }
-
-    private func ensureEarthTexturesLoaded(isDark: Bool) {
-        if isDark, darkMaterial != nil { return }
-        if !isDark, lightMaterial != nil { return }
-        textureLoadTask?.cancel()
-        textureLoadTask = Task { @MainActor [weak self] in
-            let pack = await EarthTextureCache.shared.loadTexturesAsync(isDark: isDark)
-            guard !Task.isCancelled, let self else { return }
-            let mat = self.makeEarthMaterial(from: pack, isDark: isDark)
-            if self.lastIsDark == isDark {
-                self.earthMeshEntity?.model?.materials = [mat]
-            }
-        }
-    }
-
-    private func makeEarthMaterial(from pack: EarthTexturePack, isDark: Bool) -> PhysicallyBasedMaterial {
-        if isDark, let cached = darkMaterial { return cached }
-        if !isDark, let cached = lightMaterial { return cached }
-
-        var mat = PhysicallyBasedMaterial()
-        mat.metallic = .init(floatLiteral: 0.0)
-
-        if let baseTex = try? TextureResource(image: pack.diffuse, options: .init(semantic: .color)) {
-            mat.baseColor = .init(texture: .init(baseTex))
-            if !isDark {
-                mat.emissiveColor = .init(texture: .init(baseTex))
-                mat.emissiveIntensity = 0.24
-            }
-        }
-        if let normalCG = pack.normal,
-           let normalTex = try? TextureResource(image: normalCG, options: .init(semantic: .normal))
-        {
-            mat.normal = .init(texture: .init(normalTex))
-        }
-        if let roughTex = try? TextureResource(image: pack.roughness, options: .init(semantic: .raw)) {
-            mat.roughness = .init(texture: .init(roughTex))
-        } else {
-            mat.roughness = .init(floatLiteral: 0.65)
-        }
-        if isDark, let emitCG = pack.emission,
-           let emitTex = try? TextureResource(image: emitCG, options: .init(semantic: .color))
-        {
-            mat.emissiveColor = .init(texture: .init(emitTex))
-            mat.emissiveIntensity = 2.35
-        }
-
-        if isDark {
-            darkMaterial = mat
-        } else {
-            lightMaterial = mat
-        }
-        return mat
-    }
-
-    private func rebuildOverlays() {
-        guard let arcsRoot = arcsEntity, let markersRoot = markersEntity else { return }
-        arcsRoot.children.removeAll()
-        markersRoot.children.removeAll()
-
-        let online = regions.filter(\.hasOnline)
-        if online.count >= 2 {
-            let anchor = online[0]
-            var arcMat = UnlitMaterial(color: UIColor(red: 0.38, green: 0.80, blue: 1.0, alpha: 1.0))
-            arcMat.blending = .transparent(opacity: .init(floatLiteral: 0.86))
-
-            for target in online.dropFirst().prefix(6) {
-                let pts = EarthGeoMath.geodesicPointsSIMD(
-                    fromLat: anchor.latitude, fromLon: anchor.longitude,
-                    toLat: target.latitude, toLon: target.longitude,
-                    radius: 1.008,
-                    liftHeight: 0.10,
-                    steps: 36
-                )
-                if let tubeMesh = try? EarthGeoMath.makeRealityTubeMesh(points: pts, radius: 0.0038, radialSegments: 6) {
-                    arcsRoot.addChild(ModelEntity(mesh: tubeMesh, materials: [arcMat]))
-                }
-            }
-        }
-
-        for region in regions {
-            let isSelected = region.code == selectedCode
-            let tint: UIColor = region.hasOnline
-                ? (isSelected
-                    ? UIColor(red: 0.62, green: 0.56, blue: 1.0, alpha: 1.0)
-                    : UIColor(red: 0.36, green: 0.84, blue: 1.0, alpha: 1.0))
-                : UIColor.systemGray
-
-            let pos = EarthGeoMath.positionSIMD(lat: region.latitude, lon: region.longitude, radius: 1.012)
-            let outward = simd_normalize(pos)
-
-            let markerRoot = Entity()
-            markerRoot.name = "region.\(region.code)"
-            markerRoot.position = pos
-
-            let dotRadius: Float = isSelected ? 0.025 : 0.019
-            let dotEntity = ModelEntity(mesh: .generateSphere(radius: dotRadius), materials: [UnlitMaterial(color: tint)])
-            dotEntity.name = "region.\(region.code)"
-            dotEntity.components.set(InputTargetComponent())
-            dotEntity.components.set(CollisionComponent(shapes: [.generateSphere(radius: 0.055)]))
-            markerRoot.addChild(dotEntity)
-
-            if region.hasOnline {
-                let haloMesh = MeshResource.generateSphere(radius: isSelected ? 0.044 : 0.032)
-                var haloMat = UnlitMaterial(color: tint)
-                haloMat.blending = .transparent(opacity: .init(floatLiteral: 0.30))
-                markerRoot.addChild(ModelEntity(mesh: haloMesh, materials: [haloMat]))
-            }
-
-            if let badge = Self.renderBadgeCGImage(
-                code: region.code,
-                countText: "\(region.onlineCount)/\(region.totalCount)",
-                tint: tint,
-                selected: isSelected
-            ),
-                let tex = try? TextureResource(image: badge.image, options: .init(semantic: .color))
-            {
-                let badgeHeight: Float = isSelected ? 0.14 : 0.12
-                let badgeWidth: Float = badgeHeight * Float(badge.aspect)
-                let planeMesh = MeshResource.generatePlane(width: badgeWidth, height: badgeHeight)
-                var badgeMat = UnlitMaterial()
-                badgeMat.color = .init(tint: .white, texture: .init(tex))
-                badgeMat.blending = .transparent(opacity: .init(floatLiteral: 1.0))
-                badgeMat.opacityThreshold = 0.04
-
-                let badgeEntity = ModelEntity(mesh: planeMesh, materials: [badgeMat])
-                badgeEntity.name = "region.\(region.code)"
-                badgeEntity.position = outward * (isSelected ? 0.115 : 0.095)
-                badgeEntity.components.set(BillboardComponent())
-                badgeEntity.components.set(InputTargetComponent())
-                badgeEntity.components.set(CollisionComponent(shapes: [.generateBox(width: badgeWidth, height: badgeHeight, depth: 0.03)]))
-                markerRoot.addChild(badgeEntity)
-            }
-
-            markersRoot.addChild(markerRoot)
-        }
-    }
-
-    private static func renderBadgeCGImage(code: String, countText: String, tint: UIColor, selected: Bool) -> (image: CGImage, aspect: CGFloat)? {
-        let codeFont = UIFont.monospacedSystemFont(ofSize: 34, weight: .bold)
-        let countFont = UIFont.monospacedSystemFont(ofSize: 30, weight: .medium)
-        let codeAttr: [NSAttributedString.Key: Any] = [.font: codeFont, .foregroundColor: UIColor.white]
-        let countAttr: [NSAttributedString.Key: Any] = [.font: countFont, .foregroundColor: UIColor.white.withAlphaComponent(0.78)]
-
-        let codeSize = (code as NSString).size(withAttributes: codeAttr)
-        let countSize = (countText as NSString).size(withAttributes: countAttr)
-        let padX: CGFloat = 24
-        let padY: CGFloat = 14
-        let dotD: CGFloat = 18
-        let gap: CGFloat = 14
-
-        let w = ceil(padX * 2 + dotD + gap + codeSize.width + gap * 0.8 + countSize.width)
-        let h = ceil(max(codeSize.height, countSize.height) + padY * 2)
-        guard w > 4, h > 4 else { return nil }
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format)
-        let image = renderer.image { _ in
-            let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-            let pillRect = bounds.insetBy(dx: 3, dy: 3)
-            let pill = UIBezierPath(roundedRect: pillRect, cornerRadius: pillRect.height * 0.5)
-            UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 0.90).setFill()
-            pill.fill()
-            tint.withAlphaComponent(selected ? 0.98 : 0.72).setStroke()
-            pill.lineWidth = selected ? 4.5 : 3.0
-            pill.stroke()
-
-            let dotRect = CGRect(x: padX, y: (bounds.height - dotD) * 0.5, width: dotD, height: dotD)
-            tint.setFill()
-            UIBezierPath(ovalIn: dotRect).fill()
-
-            let codeX = padX + dotD + gap
-            (code as NSString).draw(at: CGPoint(x: codeX, y: (bounds.height - codeSize.height) * 0.5), withAttributes: codeAttr)
-            let countX = codeX + codeSize.width + gap * 0.8
-            (countText as NSString).draw(at: CGPoint(x: countX, y: (bounds.height - countSize.height) * 0.5), withAttributes: countAttr)
-        }
-        guard let cg = image.cgImage else { return nil }
-        return (cg, w / h)
-    }
 }
 
-@available(iOS 18.0, *)
-private struct MobileRealityKitEarthView: View {
-    let regions: [FleetRegionSummary]
-    let selectedRegionCode: String?
-    let resetToken: Int
-    let zoomCommand: GlobeZoomCommand?
-    let isDark: Bool
-    let reduceMotion: Bool
-    let onSelectRegion: (String) -> Void
-
-    @State private var engine = MobileRealityGlobeEngine()
-    @State private var lastDragLocation: CGPoint?
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                MobileEarthSpaceBackdrop(
-                    overlayState: engine.overlayState,
-                    isDark: isDark
-                )
-
-                RealityView { content in
-                    engine.attach(
-                        to: &content,
-                        regions: regions,
-                        selectedCode: selectedRegionCode,
-                        isDark: isDark,
-                        reduceMotion: reduceMotion
-                    )
-                } update: { _ in
-                    engine.sync(
-                        regions: regions,
-                        selectedCode: selectedRegionCode,
-                        resetToken: resetToken,
-                        zoomCommand: zoomCommand,
-                        isDark: isDark,
-                        reduceMotion: reduceMotion
-                    )
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 3)
-                        .onChanged { value in
-                            if let prev = lastDragLocation {
-                                engine.handleDragChanged(
-                                    dx: value.location.x - prev.x,
-                                    dy: value.location.y - prev.y
-                                )
-                            }
-                            lastDragLocation = value.location
-                        }
-                        .onEnded { value in
-                            lastDragLocation = nil
-                            engine.handleDragEnded(
-                                velocityX: value.velocity.width,
-                                velocityY: value.velocity.height
-                            )
-                        }
-                )
-                .simultaneousGesture(
-                    MagnifyGesture()
-                        .onChanged { value in
-                            engine.handlePinchChanged(magnification: value.magnification)
-                        }
-                        .onEnded { _ in
-                            engine.handlePinchEnded()
-                        }
-                )
-                .simultaneousGesture(
-                    SpatialTapGesture()
-                        .targetedToAnyEntity()
-                        .onEnded { value in
-                            if let code = engine.regionCode(from: value.entity) {
-                                HapticsPreference.impact()
-                                onSelectRegion(code)
-                            }
-                        }
-                )
-            }
-            .onAppear {
-                engine.setViewSize(geo.size)
-                engine.setVisible(true)
-            }
-            .onChange(of: geo.size) { _, newSize in
-                engine.setViewSize(newSize)
-            }
-            .onScrollVisibilityChange(threshold: 0.05) { visible in
-                engine.setVisible(visible)
-            }
-            .onDisappear {
-                engine.setVisible(false)
-                engine.detach()
-            }
-        }
-    }
-}
-
-@available(iOS 18.0, *)
-private struct MobileEarthSpaceBackdrop: View {
-    let overlayState: MobileRealityGlobeOverlayState
-    let isDark: Bool
-
-    var body: some View {
-        let r = max(40, overlayState.earthScreenRadius)
-        ZStack {
-            RadialGradient(
-                colors: isDark
-                    ? [Color(red: 0.06, green: 0.11, blue: 0.21), Color(red: 0.025, green: 0.04, blue: 0.08)]
-                    : [Color(red: 0.85, green: 0.91, blue: 0.98), Color(red: 0.72, green: 0.82, blue: 0.94)],
-                center: .center,
-                startRadius: r * 0.4,
-                endRadius: max(220, r * 2.2)
-            )
-
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: Color(red: 0.30, green: 0.68, blue: 1.0).opacity(0.0), location: 0.72),
-                            .init(color: Color(red: 0.34, green: 0.74, blue: 1.0).opacity(isDark ? 0.56 : 0.42), location: 0.87),
-                            .init(color: Color(red: 0.24, green: 0.60, blue: 1.0).opacity(isDark ? 0.20 : 0.14), location: 0.94),
-                            .init(color: Color.clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: r * 1.15
-                    )
-                )
-                .frame(width: r * 2.30, height: r * 2.30)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
-// MARK: - iOS 17 Seamless SceneKit Fallback (Exact Same 4K NASA Textures + Full Zoom)
+// MARK: - On-Demand Metal SceneKit 3D Earth (0 FPS Idle, Full Gesture & Zoom Support)
 
 private struct MobileSceneKitEarthView: UIViewRepresentable {
     let regions: [FleetRegionSummary]
@@ -943,6 +272,7 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
     let zoomCommand: GlobeZoomCommand?
     let isDark: Bool
     let reduceMotion: Bool
+    let isVisible: Bool
     let onSelectRegion: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -951,16 +281,18 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView(frame: .zero, options: nil)
-        view.backgroundColor = isDark
-            ? UIColor(red: 0.035, green: 0.055, blue: 0.105, alpha: 1)
-            : UIColor(red: 0.78, green: 0.86, blue: 0.96, alpha: 1)
+        view.isOpaque = false
+        view.backgroundColor = .clear
         view.antialiasingMode = .multisampling2X
         view.autoenablesDefaultLighting = false
-        view.rendersContinuously = !reduceMotion
+        // Render strictly on demand (when transforms, overlays, or materials change)
+        // so sitting on Home costs 0 GPU frames/sec and never triggers thermal throttling.
+        view.rendersContinuously = false
+        view.isPlaying = false
         view.preferredFramesPerSecond = 60
         view.isJitteringEnabled = false
 
-        context.coordinator.configure(view: view, isDark: isDark, reduceMotion: reduceMotion)
+        context.coordinator.configure(view: view, isDark: isDark, regions: regions, reduceMotion: reduceMotion)
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
@@ -975,15 +307,13 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             resetToken: resetToken,
             zoomCommand: zoomCommand,
             isDark: isDark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            isVisible: isVisible
         )
         return view
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        uiView.backgroundColor = isDark
-            ? UIColor(red: 0.035, green: 0.055, blue: 0.105, alpha: 1)
-            : UIColor(red: 0.78, green: 0.86, blue: 0.96, alpha: 1)
         context.coordinator.onSelectRegion = onSelectRegion
         context.coordinator.update(
             regions: regions,
@@ -991,155 +321,188 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             resetToken: resetToken,
             zoomCommand: zoomCommand,
             isDark: isDark,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            isVisible: isVisible
         )
     }
 
-    static func dismantleUIView(_ uiView: SCNView, coordinator _: Coordinator) {
+    static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
+        coordinator.stopMotion()
         uiView.rendersContinuously = false
-        uiView.delegate = nil
+        uiView.isPlaying = false
+        uiView.scene = nil
     }
 
-    final class Coordinator: NSObject, SCNSceneRendererDelegate {
-        private final class RenderState: @unchecked Sendable {
-            static let minCameraZ: Float = 1.72
-            static let defaultCameraZ: Float = 3.55
-            static let maxCameraZ: Float = 5.80
+    @MainActor
+    private final class RenderState {
+        static let minCameraZ: CGFloat = 1.62
+        static let defaultCameraZ: CGFloat = 3.45
+        static let maxCameraZ: CGFloat = 5.80
 
-            private let lock = NSLock()
-            let pitchNode: SCNNode
-            let yawNode: SCNNode
-            let cameraNode: SCNNode
+        private let motion = GlobeMotion()
+        private let pitchNode: SCNNode
+        private let yawNode: SCNNode
+        private let cameraNode: SCNNode
 
-            private var yaw: Float = Float(-116.0 * .pi / 180.0)
-            private var pitch: Float = Float(18.0 * .pi / 180.0)
-            private var velocityYaw: Float = 0
-            private var velocityPitch: Float = 0
-            private var targetYaw: Float?
-            private var targetPitch: Float?
-            private var cameraZ: Float = defaultCameraZ
-            private var targetCameraZ: Float = defaultCameraZ
-            private var isDragging = false
-            private var hasSelection = false
-            private var reduceMotion = false
-            private var lastTime: TimeInterval?
+        private var yaw: CGFloat = CGFloat(-116.0 * .pi / 180.0)
+        private var pitch: CGFloat = CGFloat(18.0 * .pi / 180.0)
+        private var velocityYaw: CGFloat = 0
+        private var velocityPitch: CGFloat = 0
+        private var targetYaw: CGFloat?
+        private var targetPitch: CGFloat?
+        private var cameraZ: CGFloat = defaultCameraZ
+        private var targetCameraZ: CGFloat = defaultCameraZ
+        private var isDragging = false
+        private var reduceMotion = false
+        private var isVisible = true
 
-            init(pitchNode: SCNNode, yawNode: SCNNode, cameraNode: SCNNode) {
-                self.pitchNode = pitchNode
-                self.yawNode = yawNode
-                self.cameraNode = cameraNode
+        init(pitchNode: SCNNode, yawNode: SCNNode, cameraNode: SCNNode) {
+            self.pitchNode = pitchNode
+            self.yawNode = yawNode
+            self.cameraNode = cameraNode
+        }
+
+        func setInitial(pitch: CGFloat, yaw: CGFloat, cameraZ: CGFloat, reduceMotion: Bool) {
+            self.pitch = pitch
+            self.yaw = yaw
+            self.cameraZ = cameraZ
+            targetCameraZ = cameraZ
+            self.reduceMotion = reduceMotion
+            applyImmediate(pitch: pitch, yaw: yaw, cameraZ: cameraZ)
+        }
+
+        func setFlags(reduceMotion: Bool, isVisible: Bool) {
+            self.reduceMotion = reduceMotion
+            self.isVisible = isVisible
+            if isVisible {
+                updateMotion()
+            } else {
+                motion.stop()
             }
+        }
 
-            func setFlags(hasSelection: Bool, reduceMotion: Bool) {
-                lock.lock()
-                self.hasSelection = hasSelection
-                self.reduceMotion = reduceMotion
-                lock.unlock()
-            }
-
-            func setTarget(pitch p: Float, yaw y: Float, cameraZ z: Float) {
-                lock.lock()
-                velocityYaw = 0
-                velocityPitch = 0
-                targetCameraZ = max(Self.minCameraZ, min(Self.maxCameraZ, z))
-                if reduceMotion {
-                    pitch = p
-                    yaw = y
-                    cameraZ = targetCameraZ
-                    targetPitch = nil
-                    targetYaw = nil
-                    applyLocked()
-                } else {
-                    targetPitch = p
-                    targetYaw = y
-                }
-                lock.unlock()
-            }
-
-            func multiplyZoom(by factor: Float) {
-                lock.lock()
-                targetCameraZ = max(Self.minCameraZ, min(Self.maxCameraZ, targetCameraZ * factor))
-                if reduceMotion {
-                    cameraZ = targetCameraZ
-                    applyLocked()
-                }
-                lock.unlock()
-            }
-
-            func handleDrag(dx: CGFloat, dy: CGFloat) {
-                lock.lock()
-                isDragging = true
-                targetYaw = nil
+        func setTarget(pitch p: CGFloat, yaw y: CGFloat, cameraZ z: CGFloat) {
+            velocityYaw = 0
+            velocityPitch = 0
+            let clampedZ = max(Self.minCameraZ, min(Self.maxCameraZ, z))
+            targetCameraZ = clampedZ
+            if reduceMotion {
+                pitch = p
+                yaw = y
+                cameraZ = clampedZ
                 targetPitch = nil
-                velocityYaw = 0
-                velocityPitch = 0
-                let zoomScale = min(1.15, max(0.42, (cameraZ - 1.0) / 2.6))
-                let sens: Float = 0.0085 * zoomScale
-                yaw += Float(dx) * sens
-                pitch = max(-1.18, min(1.18, pitch + Float(dy) * sens))
-                applyLocked()
-                lock.unlock()
+                targetYaw = nil
+                applyImmediate(pitch: pitch, yaw: yaw, cameraZ: clampedZ)
+            } else {
+                targetPitch = p
+                targetYaw = y
+                updateMotion()
+            }
+        }
+
+        func multiplyZoom(by factor: CGFloat, immediate: Bool = false) {
+            let next = max(Self.minCameraZ, min(Self.maxCameraZ, (immediate ? cameraZ : targetCameraZ) * factor))
+            targetCameraZ = next
+            if immediate || reduceMotion {
+                cameraZ = next
+                applyImmediate(pitch: pitch, yaw: yaw, cameraZ: cameraZ)
+            } else {
+                updateMotion()
+            }
+        }
+
+        func handleDrag(dx: CGFloat, dy: CGFloat) {
+            isDragging = true
+            targetYaw = nil
+            targetPitch = nil
+            velocityYaw = 0
+            velocityPitch = 0
+            let zoomScale = min(1.15, max(0.42, (cameraZ - 1.0) / 2.6))
+            let sens: CGFloat = 0.0085 * zoomScale
+            yaw += dx * sens
+            pitch = max(-1.18, min(1.18, pitch + dy * sens))
+            applyImmediate(pitch: pitch, yaw: yaw, cameraZ: cameraZ)
+        }
+
+        func handleDragEnded(vx: CGFloat, vy: CGFloat) {
+            isDragging = false
+            guard !reduceMotion else { return }
+            let zoomScale = min(1.1, max(0.45, (cameraZ - 1.0) / 2.6))
+            velocityYaw = max(-0.14, min(0.14, vx * 0.00014 * zoomScale))
+            velocityPitch = max(-0.08, min(0.08, vy * 0.00014 * zoomScale))
+            updateMotion()
+        }
+
+        private var hasMotion: Bool {
+            cameraZ != targetCameraZ
+                || (!isDragging && (targetYaw != nil || abs(velocityYaw) > 0.0003 || abs(velocityPitch) > 0.0003))
+        }
+
+        private func updateMotion() {
+            guard isVisible, hasMotion else { return }
+            motion.start { [weak self] elapsed in self?.stepFrame(elapsed) ?? false }
+        }
+
+        private func stepFrame(_ elapsed: TimeInterval) -> Bool {
+            guard hasMotion else { return false }
+            let dt = CGFloat(min(0.05, max(0.001, elapsed)))
+
+            if abs(cameraZ - targetCameraZ) > 0.002 {
+                cameraZ += (targetCameraZ - cameraZ) * min(1.0, dt * 7.5)
+            } else {
+                cameraZ = targetCameraZ
             }
 
-            func handleDragEnded(vx: CGFloat, vy: CGFloat) {
-                lock.lock()
-                isDragging = false
-                let zoomScale = min(1.1, max(0.45, (cameraZ - 1.0) / 2.6))
-                velocityYaw = max(-0.14, min(0.14, Float(vx) * 0.00014 * zoomScale))
-                velocityPitch = max(-0.08, min(0.08, Float(vy) * 0.00014 * zoomScale))
-                lock.unlock()
-            }
-
-            func stepOnRenderThread(time: TimeInterval) {
-                lock.lock()
-                let dt: Float
-                if let prev = lastTime {
-                    dt = Float(min(0.05, max(0.001, time - prev)))
-                } else {
-                    dt = 1.0 / 60.0
-                }
-                lastTime = time
-
-                if abs(cameraZ - targetCameraZ) > 0.0015 {
-                    cameraZ += (targetCameraZ - cameraZ) * min(1.0, dt * 7.5)
-                } else {
-                    cameraZ = targetCameraZ
-                }
-
-                if !isDragging {
-                    if let ty = targetYaw, let tp = targetPitch {
-                        var dy = (ty - yaw).truncatingRemainder(dividingBy: .pi * 2)
-                        if dy > .pi { dy -= .pi * 2 }
-                        if dy < -.pi { dy += .pi * 2 }
-                        let dp = tp - pitch
-                        let step = min(1.0, dt * 6.5)
-                        yaw += dy * step
-                        pitch += dp * step
-                        if abs(dy) < 0.002, abs(dp) < 0.002 {
-                            yaw = ty
-                            pitch = tp
-                            targetYaw = nil
-                            targetPitch = nil
-                        }
-                    } else if abs(velocityYaw) > 0.00025 || abs(velocityPitch) > 0.00025 {
-                        yaw += velocityYaw
-                        pitch = max(-1.18, min(1.18, pitch + velocityPitch))
-                        let decay = pow(0.91, dt * 60.0)
-                        velocityYaw *= decay
-                        velocityPitch *= decay
-                    } else if !reduceMotion, !hasSelection {
-                        yaw += dt * 0.09
+            if !isDragging {
+                if let ty = targetYaw, let tp = targetPitch {
+                    let dy = shortestAngleDelta(from: yaw, to: ty)
+                    let dp = tp - pitch
+                    let step = min(1.0, dt * 6.5)
+                    yaw += dy * step
+                    pitch += dp * step
+                    if abs(dy) < 0.002, abs(dp) < 0.002 {
+                        yaw = ty
+                        pitch = tp
+                        targetYaw = nil
+                        targetPitch = nil
                     }
+                } else if abs(velocityYaw) > 0.0003 || abs(velocityPitch) > 0.0003 {
+                    yaw += velocityYaw
+                    pitch = max(-1.18, min(1.18, pitch + velocityPitch))
+                    let decay = pow(0.91, dt * 60.0)
+                    velocityYaw *= decay
+                    velocityPitch *= decay
                 }
-                applyLocked()
-                lock.unlock()
             }
 
-            private func applyLocked() {
-                pitchNode.eulerAngles = SCNVector3(pitch, 0, 0)
-                yawNode.eulerAngles = SCNVector3(0, yaw, 0)
-                cameraNode.position = SCNVector3(0, 0, cameraZ)
-            }
+            applyImmediate(pitch: pitch, yaw: yaw, cameraZ: cameraZ)
+            return hasMotion
+        }
+
+        private func applyImmediate(pitch: CGFloat, yaw: CGFloat, cameraZ: CGFloat) {
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            pitchNode.eulerAngles = SCNVector3(pitch, 0, 0)
+            yawNode.eulerAngles = SCNVector3(0, yaw, 0)
+            cameraNode.position = SCNVector3(0, 0, cameraZ)
+            SCNTransaction.commit()
+        }
+
+        private func shortestAngleDelta(from current: CGFloat, to target: CGFloat) -> CGFloat {
+            var d = (target - current).truncatingRemainder(dividingBy: .pi * 2)
+            if d > .pi { d -= .pi * 2 }
+            if d < -.pi { d += .pi * 2 }
+            return d
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        private struct BadgeCacheKey: Hashable {
+            let code: String
+            let countText: String
+            let hasOnline: Bool
+            let selected: Bool
         }
 
         var onSelectRegion: (String) -> Void
@@ -1148,9 +511,12 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
         private let yawNode = SCNNode()
         private let cameraNode = SCNNode()
         private let earthSphereNode = SCNNode()
+        private let atmosphereNode = SCNNode()
         private let arcsContainer = SCNNode()
         private let markersContainer = SCNNode()
-        private lazy var renderState = RenderState(pitchNode: pitchNode, yawNode: yawNode, cameraNode: cameraNode)
+        private let keyLight = SCNLight()
+        private let ambientLight = SCNLight()
+        private let renderState: RenderState
 
         private var lastRegions: [FleetRegionSummary] = []
         private var lastSelectedCode: String?
@@ -1158,13 +524,15 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
         private var lastZoomCommandID = 0
         private var lastIsDark: Bool?
         private var lastPanTranslation: CGPoint = .zero
+        private var textureTask: Task<Void, Never>?
+        private var badgeCache: [BadgeCacheKey: UIImage] = [:]
 
         init(onSelectRegion: @escaping (String) -> Void) {
             self.onSelectRegion = onSelectRegion
+            renderState = RenderState(pitchNode: pitchNode, yawNode: yawNode, cameraNode: cameraNode)
         }
 
-        @MainActor
-        func configure(view: SCNView, isDark: Bool, reduceMotion: Bool) {
+        func configure(view: SCNView, isDark: Bool, regions: [FleetRegionSummary], reduceMotion: Bool) {
             scnView = view
             let scene = SCNScene()
             scene.background.contents = UIColor.clear
@@ -1179,26 +547,54 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             scene.rootNode.addChildNode(cameraNode)
 
             let keyNode = SCNNode()
-            let key = SCNLight()
-            key.type = .directional
-            key.intensity = isDark ? 980 : 1280
-            key.color = UIColor(red: 0.99, green: 0.99, blue: 1.0, alpha: 1)
-            keyNode.light = key
-            keyNode.eulerAngles = SCNVector3(-0.38, 0.72, 0)
+            keyLight.type = .directional
+            keyLight.intensity = isDark ? 1020 : 1240
+            keyLight.color = UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 1)
+            keyNode.light = keyLight
+            keyNode.eulerAngles = SCNVector3(-0.32, 0.42, 0)
             scene.rootNode.addChildNode(keyNode)
 
+            let fillNode = SCNNode()
+            let fill = SCNLight()
+            fill.type = .directional
+            fill.intensity = 460
+            fill.color = UIColor(red: 0.72, green: 0.86, blue: 1.0, alpha: 1)
+            fillNode.light = fill
+            fillNode.eulerAngles = SCNVector3(0.42, -0.82, 0)
+            scene.rootNode.addChildNode(fillNode)
+
             let ambNode = SCNNode()
-            let amb = SCNLight()
-            amb.type = .ambient
-            amb.intensity = isDark ? 520 : 620
-            amb.color = UIColor(red: 0.78, green: 0.88, blue: 1.0, alpha: 1)
-            ambNode.light = amb
+            ambientLight.type = .ambient
+            ambientLight.intensity = isDark ? 560 : 680
+            ambientLight.color = UIColor(red: 0.82, green: 0.90, blue: 1.0, alpha: 1)
+            ambNode.light = ambientLight
             scene.rootNode.addChildNode(ambNode)
 
             let sphere = SCNSphere(radius: 1.0)
-            sphere.segmentCount = 96
+            sphere.segmentCount = 112
             earthSphereNode.geometry = sphere
             yawNode.addChildNode(earthSphereNode)
+
+            let atmo = SCNSphere(radius: 1.015)
+            atmo.segmentCount = 72
+            let atmoMat = SCNMaterial()
+            atmoMat.lightingModel = .constant
+            atmoMat.diffuse.contents = UIColor.black
+            atmoMat.isDoubleSided = false
+            atmoMat.writesToDepthBuffer = false
+            atmoMat.blendMode = .add
+            atmoMat.shaderModifiers = [
+                .fragment: """
+                float ndotv = max(0.0, dot(normalize(_surface.normal), normalize(_surface.view)));
+                float fresnel = pow(1.0 - ndotv, 2.8);
+                float glow = fresnel * 0.68;
+                _output.color = vec4(0.32 * glow, 0.72 * glow, 1.0 * glow, glow);
+                """,
+            ]
+            atmo.firstMaterial = atmoMat
+            atmosphereNode.geometry = atmo
+            yawNode.addChildNode(atmosphereNode)
+
             yawNode.addChildNode(arcsContainer)
             yawNode.addChildNode(markersContainer)
             pitchNode.addChildNode(yawNode)
@@ -1206,48 +602,59 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
 
             applyTextures(isDark: isDark)
             lastIsDark = isDark
-            renderState.setFlags(hasSelection: false, reduceMotion: reduceMotion)
+
+            let initialFocus = overviewAngles(for: regions)
+            renderState.setInitial(
+                pitch: initialFocus.pitch,
+                yaw: initialFocus.yaw,
+                cameraZ: RenderState.defaultCameraZ,
+                reduceMotion: reduceMotion
+            )
 
             view.scene = scene
             view.pointOfView = cameraNode
-            view.delegate = self
+            rebuildOverlays(regions: regions, selectedCode: nil)
+            lastRegions = regions
         }
 
-        @MainActor
         func update(
             regions: [FleetRegionSummary],
             selectedRegionCode: String?,
             resetToken: Int,
             zoomCommand: GlobeZoomCommand?,
             isDark: Bool,
-            reduceMotion: Bool
+            reduceMotion: Bool,
+            isVisible: Bool
         ) {
-            renderState.setFlags(hasSelection: selectedRegionCode != nil, reduceMotion: reduceMotion)
+            renderState.setFlags(reduceMotion: reduceMotion, isVisible: isVisible)
 
             if lastIsDark != isDark {
                 lastIsDark = isDark
+                keyLight.intensity = isDark ? 1020 : 1240
+                ambientLight.intensity = isDark ? 560 : 680
                 applyTextures(isDark: isDark)
             }
 
             let hadNoRegions = lastRegions.isEmpty
-            if regions != lastRegions || selectedRegionCode != lastSelectedCode {
+            let selectionChanged = selectedRegionCode != lastSelectedCode
+            if regions != lastRegions || selectionChanged {
                 rebuildOverlays(regions: regions, selectedCode: selectedRegionCode)
                 lastRegions = regions
             }
 
             if hadNoRegions, !regions.isEmpty, selectedRegionCode == nil {
                 let focus = overviewAngles(for: regions)
-                renderState.setTarget(pitch: Float(focus.pitch), yaw: Float(focus.yaw), cameraZ: RenderState.defaultCameraZ)
+                renderState.setTarget(pitch: focus.pitch, yaw: focus.yaw, cameraZ: RenderState.defaultCameraZ)
             }
 
-            if selectedRegionCode != lastSelectedCode {
+            if selectionChanged {
                 lastSelectedCode = selectedRegionCode
                 if let code = selectedRegionCode, let region = regions.first(where: { $0.code == code }) {
                     let angles = EarthGeoMath.earthRigAngles(focusingLat: region.latitude, lon: region.longitude)
-                    renderState.setTarget(pitch: Float(angles.pitch), yaw: Float(angles.yaw), cameraZ: 2.35)
+                    renderState.setTarget(pitch: angles.pitch, yaw: angles.yaw, cameraZ: 2.35)
                 } else {
                     let focus = overviewAngles(for: regions)
-                    renderState.setTarget(pitch: Float(focus.pitch), yaw: Float(focus.yaw), cameraZ: RenderState.defaultCameraZ)
+                    renderState.setTarget(pitch: focus.pitch, yaw: focus.yaw, cameraZ: RenderState.defaultCameraZ)
                 }
             }
 
@@ -1255,7 +662,7 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                 lastResetToken = resetToken
                 if selectedRegionCode == nil {
                     let focus = overviewAngles(for: regions)
-                    renderState.setTarget(pitch: Float(focus.pitch), yaw: Float(focus.yaw), cameraZ: RenderState.defaultCameraZ)
+                    renderState.setTarget(pitch: focus.pitch, yaw: focus.yaw, cameraZ: RenderState.defaultCameraZ)
                 }
             }
 
@@ -1268,9 +675,15 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                     renderState.multiplyZoom(by: 1.32)
                 case .worldOverview:
                     let focus = overviewAngles(for: regions)
-                    renderState.setTarget(pitch: Float(focus.pitch), yaw: Float(focus.yaw), cameraZ: 4.15)
+                    renderState.setTarget(pitch: focus.pitch, yaw: focus.yaw, cameraZ: 4.15)
                 }
             }
+        }
+
+        func stopMotion() {
+            textureTask?.cancel()
+            textureTask = nil
+            renderState.setFlags(reduceMotion: false, isVisible: false)
         }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -1293,12 +706,11 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
 
         @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
             guard gesture.state == .changed else { return }
-            let scale = Float(max(0.5, min(2.0, gesture.scale)))
-            renderState.multiplyZoom(by: 1.0 / scale)
+            let scale = max(0.5, min(2.0, gesture.scale))
+            renderState.multiplyZoom(by: 1.0 / scale, immediate: true)
             gesture.scale = 1.0
         }
 
-        @MainActor
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = scnView else { return }
             let pt = gesture.location(in: view)
@@ -1316,10 +728,6 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             }
         }
 
-        nonisolated func renderer(_: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-            renderState.stepOnRenderThread(time: time)
-        }
-
         private func overviewAngles(for regions: [FleetRegionSummary]) -> (pitch: CGFloat, yaw: CGFloat) {
             let coords = regions.map { (lat: $0.latitude, lon: $0.longitude) }
             if let center = EarthGeoMath.centroid(of: coords) {
@@ -1328,8 +736,9 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             return EarthGeoMath.earthRigAngles(focusingLat: 22.0, lon: 118.0)
         }
 
-        @MainActor
         private func applyTextures(isDark: Bool) {
+            textureTask?.cancel()
+            textureTask = nil
             if let cached = EarthTextureCache.shared.cachedTextures(isDark: isDark) {
                 applyTexturePack(cached)
                 return
@@ -1340,14 +749,13 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                 ? UIColor(red: 0.08, green: 0.16, blue: 0.30, alpha: 1)
                 : UIColor(red: 0.25, green: 0.52, blue: 0.82, alpha: 1)
             earthSphereNode.geometry?.materials = [placeholder]
-            Task { @MainActor [weak self] in
+            textureTask = Task { @MainActor [weak self] in
                 let pack = await EarthTextureCache.shared.loadTexturesAsync(isDark: isDark)
-                guard let self, self.lastIsDark == isDark else { return }
+                guard !Task.isCancelled, let self, self.lastIsDark == isDark else { return }
                 self.applyTexturePack(pack)
             }
         }
 
-        @MainActor
         private func applyTexturePack(_ pack: EarthTexturePack) {
             let mat = SCNMaterial()
             mat.lightingModel = .phong
@@ -1370,7 +778,6 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             earthSphereNode.geometry?.materials = [mat]
         }
 
-        @MainActor
         private func rebuildOverlays(regions: [FleetRegionSummary], selectedCode: String?) {
             markersContainer.childNodes.forEach { $0.removeFromParentNode() }
             arcsContainer.childNodes.forEach { $0.removeFromParentNode() }
@@ -1378,6 +785,10 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             let online = regions.filter(\.hasOnline)
             if online.count >= 2 {
                 let anchor = online[0]
+                let arcMat = SCNMaterial()
+                arcMat.lightingModel = .constant
+                arcMat.diffuse.contents = UIColor(red: 0.42, green: 0.80, blue: 1.0, alpha: 0.88)
+
                 for target in online.dropFirst().prefix(6) {
                     let pts = EarthGeoMath.geodesicPoints(
                         fromLat: anchor.latitude, fromLon: anchor.longitude,
@@ -1387,13 +798,14 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                         steps: 36
                     )
                     let tube = EarthGeoMath.makeTubeGeometry(points: pts, radius: 0.0038, radialSegments: 6)
-                    let mat = SCNMaterial()
-                    mat.lightingModel = .constant
-                    mat.diffuse.contents = UIColor(red: 0.42, green: 0.80, blue: 1.0, alpha: 0.88)
-                    tube.materials = [mat]
+                    tube.materials = [arcMat]
                     arcsContainer.addChildNode(SCNNode(geometry: tube))
                 }
             }
+
+            let hitMat = SCNMaterial()
+            hitMat.colorBufferWriteMask = []
+            hitMat.writesToDepthBuffer = false
 
             for region in regions {
                 let isSelected = region.code == selectedCode
@@ -1416,6 +828,11 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                 dotGeo.materials = [dotMat]
                 root.addChildNode(SCNNode(geometry: dotGeo))
 
+                let hitGeo = SCNSphere(radius: 0.055)
+                hitGeo.segmentCount = 8
+                hitGeo.materials = [hitMat]
+                root.addChildNode(SCNNode(geometry: hitGeo))
+
                 if region.hasOnline {
                     let haloGeo = SCNSphere(radius: isSelected ? 0.042 : 0.032)
                     haloGeo.segmentCount = 16
@@ -1427,9 +844,16 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
                     root.addChildNode(SCNNode(geometry: haloGeo))
                 }
 
-                let labelImage = makeBadgeImage(code: region.code, countText: "\(region.onlineCount)/\(region.totalCount)", tint: tint, selected: isSelected)
+                let countText = "\(region.onlineCount)/\(region.totalCount)"
+                let labelImage = cachedBadgeImage(
+                    code: region.code,
+                    countText: countText,
+                    hasOnline: region.hasOnline,
+                    tint: tint,
+                    selected: isSelected
+                )
                 let aspect = labelImage.size.width / max(1, labelImage.size.height)
-                let planeHeight: CGFloat = isSelected ? 0.105 : 0.088
+                let planeHeight: CGFloat = isSelected ? 0.115 : 0.096
                 let plane = SCNPlane(width: planeHeight * aspect, height: planeHeight)
                 let planeMat = SCNMaterial()
                 planeMat.lightingModel = .constant
@@ -1451,32 +875,60 @@ private struct MobileSceneKitEarthView: UIViewRepresentable {
             }
         }
 
+        private func cachedBadgeImage(
+            code: String,
+            countText: String,
+            hasOnline: Bool,
+            tint: UIColor,
+            selected: Bool
+        ) -> UIImage {
+            let key = BadgeCacheKey(code: code, countText: countText, hasOnline: hasOnline, selected: selected)
+            if let cached = badgeCache[key] {
+                return cached
+            }
+            if badgeCache.count >= 64 {
+                badgeCache.removeAll(keepingCapacity: true)
+            }
+            let rendered = makeBadgeImage(code: code, countText: countText, tint: tint, selected: selected)
+            badgeCache[key] = rendered
+            return rendered
+        }
+
         private func makeBadgeImage(code: String, countText: String, tint: UIColor, selected: Bool) -> UIImage {
-            let text = "\(code) \(countText)"
-            let font = UIFont.monospacedSystemFont(ofSize: 22, weight: .bold)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
-            let textSize = (text as NSString).size(withAttributes: attrs)
+            let codeFont = UIFont.monospacedSystemFont(ofSize: 24, weight: .bold)
+            let countFont = UIFont.monospacedSystemFont(ofSize: 21, weight: .medium)
+            let codeAttrs: [NSAttributedString.Key: Any] = [.font: codeFont, .foregroundColor: UIColor.white]
+            let countAttrs: [NSAttributedString.Key: Any] = [.font: countFont, .foregroundColor: UIColor.white.withAlphaComponent(0.78)]
+            let codeSize = (code as NSString).size(withAttributes: codeAttrs)
+            let countSize = (countText as NSString).size(withAttributes: countAttrs)
             let padX: CGFloat = 18
-            let padY: CGFloat = 8
-            let dotSpace: CGFloat = 18
-            let size = CGSize(width: ceil(textSize.width + padX * 2 + dotSpace), height: ceil(textSize.height + padY * 2))
+            let padY: CGFloat = 9
+            let dotD: CGFloat = 12
+            let gap: CGFloat = 10
+            let size = CGSize(
+                width: ceil(padX * 2 + dotD + gap + codeSize.width + gap * 0.8 + countSize.width),
+                height: ceil(max(codeSize.height, countSize.height) + padY * 2)
+            )
 
             let renderer = UIGraphicsImageRenderer(size: size)
             return renderer.image { _ in
                 let bounds = CGRect(origin: .zero, size: size)
                 let rect = bounds.insetBy(dx: 2, dy: 2)
                 let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height * 0.5)
-                UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 0.90).setFill()
+                UIColor(red: 0.05, green: 0.07, blue: 0.12, alpha: 0.90).setFill()
                 path.fill()
-                tint.withAlphaComponent(selected ? 0.98 : 0.68).setStroke()
+                tint.withAlphaComponent(selected ? 0.98 : 0.72).setStroke()
                 path.lineWidth = selected ? 3.2 : 2.0
                 path.stroke()
 
-                let dotRect = CGRect(x: padX - 2, y: (bounds.height - 11) * 0.5, width: 11, height: 11)
+                let dotRect = CGRect(x: padX, y: (bounds.height - dotD) * 0.5, width: dotD, height: dotD)
                 tint.setFill()
                 UIBezierPath(ovalIn: dotRect).fill()
 
-                (text as NSString).draw(at: CGPoint(x: padX + dotSpace, y: (bounds.height - textSize.height) * 0.5), withAttributes: attrs)
+                let codeX = padX + dotD + gap
+                (code as NSString).draw(at: CGPoint(x: codeX, y: (bounds.height - codeSize.height) * 0.5), withAttributes: codeAttrs)
+                let countX = codeX + codeSize.width + gap * 0.8
+                (countText as NSString).draw(at: CGPoint(x: countX, y: (bounds.height - countSize.height) * 0.5), withAttributes: countAttrs)
             }
         }
     }

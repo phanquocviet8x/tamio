@@ -164,7 +164,21 @@ struct TamioMobileApp: App {
             )
             .mobileUpdateSheetHost()
             .onChange(of: scenePhase) { _, phase in
-                LiveStatusCenter.shared.setWindowVisible(phase == .active)
+                switch phase {
+                case .active:
+                    LiveStatusCenter.shared.setWindowVisible(true)
+                    LiveStatusCenter.shared.setApplicationActive(true)
+                case .inactive:
+                    // Keep active sessions alive across transient interruptions
+                    // (Control Center, Face ID, App Switcher) at a slower pace
+                    // instead of tearing down and re-handshaking the whole fleet.
+                    LiveStatusCenter.shared.setApplicationActive(false)
+                case .background:
+                    LiveStatusCenter.shared.setApplicationActive(false)
+                    LiveStatusCenter.shared.setWindowVisible(false)
+                @unknown default:
+                    break
+                }
                 AppLockManager.shared.handleScenePhase(phase)
                 if phase == .active {
                     if MobileTerminalPreferences.autoReconnect {

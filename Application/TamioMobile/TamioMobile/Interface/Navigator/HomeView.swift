@@ -54,10 +54,14 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isHomeTabActive) private var isHomeTabActive
     @Environment(\.serverActions) private var actions
     @ObservedObject private var live = LiveStatusCenter.shared
     @ObservedObject private var displayStore = HomeDisplayStore.shared
     @StateObject private var orderWatcher = HomeLiveOrderWatcher()
+
+    private var isHomeActive: Bool { isHomeTabActive && scenePhase == .active }
 
     @AppStorage(MobileHomeCardStyle.storageKey) private var cardStyleRaw = MobileHomeCardStyle.standard.rawValue
     @AppStorage(MobileHomeOverviewDashboard.enabledKey) private var showOverviewDashboard = true
@@ -109,7 +113,7 @@ struct HomeView: View {
         let sessions = groupFilteredMachines.compactMap { live.session(for: $0.id) }
         let needsPhase = (displayStore.hideOffline && live.isEnabled) || displayStore.sortOrder.tracksSessionPhase
         let needsMetrics = live.isEnabled && displayStore.sortOrder.tracksLiveMetrics
-        orderWatcher.bind(sessions: sessions, needsPhase: needsPhase, needsMetrics: needsMetrics)
+        orderWatcher.bind(sessions: sessions, needsPhase: needsPhase, needsMetrics: needsMetrics, active: isHomeActive)
     }
 
     private var gridColumns: [GridItem] {
@@ -174,6 +178,7 @@ struct HomeView: View {
         .onChange(of: displayStore.sortOrder) { _, _ in syncOrderWatcher() }
         .onChange(of: groupFilter) { _, _ in syncOrderWatcher() }
         .onChange(of: search) { _, _ in syncOrderWatcher() }
+        .onChange(of: isHomeActive) { _, _ in syncOrderWatcher() }
         .sheet(isPresented: $showReorderSheet) {
             MobileHomeReorderSheet(
                 visibleMachines: arranged.visible,
@@ -227,6 +232,7 @@ struct HomeView: View {
                         if showOverviewDashboard {
                             MobileHomeOverviewDashboard(
                                 machines: groupMachines,
+                                fleetSize: allMachines.count,
                                 sessions: dashboardSessions,
                                 isWide: isWideDashboard
                             )
@@ -267,13 +273,14 @@ struct HomeView: View {
                                         redacted: store.machineRedacted,
                                         selectedMachine: sideBySide ? selectedMachine : nil,
                                         isWide: sizeClass == .regular,
+                                        isHomeActive: isHomeActive,
                                         zoomNamespace: zoomNamespace,
                                         onOpenDetail: { id in selectedMachine = id }
                                     )
                                 } else {
+                                    let allowsDragReorder = displayStore.sortOrder == .custom && machines.count <= 20
                                     LazyVGrid(columns: gridColumns, spacing: 10) {
                                         ForEach(machines) { machine in
-                                            let isDropTarget = dropTargetMachineID == machine.id && draggingMachineID != machine.id
                                             Group {
                                                 switch cardStyle {
                                                 case .standard:
@@ -312,44 +319,19 @@ struct HomeView: View {
                                                     EmptyView()
                                                 }
                                             }
-                                            .overlay {
-                                                if isDropTarget {
-                                                    RoundedRectangle(cornerRadius: cardStyle == .compact ? 14 : 16, style: .continuous)
-                                                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                                                }
-                                            }
-                                            .draggable(machine.id.uuidString) {
-                                                HStack(spacing: 6) {
-                                                    if let flag = machine.countryFlag { Text(flag) }
-                                                    Text(store.machineRedacted == .all ? "••••••" : machine.name)
-                                                        .font(.caption.weight(.semibold))
-                                                }
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                                                .onAppear { draggingMachineID = machine.id }
-                                            }
-                                            .dropDestination(for: String.self) { items, _ in
-                                                defer {
-                                                    draggingMachineID = nil
-                                                    dropTargetMachineID = nil
-                                                }
-                                                guard let raw = items.first,
-                                                      let sourceID = UUID(uuidString: raw),
-                                                      sourceID != machine.id
-                                                else { return false }
-                                                HapticsPreference.impact()
-                                                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
-                                                    displayStore.move(sourceID: sourceID, to: machine.id, visibleMachines: machines, allMachines: allMachines)
-                                                }
-                                                return true
-                                            } isTargeted: { targeted in
-                                                if targeted {
-                                                    dropTargetMachineID = machine.id
-                                                } else if dropTargetMachineID == machine.id {
-                                                    dropTargetMachineID = nil
-                                                }
-                                            }
+                                            .refreshVisibleServerStatus(machine.id, active: isHomeActive)
+                                            .modifier(MobileCardDragModifier(
+                                                enabled: allowsDragReorder,
+                                                machine: machine,
+                                                cornerRadius: cardStyle == .compact ? 14 : 16,
+                                                redacted: store.machineRedacted,
+                                                reduceMotion: reduceMotion,
+                                                visibleMachines: machines,
+                                                allMachines: allMachines,
+                                                displayStore: displayStore,
+                                                draggingMachineID: $draggingMachineID,
+                                                dropTargetMachineID: $dropTargetMachineID
+                                            ))
                                         }
                                     }
                                 }
@@ -461,7 +443,7 @@ struct HomeView: View {
                 )
             }
         } else if live.isEnabled, groupMachines.count > 1 {
-            FleetStatusLine(machines: groupMachines, sessions: sessions)
+            FleetStatusLine(machines: groupMachines, sessions: sessions, isActive: isHomeActive)
         } else {
             HStack(spacing: 8) {
                 Text(String(localized: "Servers"))
@@ -665,12 +647,93 @@ struct HomeView: View {
     private struct SelectedMachine: Identifiable, Hashable { let id: RDMachine.ID }
 }
 
+/// Attaches UIKit drag-and-drop interactions only when direct card reordering is active
+/// (custom order on smaller fleets) so large or auto-sorted grids scroll without extra recognizers.
+private struct MobileCardDragModifier: ViewModifier {
+    let enabled: Bool
+    let machine: RDMachine
+    let cornerRadius: CGFloat
+    let redacted: RDMachine.RedactedLevel
+    let reduceMotion: Bool
+    let visibleMachines: [RDMachine]
+    let allMachines: [RDMachine]
+    let displayStore: HomeDisplayStore
+    @Binding var draggingMachineID: RDMachine.ID?
+    @Binding var dropTargetMachineID: RDMachine.ID?
+
+    func body(content: Content) -> some View {
+        if enabled {
+            let isDropTarget = dropTargetMachineID == machine.id && draggingMachineID != machine.id
+            content
+                .overlay {
+                    if isDropTarget {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    }
+                }
+                .draggable(machine.id.uuidString) {
+                    HStack(spacing: 6) {
+                        if let flag = machine.countryFlag { Text(flag) }
+                        Text(redacted == .all ? "••••••" : machine.name)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                    .onAppear { draggingMachineID = machine.id }
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    defer {
+                        draggingMachineID = nil
+                        dropTargetMachineID = nil
+                    }
+                    guard let raw = items.first,
+                          let sourceID = UUID(uuidString: raw),
+                          sourceID != machine.id
+                    else { return false }
+                    HapticsPreference.impact()
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.86)) {
+                        displayStore.move(sourceID: sourceID, to: machine.id, visibleMachines: visibleMachines, allMachines: allMachines)
+                    }
+                    return true
+                } isTargeted: { targeted in
+                    if targeted {
+                        dropTargetMachineID = machine.id
+                    } else if dropTargetMachineID == machine.id {
+                        dropTargetMachineID = nil
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// A session keeps its reference identity while readings mutate in place.
+/// Capturing `phase` and `lastUpdate` in a value snapshot lets SwiftUI diff
+/// child card bodies cleanly from the parent's single subscription.
+private struct MobileHomeCardReading: Equatable {
+    private let session: MonitorSession
+    let phase: MonitorSession.Phase
+    let lastUpdate: Date?
+
+    init(_ session: MonitorSession) {
+        self.session = session
+        phase = session.phase
+        lastUpdate = session.lastUpdate
+    }
+
+    var status: ServerStatus { session.status }
+    var cpuHistory: [Double] { session.history.cpu }
+}
+
 // MARK: - Subtle Fleet Summary Line
 
 /// Compact single-line fleet pulse above multi-server grids without adding a heavy banner.
 private struct FleetStatusLine: View {
     let machines: [RDMachine]
     let sessions: [MonitorSession]
+    let isActive: Bool
 
     @StateObject private var watcher = Watcher()
 
@@ -698,27 +761,39 @@ private struct FleetStatusLine: View {
                     .foregroundStyle(.red)
             }
         }
-        .onAppear { watcher.bind(sessions) }
-        .onChange(of: sessionIDs) { _, _ in watcher.bind(sessions) }
+        .onAppear { watcher.bind(sessions, active: isActive) }
+        .onChange(of: sessionIDs) { _, _ in watcher.bind(sessions, active: isActive) }
+        .onChange(of: isActive) { _, active in watcher.bind(sessions, active: active) }
     }
 
     @MainActor
     private final class Watcher: ObservableObject {
         @Published var revision = 0
         private var boundIDs: [MonitorSession.ID] = []
+        private var boundActive = false
         private var cancellables = Set<AnyCancellable>()
+        private let trigger = PassthroughSubject<Void, Never>()
+        private var triggerCancellable: AnyCancellable?
 
-        func bind(_ sessions: [MonitorSession]) {
+        func bind(_ sessions: [MonitorSession], active: Bool) {
             let ids = sessions.map(\.id)
-            guard ids != boundIDs else { return }
+            guard ids != boundIDs || active != boundActive else { return }
+            let resumed = active && !boundActive && !boundIDs.isEmpty
             boundIDs = ids
+            boundActive = active
             cancellables.removeAll()
+            triggerCancellable?.cancel()
+            triggerCancellable = nil
+            guard active, !sessions.isEmpty else { return }
+            if resumed { revision &+= 1 }
+            triggerCancellable = trigger
+                .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+                .sink { [weak self] in self?.revision &+= 1 }
             for session in sessions {
                 session.$phase
                     .dropFirst()
                     .combineLatest(session.$lastUpdate.map { $0 != nil }.removeDuplicates())
-                    .receive(on: DispatchQueue.main)
-                    .sink { [weak self] _, _ in self?.revision &+= 1 }
+                    .sink { [weak self] _, _ in self?.trigger.send(()) }
                     .store(in: &cancellables)
             }
         }
@@ -793,19 +868,20 @@ private struct ServerStatusCard: View {
         let showRenewalReminder: Bool
 
         var body: some View {
-            let dotState = CardHeaderHelper.dotState(for: session)
-            let isConnected = session.phase == .connected && session.status.hasData
+            let reading = MobileHomeCardReading(session)
+            let dotState = CardHeaderHelper.dotState(for: reading)
+            let isConnected = reading.phase == .connected && reading.status.hasData
             VStack(alignment: .leading, spacing: 0) {
                 CardHeaderRow(
                     machine: machine,
                     dotState: dotState,
-                    releaseName: isConnected ? session.status.system.releaseName : nil,
-                    uptimeSec: isConnected ? session.status.system.uptimeSec : 0,
+                    releaseName: isConnected ? reading.status.system.releaseName : nil,
+                    uptimeSec: isConnected ? reading.status.system.uptimeSec : 0,
                     redacted: redacted,
                     showServerNotes: showServerNotes,
                     showRenewalReminder: showRenewalReminder
                 )
-                CardLiveBody(session: session, machine: machine)
+                CardLiveBody(reading: reading, machine: machine)
             }
         }
     }
@@ -837,10 +913,10 @@ private struct ServerStatusCard: View {
 // MARK: - Header Helpers
 
 private enum CardHeaderHelper {
-    static func dotState(for session: MonitorSession) -> MobileStatusDot.State {
-        switch session.phase {
+    static func dotState(for reading: MobileHomeCardReading) -> MobileStatusDot.State {
+        switch reading.phase {
         case .connected:
-            return session.status.hasData ? .online : .connecting
+            return reading.status.hasData ? .online : .connecting
         case .connecting:
             return .connecting
         case .failed, .closed:
@@ -848,9 +924,9 @@ private enum CardHeaderHelper {
         }
     }
 
-    static func railColor(for session: MonitorSession) -> Color {
-        switch session.phase {
-        case .connected: session.status.hasData ? .rxSuccess : .orange
+    static func railColor(for reading: MobileHomeCardReading) -> Color {
+        switch reading.phase {
+        case .connected: reading.status.hasData ? .rxSuccess : .orange
         case .connecting: .orange
         case .failed, .closed: .red
         }
@@ -1007,22 +1083,23 @@ private struct CardSubtitleLine: View {
 // MARK: - Live Telemetry Body (3 Symmetrical Bars + Compact Footer)
 
 private struct CardLiveBody: View {
-    let session: MonitorSession
+    let reading: MobileHomeCardReading
     let machine: RDMachine
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.serverActions) private var actions
 
     @State private var showsSwap = false
     @State private var showsNetTotals = false
 
     var body: some View {
-        let isConnected = session.phase == .connected && session.status.hasData
+        let isConnected = reading.phase == .connected && reading.status.hasData
         Group {
             if isConnected {
-                connectedBody(session.status)
+                connectedBody(reading.status)
                     .transition(.opacity)
-            } else if case let .failed(reason) = session.phase, !session.status.hasData {
+            } else if case let .failed(reason) = reading.phase, !reading.status.hasData {
                 offlineBody(reason: reason)
                     .transition(.opacity)
             } else {
@@ -1030,7 +1107,7 @@ private struct CardLiveBody: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: isConnected)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isConnected)
     }
 
     // MARK: Connected (Compact 3-Column Bar Metrics + Rich Footer)
@@ -1161,11 +1238,28 @@ private struct CardLiveBody: View {
 
     @ViewBuilder
     private func footerStrip(_ status: ServerStatus) -> some View {
-        let physicalNet = status.network.elements.filter { !NetworkFilter.isVirtual($0.device) }
-        let netUp = Double(physicalNet.map(\.txBytesPerSec).reduce(0, +))
-        let netDown = Double(physicalNet.map(\.rxBytesPerSec).reduce(0, +))
-        let netUpTotal = Double(physicalNet.map(\.txBytesTotal).reduce(0, +))
-        let netDownTotal = Double(physicalNet.map(\.rxBytesTotal).reduce(0, +))
+        let (netUp, netDown, netUpTotal, netDownTotal): (Double, Double, Double, Double) = {
+            var physUp = 0, physDown = 0, physUpTotal = 0, physDownTotal = 0
+            var allUp = 0, allDown = 0, allUpTotal = 0, allDownTotal = 0
+            var hasPhysical = false
+            for el in status.network.elements {
+                allUp &+= el.txBytesPerSec
+                allDown &+= el.rxBytesPerSec
+                allUpTotal &+= el.txBytesTotal
+                allDownTotal &+= el.rxBytesTotal
+                if !NetworkFilter.isVirtual(el.device) {
+                    hasPhysical = true
+                    physUp &+= el.txBytesPerSec
+                    physDown &+= el.rxBytesPerSec
+                    physUpTotal &+= el.txBytesTotal
+                    physDownTotal &+= el.rxBytesTotal
+                }
+            }
+            if hasPhysical {
+                return (Double(physUp), Double(physDown), Double(physUpTotal), Double(physDownTotal))
+            }
+            return (Double(allUp), Double(allDown), Double(allUpTotal), Double(allDownTotal))
+        }()
 
         let load1 = Double(status.system.load1)
         let load5 = Double(status.system.load5)
@@ -1329,19 +1423,17 @@ private struct MetricCapsuleBar: View {
     }
 }
 
-// MARK: - Lightweight Connecting Skeleton (Zero GeometryReader)
+// MARK: - Lightweight Connecting Skeleton (Zero GeometryReader, Zero Continuous Shimmer)
 
 private struct CardConnectingSkeleton: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shimmerPhase = false
 
     private var trackColor: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
+        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07)
     }
 
     private var pillBaseColor: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08)
+        Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.065)
     }
 
     var body: some View {
@@ -1381,18 +1473,10 @@ private struct CardConnectingSkeleton: View {
             .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                shimmerPhase = true
-            }
-        }
-        .onDisappear { shimmerPhase = false }
     }
 
     private func skeletonColumn(title: String, detailWidth: CGFloat) -> some View {
-        let pulseOpacity = shimmerPhase ? 0.85 : 0.38
-        return VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(title)
                     .font(.caption2.weight(.medium))
@@ -1402,19 +1486,16 @@ private struct CardConnectingSkeleton: View {
                 Capsule()
                     .fill(pillBaseColor)
                     .frame(width: 24, height: 11)
-                    .opacity(pulseOpacity)
             }
 
             Capsule()
                 .fill(trackColor)
                 .frame(height: 5)
-                .opacity(pulseOpacity)
 
             Capsule()
                 .fill(pillBaseColor)
                 .frame(width: detailWidth, height: 9)
                 .padding(.vertical, 1)
-                .opacity(pulseOpacity)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1427,7 +1508,6 @@ private struct CardConnectingSkeleton: View {
             Capsule()
                 .fill(pillBaseColor)
                 .frame(width: width, height: 9)
-                .opacity(shimmerPhase ? 0.85 : 0.38)
         }
     }
 }
@@ -1564,31 +1644,32 @@ private struct ServerTelemetryCard: View {
         let redacted: RDMachine.RedactedLevel
 
         var body: some View {
-            let isConnected = session.phase == .connected && session.status.hasData
+            let reading = MobileHomeCardReading(session)
+            let isConnected = reading.phase == .connected && reading.status.hasData
             VStack(alignment: .leading, spacing: 0) {
                 CardHeaderRow(
                     machine: machine,
-                    dotState: CardHeaderHelper.dotState(for: session),
-                    releaseName: isConnected ? session.status.system.releaseName : nil,
-                    uptimeSec: isConnected ? session.status.system.uptimeSec : 0,
+                    dotState: CardHeaderHelper.dotState(for: reading),
+                    releaseName: isConnected ? reading.status.system.releaseName : nil,
+                    uptimeSec: isConnected ? reading.status.system.uptimeSec : 0,
                     redacted: redacted,
                     showServerNotes: false,
                     showRenewalReminder: false
                 )
-                TelemetryBody(session: session, machine: machine)
+                TelemetryBody(reading: reading, machine: machine)
             }
         }
     }
 
     private struct TelemetryBody: View {
-        let session: MonitorSession
+        let reading: MobileHomeCardReading
         let machine: RDMachine
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.serverActions) private var actions
 
         var body: some View {
-            if session.phase == .connected, session.status.hasData {
-                let status = session.status
+            if reading.phase == .connected, reading.status.hasData {
+                let status = reading.status
                 let cpu = Double(status.processor.summary.sumUsed)
                 let mem = status.memoryUsedPercent
                 let rootDisk = status.fileSystem.elements.first { $0.mountPoint == "/" }
@@ -1602,7 +1683,8 @@ private struct ServerTelemetryCard: View {
                     : "—"
                 let diskDetail = rootDisk.map { "\($0.used)/\($0.size)" } ?? "—"
                 let cpuTint = rxUsageColor(cpu, base: .rxAccent)
-                let peakCPU = session.history.cpu.max() ?? cpu
+                let cpuHistory = reading.cpuHistory
+                let peakCPU = cpuHistory.max() ?? cpu
                 let load1 = Double(status.system.load1)
                 let loadRatio = load1 / Double(max(1, status.cores))
                 let loadTint: Color = loadRatio >= 1.0 ? .red : (loadRatio >= 0.75 ? .orange : .rxSuccess)
@@ -1621,7 +1703,7 @@ private struct ServerTelemetryCard: View {
 
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 5) {
-                            RXLivePulseDot(color: cpuTint, size: 5.5, isActive: true)
+                            RXLivePulseDot(color: cpuTint, size: 5.5, isActive: false)
                             Text(String(localized: "CPU Trend"))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
@@ -1635,7 +1717,7 @@ private struct ServerTelemetryCard: View {
                             }
                         }
                         Sparkline(
-                            session.history.cpu,
+                            cpuHistory,
                             maxValue: 100,
                             color: cpuTint,
                             smooth: true,
@@ -1690,7 +1772,7 @@ private struct ServerTelemetryCard: View {
                     .padding(.vertical, 8)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else if case let .failed(reason) = session.phase, !session.status.hasData {
+            } else if case let .failed(reason) = reading.phase, !reading.status.hasData {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 8) {
@@ -1773,7 +1855,6 @@ private struct ServerTelemetryCard: View {
                 Text(text)
                     .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(active ? .primary : .secondary)
-                    .contentTransition(.numericText())
             }
         }
     }
@@ -1899,9 +1980,10 @@ private struct ServerCompactCard: View {
         @Environment(\.colorScheme) private var colorScheme
 
         var body: some View {
+            let reading = MobileHomeCardReading(session)
             HStack(spacing: 0) {
                 Capsule()
-                    .fill(CardHeaderHelper.railColor(for: session).opacity(0.85))
+                    .fill(CardHeaderHelper.railColor(for: reading).opacity(0.85))
                     .frame(width: 3)
                     .padding(.vertical, 10)
                     .padding(.leading, 6)
@@ -1944,20 +2026,20 @@ private struct ServerCompactCard: View {
                     .padding(.top, 9)
                     .padding(.bottom, 6)
 
-                    CompactLiveStrip(session: session, machine: machine)
+                    CompactLiveStrip(reading: reading, machine: machine)
                 }
             }
         }
     }
 
     private struct CompactLiveStrip: View {
-        let session: MonitorSession
+        let reading: MobileHomeCardReading
         let machine: RDMachine
         @Environment(\.serverActions) private var actions
 
         var body: some View {
-            if session.phase == .connected, session.status.hasData {
-                let status = session.status
+            if reading.phase == .connected, reading.status.hasData {
+                let status = reading.status
                 let cpu = Double(status.processor.summary.sumUsed)
                 let mem = status.memoryUsedPercent
                 let disk = status.primaryDiskUsedPercent
@@ -1996,7 +2078,7 @@ private struct ServerCompactCard: View {
                     .padding(.vertical, 6)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else if case let .failed(reason) = session.phase {
+            } else if case let .failed(reason) = reading.phase {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -2086,6 +2168,7 @@ private struct MobileServerListTableCard: View {
     let redacted: RDMachine.RedactedLevel
     let selectedMachine: RDMachine.ID?
     let isWide: Bool
+    let isHomeActive: Bool
     let zoomNamespace: Namespace.ID
     let onOpenDetail: (RDMachine.ID) -> Void
 
@@ -2131,6 +2214,7 @@ private struct MobileServerListTableCard: View {
                         isWide: isWide,
                         onOpenDetail: { onOpenDetail(machine.id) }
                     )
+                    .refreshVisibleServerStatus(machine.id, active: isHomeActive)
                     .appleZoomSource(id: machine.id, in: zoomNamespace, cornerRadius: 12)
 
                     if index < machines.count - 1 {
@@ -2258,11 +2342,12 @@ private struct ServerListRowCard: View {
         @Environment(\.colorScheme) private var colorScheme
 
         var body: some View {
-            let isConnected = session.phase == .connected && session.status.hasData
+            let reading = MobileHomeCardReading(session)
+            let isConnected = reading.phase == .connected && reading.status.hasData
             HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 8) {
                     Capsule()
-                        .fill(CardHeaderHelper.railColor(for: session).opacity(0.85))
+                        .fill(CardHeaderHelper.railColor(for: reading).opacity(0.85))
                         .frame(width: 3, height: 28)
                     if let flag = machine.countryFlag {
                         Text(flag).font(.callout).fixedSize().accessibilityHidden(true)
@@ -2274,8 +2359,8 @@ private struct ServerListRowCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                         CardSubtitleLine(
                             machine: machine,
-                            releaseName: isConnected ? session.status.system.releaseName : nil,
-                            uptimeSec: isConnected ? session.status.system.uptimeSec : 0,
+                            releaseName: isConnected ? reading.status.system.releaseName : nil,
+                            uptimeSec: isConnected ? reading.status.system.uptimeSec : 0,
                             redacted: redacted
                         )
                     }
@@ -2286,7 +2371,7 @@ private struct ServerListRowCard: View {
                     Spacer(minLength: 4)
                 }
 
-                ListLiveColumns(session: session, isWide: isWide)
+                ListLiveColumns(reading: reading, isWide: isWide)
 
                 Button {
                     actions.openTerminal(machine.id)
@@ -2307,12 +2392,12 @@ private struct ServerListRowCard: View {
     }
 
     private struct ListLiveColumns: View {
-        let session: MonitorSession
+        let reading: MobileHomeCardReading
         let isWide: Bool
 
         var body: some View {
-            if session.phase == .connected, session.status.hasData {
-                let status = session.status
+            if reading.phase == .connected, reading.status.hasData {
+                let status = reading.status
                 let cpu = Double(status.processor.summary.sumUsed)
                 let mem = status.memoryUsedPercent
                 let disk = status.primaryDiskUsedPercent
@@ -2351,7 +2436,7 @@ private struct ServerListRowCard: View {
                         compactStat("DSK", disk, base: .purple)
                     }
                 }
-            } else if case .failed = session.phase {
+            } else if case .failed = reading.phase {
                 HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))

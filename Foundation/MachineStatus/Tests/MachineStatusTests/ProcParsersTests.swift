@@ -258,6 +258,21 @@ final class ProcParsersTests: XCTestCase {
         XCTAssertEqual(count("/bin/sleep 1", in: script), 1)
     }
 
+    func testSampleReuseEnforcesScopeAndFreshnessWindow() {
+        let now = Date(timeIntervalSinceReferenceDate: 1000)
+        // Recent summary sample can be reused by summary rounds without sleeping.
+        XCTAssertTrue(ServerStatus.canReuseSample(previousScope: .summary, previousAt: now.addingTimeInterval(-20), for: .summary, now: now))
+        // Widening from summary to full requires a fresh two-sample round.
+        XCTAssertFalse(ServerStatus.canReuseSample(previousScope: .summary, previousAt: now.addingTimeInterval(-20), for: .full, now: now))
+        // Recent full sample covers both summary and full rounds.
+        XCTAssertTrue(ServerStatus.canReuseSample(previousScope: .full, previousAt: now.addingTimeInterval(-30), for: .summary, now: now))
+        XCTAssertTrue(ServerStatus.canReuseSample(previousScope: .full, previousAt: now.addingTimeInterval(-30), for: .full, now: now))
+        // Samples older than maxReusableSampleAge expire so rates never average across sleep.
+        XCTAssertFalse(ServerStatus.canReuseSample(previousScope: .summary, previousAt: now.addingTimeInterval(-(ServerStatus.maxReusableSampleAge + 1)), for: .summary, now: now))
+        // Clock skew in the future must not produce a negative interval.
+        XCTAssertFalse(ServerStatus.canReuseSample(previousScope: .summary, previousAt: now.addingTimeInterval(5), for: .summary, now: now))
+    }
+
     func testMonitorScriptCpuRowsRunInShell() throws {
         // The cpu rows come out of /bin/sh's builtins alone, as the script
         // writes them; the Mac's sh is the same POSIX shell a server runs.

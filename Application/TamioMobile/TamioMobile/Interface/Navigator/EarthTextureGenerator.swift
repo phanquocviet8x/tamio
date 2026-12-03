@@ -4,15 +4,14 @@
 //
 //  Loads and caches bundled public-domain NASA Blue Marble (day), NASA VIIRS
 //  Black Marble (night city lights), topographic normal map, and ocean specular
-//  mask for Tamio's RealityKit PBR (iOS 18+) and SceneKit (iOS 17 / SSH flight)
-//  3D Earth and 360° interactive flat map views.
+//  mask for Tamio's on-demand SceneKit 3D Earth (Home / SSH flight) and 360°
+//  interactive flat map views.
 //
 
 import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
-import RealityKit
 import SceneKit
 import UIKit
 import simd
@@ -21,7 +20,6 @@ struct EarthTexturePack: @unchecked Sendable {
     let diffuse: CGImage
     let normal: CGImage?
     let specular: CGImage
-    let roughness: CGImage
     let emission: CGImage?
     /// Pre-composited 2D flat-map texture (in Dark Mode, blends twilight Blue Marble + NASA golden city lights).
     let flatMap: CGImage
@@ -97,61 +95,6 @@ enum EarthGeoMath {
             liftHeight: liftHeight,
             steps: steps
         ).map { SCNVector3($0.x, $0.y, $0.z) }
-    }
-
-    /// Builds a smooth 3D tubular mesh (`MeshResource`) for RealityKit geodesic arcs.
-    @available(iOS 18.0, *)
-    @MainActor
-    static func makeRealityTubeMesh(points: [SIMD3<Float>], radius: Float, radialSegments: Int = 8) throws -> MeshResource {
-        guard points.count >= 2 else { return MeshResource.generateSphere(radius: 0.001) }
-
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        var indices: [UInt32] = []
-        positions.reserveCapacity(points.count * radialSegments)
-        normals.reserveCapacity(points.count * radialSegments)
-
-        for i in 0 ..< points.count {
-            let p = points[i]
-            let tangent: SIMD3<Float> = {
-                if i == 0 { return simd_normalize(points[1] - points[0]) }
-                if i == points.count - 1 { return simd_normalize(points[i] - points[i - 1]) }
-                return simd_normalize(points[i + 1] - points[i - 1])
-            }()
-            let radial = simd_normalize(p)
-            let rawSide = simd_cross(tangent, radial)
-            let side = simd_length(rawSide) > 0.0001 ? simd_normalize(rawSide) : SIMD3<Float>(1, 0, 0)
-            let up = simd_normalize(simd_cross(side, tangent))
-
-            for seg in 0 ..< radialSegments {
-                let angle = (Float(seg) / Float(radialSegments)) * 2.0 * .pi
-                let n = side * cos(angle) + up * sin(angle)
-                normals.append(n)
-                positions.append(p + n * radius)
-            }
-        }
-
-        for i in 0 ..< (points.count - 1) {
-            let baseA = UInt32(i * radialSegments)
-            let baseB = UInt32((i + 1) * radialSegments)
-            for seg in 0 ..< radialSegments {
-                let nextSeg = UInt32((seg + 1) % radialSegments)
-                let s = UInt32(seg)
-                indices.append(baseA + s)
-                indices.append(baseB + s)
-                indices.append(baseB + nextSeg)
-
-                indices.append(baseA + s)
-                indices.append(baseB + nextSeg)
-                indices.append(baseA + nextSeg)
-            }
-        }
-
-        var descriptor = MeshDescriptor(name: "geodesic-arc")
-        descriptor.positions = MeshBuffer(positions)
-        descriptor.normals = MeshBuffer(normals)
-        descriptor.primitives = .triangles(indices)
-        return try MeshResource.generate(from: [descriptor])
     }
 
     /// Builds a smooth 3D tubular geometry for SceneKit geodesic arcs.
@@ -404,12 +347,33 @@ final class EarthTextureCache {
     private var lightPack: EarthTexturePack?
     private var darkTask: Task<EarthTexturePack, Never>?
     private var lightTask: Task<EarthTexturePack, Never>?
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    private init() {
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearCache()
+            }
+        }
+    }
+
+    /// Releases cached decoded textures under memory pressure; active 3D/map
+    /// views still hold their uploaded GPU textures until reloaded.
+    func clearCache() {
+        darkPack = nil
+        lightPack = nil
+    }
 
     func cachedTextures(isDark: Bool) -> EarthTexturePack? {
         isDark ? darkPack : lightPack
     }
 
     /// Loads and grades the Earth textures off `@MainActor`, deduplicating concurrent requests.
+    /// Evicts the opposite appearance's cached pack so iOS keeps at most one set in RAM.
     func loadTexturesAsync(isDark: Bool) async -> EarthTexturePack {
         if let existing = cachedTextures(isDark: isDark) {
             return existing
@@ -422,6 +386,7 @@ final class EarthTextureCache {
             darkTask = task
             let built = await task.value
             darkPack = built
+            lightPack = nil
             darkTask = nil
             return built
         } else {
@@ -432,6 +397,7 @@ final class EarthTextureCache {
             lightTask = task
             let built = await task.value
             lightPack = built
+            darkPack = nil
             lightTask = nil
             return built
         }
@@ -442,11 +408,13 @@ final class EarthTextureCache {
             if let existing = darkPack { return existing }
             let built = EarthTextureLoader.build(isDark: true)
             darkPack = built
+            lightPack = nil
             return built
         } else {
             if let existing = lightPack { return existing }
             let built = EarthTextureLoader.build(isDark: false)
             lightPack = built
+            darkPack = nil
             return built
         }
     }
@@ -467,7 +435,6 @@ private enum EarthTextureLoader {
         }
 
         let normalRaw = loadBundledCGImage("earth_normal")
-        let roughness = buildRoughnessFromSpecular(specRaw)
 
         if isDark {
             let twilight = buildTwilightDiffuse(from: dayRaw, specular: specRaw)
@@ -477,7 +444,6 @@ private enum EarthTextureLoader {
                 diffuse: twilight,
                 normal: normalRaw,
                 specular: specRaw,
-                roughness: roughness,
                 emission: cityLights,
                 flatMap: flatNight
             )
@@ -487,7 +453,6 @@ private enum EarthTextureLoader {
                 diffuse: vividDay,
                 normal: normalRaw,
                 specular: specRaw,
-                roughness: roughness,
                 emission: nil,
                 flatMap: vividDay
             )
@@ -576,20 +541,6 @@ private enum EarthTextureLoader {
         return ciContext.createCGImage(out, from: ci.extent) ?? night
     }
 
-    private static func buildRoughnessFromSpecular(_ spec: CGImage) -> CGImage {
-        let ci = CIImage(cgImage: spec)
-        guard let matrix = CIFilter(name: "CIColorMatrix") else { return spec }
-        matrix.setValue(ci, forKey: kCIInputImageKey)
-        matrix.setValue(CIVector(x: -0.58, y: 0, z: 0, w: 0), forKey: "inputRVector")
-        matrix.setValue(CIVector(x: 0, y: -0.58, z: 0, w: 0), forKey: "inputGVector")
-        matrix.setValue(CIVector(x: 0, y: 0, z: -0.58, w: 0), forKey: "inputBVector")
-        matrix.setValue(CIVector(x: 0.88, y: 0.88, z: 0.88, w: 0), forKey: "inputBiasVector")
-        guard let out = matrix.outputImage,
-              let rendered = ciContext.createCGImage(out, from: ci.extent)
-        else { return spec }
-        return rendered
-    }
-
     private static func buildFlatNightMap(twilight: CGImage, cityLights: CGImage) -> CGImage {
         let baseCI = CIImage(cgImage: twilight)
         var emitCI = CIImage(cgImage: cityLights)
@@ -623,6 +574,6 @@ private enum EarthTextureLoader {
             : CGColor(srgbRed: 0.25, green: 0.52, blue: 0.82, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         let img = ctx.makeImage()!
-        return EarthTexturePack(diffuse: img, normal: nil, specular: img, roughness: img, emission: nil, flatMap: img)
+        return EarthTexturePack(diffuse: img, normal: nil, specular: img, emission: nil, flatMap: img)
     }
 }

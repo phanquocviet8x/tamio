@@ -10,7 +10,6 @@
 //
 
 import Charts
-import Combine
 import MachineStatus
 import MachineStatusView
 import SwiftUI
@@ -69,41 +68,61 @@ final class MobileFleetOverviewModel: ObservableObject {
     @Published private(set) var regions: [FleetRegionSummary] = []
 
     private var boundMachineIDSet: Set<RDMachine.ID> = []
+    private var boundSessionIDSet: Set<MonitorSession.ID> = []
     private var boundMachines: [RDMachine] = []
     private var boundSessions: [RDMachine.ID: MonitorSession] = [:]
-    private var cancellables = Set<AnyCancellable>()
     private var nextID = 1
     private var lastSampledAt: Date = .distantPast
-    private static let maxStoredSnapshots = 160
+    private static let sampleInterval = 5.0
+    private static let maxStoredSnapshots = 61
 
     func bind(machines: [RDMachine], sessions: [MonitorSession]) {
-        let idSet = Set(machines.map(\.id))
-        let sessionMap = Dictionary(uniqueKeysWithValues: sessions.map { ($0.machine.id, $0) })
-        let sameMembership = idSet == boundMachineIDSet && Set(sessionMap.keys) == Set(boundSessions.keys)
+        let machineIDs = Set(machines.map(\.id))
+        let sessionIDs = Set(sessions.map(\.id))
+        let membershipChanged = machineIDs != boundMachineIDSet
+        let sessionsChanged = sessionIDs != boundSessionIDSet
 
         boundMachines = machines
-        boundSessions = sessionMap
+        boundSessions = Dictionary(uniqueKeysWithValues: sessions.map { ($0.machine.id, $0) })
 
-        if !sameMembership {
-            boundMachineIDSet = idSet
-            cancellables.removeAll()
-
-            for session in sessions {
-                session.$lastUpdate
-                    .merge(with: session.$phase.map { _ in Optional<Date>.none })
-                    .receive(on: DispatchQueue.main)
-                    .sink { [weak self] _ in
-                        self?.sampleNow(throttled: true)
-                    }
-                    .store(in: &cancellables)
+        if membershipChanged {
+            let hadPreviousFleet = !boundMachineIDSet.isEmpty
+            boundMachineIDSet = machineIDs
+            boundSessionIDSet = sessionIDs
+            // Switching groups or search filters changes the fleet slice; drop
+            // the previous group's timeline so KPIs and charts reflect it at once.
+            if hadPreviousFleet {
+                snapshots = []
+                lastHeartbeatAt = nil
             }
-
             if snapshots.isEmpty {
                 seedFromSessionHistories()
             }
-            sampleNow(throttled: false)
+            sampleNow()
+        } else if sessionsChanged {
+            boundSessionIDSet = sessionIDs
+            if snapshots.isEmpty {
+                seedFromSessionHistories()
+            }
+            sampleNow()
         } else {
             recomputeRegions()
+        }
+    }
+
+    /// Samples the cached fleet on a fixed cadence only while the dashboard is
+    /// visible on screen, preventing offscreen chart and KPI rebuilds.
+    func sampleWhileVisible() async {
+        while !Task.isCancelled {
+            if snapshots.isEmpty {
+                seedFromSessionHistories()
+            }
+            let remaining = Self.sampleInterval - Date().timeIntervalSince(lastSampledAt)
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+                continue
+            }
+            sampleNow()
         }
     }
 
@@ -147,8 +166,8 @@ final class MobileFleetOverviewModel: ObservableObject {
                     memPctSum += h.memory[idx]
                     memCount += 1
                 }
-                if idx < h.transmit.count { upSum += h.transmit[idx] }
-                if idx < h.receive.count { downSum += h.receive[idx] }
+                if idx < h.physicalTransmit.count { upSum += h.physicalTransmit[idx] }
+                if idx < h.physicalReceive.count { downSum += h.physicalReceive[idx] }
             }
 
             let avgMemPct = memCount > 0 ? memPctSum / Double(memCount) : 0
@@ -172,11 +191,8 @@ final class MobileFleetOverviewModel: ObservableObject {
         lastHeartbeatAt = connected.compactMap(\.lastUpdate).max()
     }
 
-    private func sampleNow(throttled: Bool) {
+    private func sampleNow() {
         let now = Date()
-        if throttled, now.timeIntervalSince(lastSampledAt) < 2.0 {
-            return
-        }
         lastSampledAt = now
 
         var online = 0
@@ -302,19 +318,34 @@ struct MobileHomeOverviewDashboard: View {
     static let enabledKey = "sb.moe.tamio.homeOverviewDashboardEnabled"
 
     let machines: [RDMachine]
+    let fleetSize: Int
     let sessions: [MonitorSession]
     let isWide: Bool
 
     @StateObject private var model = MobileFleetOverviewModel()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isHomeTabActive) private var isHomeTabActive
+    @State private var inViewport = true
 
     private var latest: MobileFleetOverviewModel.Snapshot? { model.snapshots.last }
-
-    private var regionSignature: String {
-        machines.map { "\($0.id.uuidString):\($0.regionCode ?? ""):\($0.name)" }.sorted().joined(separator: "|")
-    }
+    private var isVisible: Bool { inViewport && isHomeTabActive && scenePhase == .active }
+    private var isLargeFleet: Bool { fleetSize > 20 }
 
     var body: some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                dashboard.onScrollVisibilityChange(threshold: 0.05) { inViewport = $0 }
+            } else {
+                dashboard.onGeometryChange(for: Bool.self) { proxy in
+                    guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                    return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+                } action: { inViewport = $0 }
+            }
+        }
+    }
+
+    private var dashboard: some View {
         VStack(alignment: .leading, spacing: 10) {
             // Row 1: 4 Adaptive KPI Cards (4-across on wide iPad, 2x2 on iPhone)
             if isWide {
@@ -342,26 +373,38 @@ struct MobileHomeOverviewDashboard: View {
             // Row 2: Isolated child cards so chart scrubbing / globe selection never invalidate the KPI row
             if isWide {
                 HStack(alignment: .top, spacing: 10) {
-                    MobileNodeDistributionCard(regions: model.regions, isWide: isWide)
-                        .frame(maxWidth: .infinity)
+                    MobileNodeDistributionCard(
+                        regions: model.regions,
+                        isWide: isWide,
+                        isVisible: isVisible,
+                        isLargeFleet: isLargeFleet
+                    )
+                    .equatable()
+                    .frame(maxWidth: .infinity)
                     MobileLiveNetworkCard(model: model, isWide: isWide)
                         .frame(maxWidth: .infinity)
                 }
             } else {
                 VStack(spacing: 10) {
-                    MobileNodeDistributionCard(regions: model.regions, isWide: isWide)
+                    MobileNodeDistributionCard(
+                        regions: model.regions,
+                        isWide: isWide,
+                        isVisible: isVisible,
+                        isLargeFleet: isLargeFleet
+                    )
+                    .equatable()
                     MobileLiveNetworkCard(model: model, isWide: isWide)
                 }
             }
         }
-        .onAppear {
-            model.bind(machines: machines, sessions: sessions)
-        }
-        .onChange(of: regionSignature) { _, _ in
+        .onChange(of: machines, initial: true) { _, _ in
             model.bind(machines: machines, sessions: sessions)
         }
         .onChange(of: Set(sessions.map(\.id))) { _, _ in
             model.bind(machines: machines, sessions: sessions)
+        }
+        .task(id: isVisible) {
+            if isVisible { await model.sampleWhileVisible() }
         }
     }
 
@@ -384,8 +427,8 @@ struct MobileHomeOverviewDashboard: View {
     // MARK: - KPI 1: Online Nodes
 
     private var onlineNodesCard: some View {
-        let online = latest?.onlineCount ?? 0
-        let total = max(machines.count, latest?.totalCount ?? 0)
+        let total = machines.count
+        let online = min(total, latest?.onlineCount ?? 0)
         let allOnline = total > 0 && online == total
         let statusTint: Color = allOnline ? .rxSuccess : (online > 0 ? .rxWarning : .rxDanger)
         let ratio = total > 0 ? Double(online) / Double(total) : 0
@@ -397,7 +440,7 @@ struct MobileHomeOverviewDashboard: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 2)
-                    RXLivePulseDot(color: statusTint, size: 6, isActive: online > 0)
+                    RXLivePulseDot(color: statusTint, size: 6, isActive: false)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -413,7 +456,7 @@ struct MobileHomeOverviewDashboard: View {
 
                 Spacer(minLength: 6)
 
-                MobileHeartbeatCaption(lastHeartbeatAt: model.lastHeartbeatAt)
+                MobileHeartbeatCaption(lastHeartbeatAt: model.lastHeartbeatAt, sampledAt: latest?.timestamp)
                     .padding(.bottom, 5)
 
                 UsageBar(fraction: ratio, color: statusTint, height: 5)
@@ -599,18 +642,27 @@ private func mobileOverviewCard<Content: View>(
 
 // MARK: - Isolated Node Distribution Card (3D Globe / Flat Map)
 
-private struct MobileNodeDistributionCard: View {
+private struct MobileNodeDistributionCard: View, Equatable {
     let regions: [FleetRegionSummary]
     let isWide: Bool
+    let isVisible: Bool
+    let isLargeFleet: Bool
 
-    @AppStorage(HomeGlobeStyle.storageKey) private var globeStyleRaw = HomeGlobeStyle.globe.rawValue
+    nonisolated static func == (lhs: MobileNodeDistributionCard, rhs: MobileNodeDistributionCard) -> Bool {
+        lhs.regions == rhs.regions
+            && lhs.isWide == rhs.isWide
+            && lhs.isVisible == rhs.isVisible
+            && lhs.isLargeFleet == rhs.isLargeFleet
+    }
+
+    @AppStorage(HomeGlobeStyle.storageKey) private var globeStyleRaw: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedRegionCode: String?
     @State private var globeResetToken = 0
 
     private var globeStyle: HomeGlobeStyle {
-        HomeGlobeStyle(rawValue: globeStyleRaw) ?? .globe
+        globeStyleRaw.flatMap(HomeGlobeStyle.init(rawValue:)) ?? (isLargeFleet ? .map : .globe)
     }
 
     var body: some View {
@@ -655,7 +707,8 @@ private struct MobileNodeDistributionCard: View {
                     regions: regions,
                     style: globeStyle,
                     selectedRegionCode: selectedRegionCode,
-                    resetToken: globeResetToken
+                    resetToken: globeResetToken,
+                    isVisible: isVisible
                 ) { code in
                     withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
                         selectedRegionCode = (selectedRegionCode == code) ? nil : code
@@ -861,7 +914,7 @@ private struct MobileLiveNetworkCard: View {
 
                 if series.count < 2 {
                     VStack(spacing: 8) {
-                        RXLivePulseDot(color: .rxSeries2, size: 7, isActive: true)
+                        RXLivePulseDot(color: .rxSeries2, size: 7, isActive: false)
                         Text(String(localized: "Collecting aggregated fleet network samples…"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -994,19 +1047,19 @@ private struct MobileLiveNetworkCard: View {
 
 private struct MobileHeartbeatCaption: View {
     let lastHeartbeatAt: Date?
+    let sampledAt: Date?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-            let caption: String = {
-                guard let hb = lastHeartbeatAt else { return String(localized: "Waiting…") }
-                let secs = max(0, Int(timeline.date.timeIntervalSince(hb)))
-                return secs <= 1
-                    ? String(localized: "Updated just now")
-                    : String(localized: "Updated \(secs)s ago")
-            }()
-            Text(caption)
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
+        Text(caption)
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
+
+    private var caption: String {
+        guard let lastHeartbeatAt, let sampledAt else { return String(localized: "Waiting…") }
+        let secs = max(0, Int(sampledAt.timeIntervalSince(lastHeartbeatAt)))
+        return secs <= 1
+            ? String(localized: "Updated just now")
+            : String(localized: "Updated \(secs)s ago")
     }
 }

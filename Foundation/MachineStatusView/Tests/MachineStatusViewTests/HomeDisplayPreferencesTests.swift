@@ -53,4 +53,20 @@ final class HomeDisplayPreferencesTests: XCTestCase {
 
         XCTAssertEqual(store.arrange(allMachines, sessionLookup: { _ in nil }, liveEnabled: true).visible.map(\.name), ["gamma", "beta", "alpha", "delta"])
     }
+
+    @MainActor func testLiveOrderWatcherResumesRevisionAfterPause() {
+        let watcher = HomeLiveOrderWatcher()
+        let session = MonitorSession.preview(machine: RDMachine(name: "node-1"))
+        XCTAssertEqual(watcher.revision, 0)
+
+        watcher.bind(sessions: [session], needsPhase: true, needsMetrics: false, active: false)
+        XCTAssertEqual(watcher.revision, 0)
+
+        watcher.bind(sessions: [session], needsPhase: true, needsMetrics: false, active: true)
+        XCTAssertEqual(watcher.revision, 1)
+
+        // Re-binding with the exact same active signature must not bump revision again.
+        watcher.bind(sessions: [session], needsPhase: true, needsMetrics: false, active: true)
+        XCTAssertEqual(watcher.revision, 1)
+    }
 }

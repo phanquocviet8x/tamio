@@ -350,36 +350,43 @@ public final class HomeDisplayStore: ObservableObject {
 public final class HomeLiveOrderWatcher: ObservableObject {
     @Published public private(set) var revision = 0
 
-    private var boundSignature: (ids: Set<MonitorSession.ID>, phase: Bool, metrics: Bool)?
+    private var boundSignature: (ids: Set<MonitorSession.ID>, phase: Bool, metrics: Bool, active: Bool)?
     private var cancellables = Set<AnyCancellable>()
     private let trigger = PassthroughSubject<Void, Never>()
     private var triggerCancellable: AnyCancellable?
 
     public init() {}
 
-    public func bind(sessions: [MonitorSession], needsPhase: Bool, needsMetrics: Bool) {
+    public func bind(sessions: [MonitorSession], needsPhase: Bool, needsMetrics: Bool, active: Bool = true) {
         let idSet = Set(sessions.map(\.id))
-        if let prev = boundSignature,
+        let previous = boundSignature
+        if let prev = previous,
            prev.ids == idSet,
            prev.phase == needsPhase,
-           prev.metrics == needsMetrics
+           prev.metrics == needsMetrics,
+           prev.active == active
         {
             return
         }
-        boundSignature = (idSet, needsPhase, needsMetrics)
+        boundSignature = (idSet, needsPhase, needsMetrics, active)
         cancellables.removeAll()
         triggerCancellable?.cancel()
         triggerCancellable = nil
 
-        guard needsPhase || needsMetrics, !sessions.isEmpty else { return }
+        guard active, needsPhase || needsMetrics, !sessions.isEmpty else { return }
+
+        if let previous, !previous.active {
+            // Re-apply sort/filter once on resume to catch updates missed while paused.
+            revision &+= 1
+        }
 
         if needsMetrics {
             triggerCancellable = trigger
-                .throttle(for: .seconds(2.0), scheduler: RunLoop.main, latest: true)
+                .throttle(for: .seconds(5.0), scheduler: RunLoop.main, latest: true)
                 .sink { [weak self] in self?.revision &+= 1 }
         } else {
             triggerCancellable = trigger
-                .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
+                .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
                 .sink { [weak self] in self?.revision &+= 1 }
         }
 
