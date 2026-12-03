@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.2"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,44 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "0.7.2",
+                releaseNotesURL: releaseNotesURL(for: "0.7.2"),
+                features: [
+                    WhatsNewFeature(
+                        id: "diagnostic-logs-refactor",
+                        symbol: "doc.text.magnifyingglass",
+                        tint: .indigo,
+                        title: String(localized: "Unified Diagnostic Logs on iOS & macOS"),
+                        description: String(localized: "Rebuilt Diagnostic Logs with a shared tee-pipe capture engine, structured parser, previous-run crash retention, and in-process OSLog inspection — featuring composable filters and three-line rows on iOS, plus a split-pane inspector under Settings › Diagnostics (⇧⌘L) on macOS."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "ios-home-long-run-performance",
+                        symbol: "gauge.with.dots.needle.67percent",
+                        tint: .teal,
+                        title: String(localized: "Cooler, Smoother Long-Running Home on iOS"),
+                        description: String(localized: "Switched the iOS 3D Globe to on-demand Metal rendering (0 FPS at rest) with automatic texture cache eviction, gated Overview sampling to visible active tabs at 5-second intervals, removed continuous timers and shimmer animations, and prioritized visible server cards."),
+                        platform: .iOS
+                    ),
+                    WhatsNewFeature(
+                        id: "ssh-polling-and-lifecycle-stability",
+                        symbol: "arrow.triangle.2.circlepath",
+                        tint: .blue,
+                        title: String(localized: "Faster Background Polling & Clean Thread Teardown"),
+                        description: String(localized: "Background status checks now reuse recent counter baselines to skip redundant sleeps and static probes, iOS preserves active sessions across brief Control Center or Face ID interruptions, and SSH event-loop threads exit cleanly on disconnect."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "macos-pcc-entitlement-fix",
+                        symbol: "lock.shield.fill",
+                        tint: .purple,
+                        title: String(localized: "Accurate Private Cloud Compute Detection"),
+                        description: String(localized: "Fixed signed macOS builds reporting missing Private Cloud Compute entitlements by checking the running process’s code signature directly and reading Contents/embedded.provisionprofile."),
+                        platform: .macOS
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "0.7.1",
                 releaseNotesURL: releaseNotesURL(for: "0.7.1"),
