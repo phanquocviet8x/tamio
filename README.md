@@ -42,13 +42,14 @@ Tamio is a native **Swift 6 / SwiftUI** SSH client and AI-powered fleet operatio
 | Capability | macOS (`Tamio`) | iOS & iPadOS (`TamioMobile`) |
 | :--- | :---: | :---: |
 | **Ghostty GPU Terminal, Find Bar, Jump Hosts & SOCKS5** | Yes | Yes |
-| **Fleet Overview Dashboard, 3D Globe & 360° Flat Map** | 4K Metal PBR (RealityKit / SceneKit) | 2K Metal PBR (RealityKit / SceneKit) |
+| **Fleet Overview Dashboard, 3D Globe & 360° Flat Map** | 4K Metal PBR (RealityKit / SceneKit) | 2K On-Demand Metal SceneKit (0 FPS idle) |
 | **4 Home Card Styles & Automatic VPS GeoIP Flags** | Standard · Telemetry · Compact · List | Standard · Telemetry · Compact · List |
 | **4K Earth SSH Flight Route Animation** | Click-to-skip 3D orbital arc | Tap-to-skip + `CoreHaptics` |
 | **Agentless 4-Tab Live Monitor** | Overview · Charts · Processes · Docker | Overview · Charts · Processes · Docker |
 | **AI Fleet Assistant & Live SSH Copilot** | Docked / resizable / Always-on-Top window | Interactive half-sheet + live terminal banner |
 | **MCP Server & Dedicated Sidebar Tab (`⌘6`)** | 35 tools · 7 AI clients one-click install | Reuses shared 26 server ops tools in-app |
 | **Dual-Pane SFTP, Sync & `.tamiobackup.json`** | External editors · iCloud · AES-256-GCM | File browser · iCloud · AES-256-GCM · Face ID |
+| **Unified Diagnostic Logs (`OSLog` + Console)** | Settings › Diagnostics (`⇧⌘L`) Split Inspector | High-density 3-line list · Composable filters |
 | **System Integration** | GitHub Releases Auto-Updater · Shortcuts | Software Update & IPA Export · Live Activities · Dynamic Island · Ghost Remote |
 | **5-Language Localization** | `en` · `zh-Hans` · `zh-Hant` · `ja` · `ko` | `en` · `zh-Hans` · `zh-Hant` · `ja` · `ko` |
 
@@ -57,8 +58,8 @@ Tamio is a native **Swift 6 / SwiftUI** SSH client and AI-powered fleet operatio
 ## Highlights
 
 ### 1. Fleet Overview, NASA 3D Globe & High-FPS Home Cards
-- **Adaptive Fleet Overview Dashboard**: Toggleable summary header with 4 KPI tiles (`Online Nodes`, `Average CPU`, `Memory Usage`, `Regions`), a RealityKit Metal PBR **3D Globe** (macOS 15+ / iOS 18+, with SceneKit fallback on macOS 14 / iOS 17) textured with NASA Blue Marble & Black Marble imagery, 3D-anchored `BillboardComponent` region badges, Rayleigh atmospheric glow, a switchable **360° Interactive Flat World Map**, and aggregated **Live Network** Swift Charts with scrub and pin support.
-- **Smooth Scrolling, Large-Fleet Efficiency & Offscreen Savings**: Earth textures decode and grade asynchronously off the main thread (4K on macOS, 2K downsampled on iOS), RealityKit pauses frame updates when scrolled out of view, and Home cards consolidate live telemetry into a single subscription per card with single-pass `Canvas` metric bars and sparklines. Large macOS fleets share at most 6 concurrent background SSH sessions between Home and Monitor, adapt routine polling intervals to fleet size and focus, default to the flat map above 20 servers, and stay lightweight at rest.
+- **Adaptive Fleet Overview Dashboard**: Toggleable summary header with 4 KPI tiles (`Online Nodes`, `Average CPU`, `Memory Usage`, `Regions`), a NASA Blue Marble & Black Marble **3D Globe** (RealityKit Metal PBR on macOS 15+ with on-demand SceneKit for macOS 14 and large fleets; strictly on-demand Metal SceneKit on iOS/iPadOS with Fresnel atmospheric glow and cached region pills), a switchable **360° Interactive Flat World Map**, and aggregated **Live Network** Swift Charts with scrub and pin support.
+- **Smooth Scrolling, Large-Fleet Efficiency & Zero-Idle Thermal Budget**: Earth textures decode and grade asynchronously off the main thread (4K on macOS, 2K downsampled on iOS with memory-warning and theme-switch cache eviction). On iOS, the 3D Globe renders strictly on demand (**0 FPS at rest**), Overview sampling runs only while visible on the active Home tab at 5-second intervals (capped at 61 snapshots), continuous timers and infinite pulse/shimmer animations are eliminated, and Home cards use value-typed snapshots, conditional drag modifiers, and visible-card refresh prioritization. Across both platforms, background monitoring shares at most 6 concurrent SSH sessions, reuses recent counter baselines to skip redundant `/bin/sleep 1` and static probes, preserves active iOS sessions across brief `.inactive` interruptions, cleanly exits SSH event-loop threads on disconnect, and defaults fleets above 20 servers to the flat map.
 - **4 Selectable Card Styles, Custom Sorting & Auto GeoIP**: Switch seamlessly between **Standard**, **Telemetry**, **Compact**, and **List** views (with dedicated full-width server title rows and a two-row compact Nodes Overview bar on iOS) with drag-and-drop custom ordering (`Custom Order`, `Online First`, `Name`, `CPU`, `Memory`, `Load`), a one-click **Hide Offline** toggle with live hidden-count badge, cached region detection (ISO/IATA codes, English/CJK city names, hostnames), batched non-blocking public-IP GeoIP backfills (strictly skipping private/LAN/Tailscale IPs), and a manual Region picker.
 
 ### 2. AI Fleet Assistant, SSH Copilot & Dedicated MCP Hub
@@ -81,13 +82,13 @@ Tamio is a native **Swift 6 / SwiftUI** SSH client and AI-powered fleet operatio
 ### 5. SFTP, Encrypted Sync, Backups & Native Apple HIG
 - **Cross-Platform `.tamiobackup.json`**: Selective 4-category export/import (`Servers & SSH Credentials`, `Snippets & Port Forwards`, `AI Providers & API Keys`, `Ops Skills & AI Preferences`) using **AES-256-GCM** (PBKDF2-HMAC-SHA256) or plaintext JSON with Merge/Replace preview across iPhone, iPad, and Mac.
 - **SFTP & Performance**: Concurrent `FileBrowser` + `TransferQueue` with memoized directory sorting, syntax-highlighted remote editing, cached external editor detection (`VS Code` / `Cursor` / `Zed`), paused hidden Settings preview timers, end-to-end encrypted iCloud sync, and Face ID / Passcode App Lock on iOS.
-- **Native Software Updates, Diagnostics & 5 Languages**: Redesigned macOS **GitHub Releases Auto-Updater** with styled Markdown release notes, a 3-step Download → Verify & Extract → Restart progress dock (with background mode), SHA-256 verification, and reliable relaunch; native iOS & iPadOS **Software Update** with `.ipa` downloads, SHA-256 checks, and direct export to Files or Share Sheet for self-signing; a redesigned iOS **More** workspace hub and native SwiftUI **Diagnostic Log Viewer** (current/previous sessions, error/warning filters, search & export); Apple-native **What's New** sheets on every release; and complete localization across **English, Simplified Chinese, Traditional Chinese, Japanese, and Korean** (2,480+ macOS / 2,900+ iOS strings).
+- **Native Software Updates, Unified Diagnostics & 5 Languages**: Redesigned macOS **GitHub Releases Auto-Updater** with styled Markdown release notes, a 3-step Download → Verify & Extract → Restart progress dock (with background mode), SHA-256 verification, and reliable relaunch; native iOS & iPadOS **Software Update** with `.ipa` downloads, SHA-256 checks, and direct export to Files or Share Sheet for self-signing; unified **Diagnostic Logs** on both iOS and macOS powered by a shared tee-pipe capture engine (`DiagnosticLogCapture`), structured parser, previous-run crash log retention, and in-process `OSLog` inspection (with composable `+ Add Filter` chips and high-density 3-line rows on iOS, plus a split-pane inspector under Settings › Diagnostics / `⇧⌘L` on macOS); Apple-native **What's New** sheets on every release; and complete localization across **English, Simplified Chinese, Traditional Chinese, Japanese, and Korean** (2,560+ macOS / 2,970+ iOS strings).
 
 ---
 
 ## Install
 
-Every push to `main` (and every `v*` tag) automatically builds and publishes both packages to **[GitHub Releases](https://github.com/zxfccmm4/tamio/releases/latest)**:
+Every `v*` release tag (or manual workflow run) automatically builds and publishes both packages to **[GitHub Releases](https://github.com/zxfccmm4/tamio/releases/latest)**:
 
 | Platform | Package | Installation |
 | :--- | :--- | :--- |
@@ -146,6 +147,7 @@ swift test --package-path Foundation/TamioModule
 swift test --package-path Foundation/TamioAssistant
 swift test --package-path Foundation/TamioTerminal
 swift test --package-path Foundation/MachineStatus
+swift test --package-path Foundation/MachineStatusView
 ```
 
 After editing `project.yml`, regenerate the project with `cd Application/Tamio && xcodegen generate` or `cd Application/TamioMobile && xcodegen generate`.
@@ -155,15 +157,15 @@ After editing `project.yml`, regenerate the project with `cd Application/Tamio &
 
 | Path | Description |
 | :--- | :--- |
-| `Application/Tamio` | Native macOS app (SwiftUI + AppKit, Ghostty, MCP tab, auto-updater) |
+| `Application/Tamio` | Native macOS app (SwiftUI + AppKit, Ghostty, MCP tab, Diagnostics inspector, auto-updater) |
 | `Application/TamioMobile` | Native iOS & iPadOS app + `TamioMobileWidgets` Live Activities |
 | `Packages/AssistantKit` | Standalone multi-provider AI engine (`AssistantKit`) and SwiftUI chat/Metal FX components (`AssistantUI`) |
-| `Foundation/TamioModule` | Core store, iCloud sync, SFTP engine, GeoIP, and MCP server (`Agent/`) |
+| `Foundation/TamioModule` | Core store, iCloud sync, SFTP engine, GeoIP, Diagnostics (`Diagnostics/`), and MCP server (`Agent/`) |
 | `Foundation/TamioAssistant` | Lightweight Tamio SSH/MCP adapter wrapping `Packages/AssistantKit` |
 | `Foundation/TamioDesign` | Shared design tokens, Canvas charts, and cross-platform What's New sheet |
 | `Foundation/TamioTerminal` | Ghostty terminal wrapper and configuration catalog |
 | `Foundation/MachineStatus*` | Agentless SSH server telemetry collectors and shared status components |
-| `.github/workflows/ios.yml` | Automatically builds and publishes `TamioMobile-<tag>.ipa` and `Tamio-<tag>-macOS.dmg` on every push to `main` or `v*` tag |
+| `.github/workflows/ios.yml` | Runs simulator CI on `main`/PRs and automatically builds & publishes `TamioMobile-<tag>.ipa` and `Tamio-<tag>-macOS.dmg` on every `v*` release tag |
 
 </details>
 
