@@ -13,6 +13,7 @@
 		0D996008869B53B9E095749C /* PageScaffold.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DDE29F5CD9A23175CCFBCF3 /* PageScaffold.swift */; };
 		0DC4C788F8B5EC6EC2B64532 /* SidebarSlide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63796B4E4DBEEC81D63678D4 /* SidebarSlide.swift */; };
 		0DEB5F34752A4FA94445C87A /* MacAIProvidersSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A45EC7D73956E4707774A5C /* MacAIProvidersSheet.swift */; };
+		104D340838E8B182CB7D53D0 /* MacDiagnosticLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EAD93A5C8E05FFA0D4AEF76 /* MacDiagnosticLogView.swift */; };
 		11B537FA4478F90533B25DD9 /* SyncedSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19EE5D514035098C28958260 /* SyncedSettings.swift */; };
 		127DCFCFF0ED07F74864D03C /* TamioTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = 900B91A7225C8DDE182DAFFA /* TamioTerminal */; };
 		12F2F8B92D3CFE7EFBF2D1A0 /* MacAIProviderIconView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0DF04E85961B5AC6DC87D82 /* MacAIProviderIconView.swift */; };
@@ -123,6 +124,7 @@
 		2C0346AB3930E486C971F3E1 /* tamio-mcp */ = {isa = PBXFileReference; path = "tamio-mcp"; sourceTree = "<group>"; };
 		2CCA7D202C6C5E5196E9048C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		2EAB94544BDE15E396B57A48 /* AppRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRouter.swift; sourceTree = "<group>"; };
+		2EAD93A5C8E05FFA0D4AEF76 /* MacDiagnosticLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDiagnosticLogView.swift; sourceTree = "<group>"; };
 		2F41A429DA891AEEB06DA914 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		2FB6F8223DEF8EF4B924113F /* Tamio.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Tamio.icon; sourceTree = "<group>"; };
 		2FECAE3A90867AFF08FC69C1 /* MacStatusItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacStatusItem.swift; sourceTree = "<group>"; };
@@ -231,6 +233,7 @@
 			isa = PBXGroup;
 			children = (
 				38D5C24D1B91754CDBC47383 /* MacBackupTransfer.swift */,
+				2EAD93A5C8E05FFA0D4AEF76 /* MacDiagnosticLogView.swift */,
 				2F41A429DA891AEEB06DA914 /* SettingsView.swift */,
 			);
 			path = Settings;
@@ -672,6 +675,7 @@
 				C683D663101599699DDE546A /* MacAssistantWelcomeView.swift in Sources */,
 				0A1F4D25A45E91BA6FFFE0EF /* MacBackupTransfer.swift in Sources */,
 				84A5501750B14CA6BA883C24 /* MacChartsDashboard.swift in Sources */,
+				104D340838E8B182CB7D53D0 /* MacDiagnosticLogView.swift in Sources */,
 				BF69263A0669ADBB1FF49C5C /* MacOpsSkillsSheet.swift in Sources */,
 				25CDF552B46CD7D4EBC96C45 /* MacProcessesAndContainers.swift in Sources */,
 				2B6242749F6B87A0ECB35D0B /* MacStatusItem.swift in Sources */,

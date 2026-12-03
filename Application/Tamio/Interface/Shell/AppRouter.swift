@@ -313,5 +313,6 @@ extension Route {
 
 enum SettingsCategory {
     static let general = "general"
+    static let diagnostics = "diagnostics"
     static let about = "about"
 }

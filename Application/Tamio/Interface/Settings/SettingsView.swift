@@ -59,6 +59,9 @@ struct SettingsView: View {
                 ConfigHostSettingsSection(id: "mcp.activity", keywords: "mcp agent activity log history") {
                     AgentActivitySettings()
                 },
+                ConfigHostSettingsSection(id: "diagnostics.logs", keywords: "diagnostic logs console stdout stderr oslog crash debug error warning trace stream") {
+                    MacDiagnosticLogView(active: active)
+                },
                 ConfigHostSettingsSection(id: "about.tamio", keywords: "version build license source github agreement privacy twitter telegram email feedback website diagnostics copy") {
                     AboutSettings().environmentObject(store)
                 },
@@ -578,6 +581,13 @@ private struct AboutSettings: View {
                 }
                 .buttonStyle(.rx)
                 .help(MacAboutMetadata.diagnosticsString)
+
+                Button {
+                    AppRouter.shared.openSettings(SettingsCategory.diagnostics)
+                } label: {
+                    Label("Diagnostic Logs", rx: "doc.text")
+                }
+                .buttonStyle(.rx)
             }
         }
         .padding(.vertical, 14)

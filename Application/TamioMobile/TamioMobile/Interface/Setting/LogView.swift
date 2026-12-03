@@ -2,11 +2,12 @@
 //  LogView.swift
 //  TamioMobile
 //
-//  Modern Apple-native diagnostic log viewer:
-//  - Switch between Current Session and Previous Session (.prev.log)
-//  - Live summary strip (line count, error/warning counts, file size)
-//  - Level filter pills (All, Errors, Warnings, SSH / Net) & native search
-//  - Color-coded monospace entries with tap-to-copy & Share / Clear toolbar
+//  Diagnostic log stream inspired by clean high-density iOS inspection lists:
+//  - Large title with circular Actions (`...`) and Search toolbar buttons
+//  - Composable `+ Add Filter` pill strip with removable active filter chips
+//  - Edge-to-edge plain rows: framed subsystem icon, colored status dot + inline
+//    module/context metadata, full unwrapped headline, bottom tag + `#seq HH:mm:ss`,
+//    and disclosure chevron pushing a structured Detail Inspector view.
 //
 
 import SwiftUI
@@ -14,294 +15,125 @@ import TamioDesign
 import TamioModule
 import UIKit
 
-private enum LogSessionSource: String, CaseIterable, Identifiable {
-    case current
-    case previous
-
-    var id: String { rawValue }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .current: "Current"
-        case .previous: "Previous"
-        }
-    }
-}
-
-private enum LogLevelFilter: String, CaseIterable, Identifiable {
-    case all
-    case error
-    case warning
-    case network
-
-    var id: String { rawValue }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .all: "All"
-        case .error: "Errors"
-        case .warning: "Warnings"
-        case .network: "SSH & Net"
-        }
-    }
-}
-
-private struct DiagnosticLogEntry: Identifiable, Equatable {
-    enum Level: Equatable {
-        case error
-        case warning
-        case network
-        case info
-
-        var tint: Color {
-            switch self {
-            case .error: .red
-            case .warning: .orange
-            case .network: .blue
-            case .info: .secondary
-            }
-        }
-
-        var badgeTitle: String? {
-            switch self {
-            case .error: "ERR"
-            case .warning: "WARN"
-            case .network: "NET"
-            case .info: nil
-            }
-        }
-    }
-
-    let id: Int
-    let lineNumber: Int
-    let text: String
-    let level: Level
-
-    static func classify(_ line: String) -> Level {
-        let lower = line.lowercased()
-        if lower.contains("[err") || lower.contains("error") || lower.contains("failed")
-            || lower.contains("fatal") || lower.contains("crash") || lower.contains("exception")
-        {
-            return .error
-        }
-        if lower.contains("warn") || lower.contains("timeout") || lower.contains("retry") {
-            return .warning
-        }
-        if lower.contains("ssh") || lower.contains("sftp") || lower.contains("ghostty")
-            || lower.contains("socket") || lower.contains("connect") || lower.contains("sync")
-        {
-            return .network
-        }
-        return .info
-    }
-}
-
-@MainActor
-private final class DiagnosticLogModel: ObservableObject {
-    @Published var source: LogSessionSource = .current
-    @Published var filter: LogLevelFilter = .all
-    @Published var searchText = ""
-    @Published var newestFirst = true
-    @Published var liveFollow = true
-
-    @Published private(set) var entries: [DiagnosticLogEntry] = []
-    @Published private(set) var fileSizeBytes: Int64 = 0
-    @Published private(set) var errorCount = 0
-    @Published private(set) var warningCount = 0
-    @Published private(set) var hasPreviousLog = false
-    @Published private(set) var lastRefreshedAt: Date?
-
-    private var refreshTask: Task<Void, Never>?
-
-    var activeURL: URL? {
-        guard let current = LogRedirect.shared.path else { return nil }
-        switch source {
-        case .current:
-            return current
-        case .previous:
-            return current.deletingLastPathComponent().appendingPathComponent("sb.moe.tamio.diag.prev.log")
-        }
-    }
-
-    var filteredEntries: [DiagnosticLogEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = entries.filter { entry in
-            switch filter {
-            case .all:
-                true
-            case .error:
-                entry.level == .error
-            case .warning:
-                entry.level == .warning
-            case .network:
-                entry.level == .network
-            }
-        }
-        let searched = query.isEmpty ? base : base.filter { $0.text.lowercased().contains(query) }
-        return newestFirst ? searched.reversed() : searched
-    }
-
-    func start() {
-        reload()
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2.0))
-                guard !Task.isCancelled, let self, self.liveFollow else { continue }
-                self.reload()
-            }
-        }
-    }
-
-    func stop() {
-        refreshTask?.cancel()
-        refreshTask = nil
-    }
-
-    func reload() {
-        let currentURL = LogRedirect.shared.path
-        let prevURL = currentURL?.deletingLastPathComponent().appendingPathComponent("sb.moe.tamio.diag.prev.log")
-        let targetURL = activeURL
-
-        Task.detached(priority: .utility) {
-            let prevExists = prevURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-            var sizeBytes: Int64 = 0
-            var parsed: [DiagnosticLogEntry] = []
-            var errTotal = 0
-            var warnTotal = 0
-
-            if let targetURL, FileManager.default.fileExists(atPath: targetURL.path) {
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
-                   let num = attrs[.size] as? NSNumber
-                {
-                    sizeBytes = num.int64Value
-                }
-                if let content = try? String(contentsOf: targetURL, encoding: .utf8) {
-                    let rawLines = content.split(separator: "\n", omittingEmptySubsequences: true)
-                    let tail = rawLines.suffix(4000)
-                    let baseLine = max(1, rawLines.count - tail.count + 1)
-                    parsed.reserveCapacity(tail.count)
-                    for (offset, sub) in tail.enumerated() {
-                        let line = String(sub)
-                        let level = DiagnosticLogEntry.classify(line)
-                        if level == .error { errTotal += 1 }
-                        if level == .warning { warnTotal += 1 }
-                        parsed.append(DiagnosticLogEntry(
-                            id: baseLine + offset,
-                            lineNumber: baseLine + offset,
-                            text: line,
-                            level: level
-                        ))
-                    }
-                }
-            }
-
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.hasPreviousLog = prevExists
-                self.fileSizeBytes = sizeBytes
-                self.entries = parsed
-                self.errorCount = errTotal
-                self.warningCount = warnTotal
-                self.lastRefreshedAt = Date()
-            }
-        }
-    }
-
-    func clearCurrentLog() {
-        guard source == .current, let url = activeURL else { return }
-        try? "".write(to: url, atomically: true, encoding: .utf8)
-        reload()
-    }
-
-    func rawTextForExport() -> String {
-        filteredEntries.map(\.text).joined(separator: "\n")
-    }
-}
+// MARK: - Main Diagnostic Logs Screen
 
 struct LogView: View {
-    @StateObject private var model = DiagnosticLogModel()
+    @StateObject private var model = DiagnosticLogStore()
     @Environment(\.colorScheme) private var colorScheme
-    @State private var copiedEntryID: Int?
+    @State private var isSearching = false
     @State private var copiedAll = false
+    @State private var confirmingClear = false
+
+    private var hasActiveToolbarState: Bool {
+        model.filter.isActive || model.source != .current || !model.liveFollow
+    }
 
     var body: some View {
         let shown = model.filteredEntries
 
-        VStack(spacing: 0) {
-            summaryHeader
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    filterBar
+                        .padding(.top, 2)
+                        .padding(.bottom, 12)
 
-            filterStrip
-                .padding(.bottom, 8)
+                    Divider()
+                        .opacity(colorScheme == .dark ? 0.55 : 0.75)
 
-            Divider()
-                .opacity(colorScheme == .dark ? 0.5 : 0.4)
+                    ZStack(alignment: .top) {
+                        Color(uiColor: .systemBackground)
 
-            if shown.isEmpty {
-                ContentUnavailableView {
-                    Label(
-                        model.entries.isEmpty ? String(localized: "No Diagnostic Logs") : String(localized: "No Matching Entries"),
-                        systemImage: model.entries.isEmpty ? "doc.text.magnifyingglass" : "line.3.horizontal.decrease.circle"
-                    )
-                } description: {
-                    Text(
-                        model.entries.isEmpty
-                            ? String(localized: "Runtime events, SSH diagnostics, and sync logs will appear here.")
-                            : String(localized: "Try clearing the active filter or search query.")
-                    )
-                } actions: {
-                    if !model.entries.isEmpty {
-                        Button(String(localized: "Reset Filters")) {
-                            model.filter = .all
-                            model.searchText = ""
+                        if shown.isEmpty {
+                            emptyState
+                                .padding(.horizontal, 24)
+                                .padding(.top, 64)
+                                .padding(.bottom, 48)
+                        } else {
+                            LazyVStack(spacing: 0) {
+                                ForEach(shown) { entry in
+                                    NavigationLink {
+                                        DiagnosticLogDetailView(
+                                            entry: entry,
+                                            source: model.source,
+                                            onFilterLevel: { level in
+                                                HapticsPreference.impact()
+                                                model.filter.levels = [level]
+                                            },
+                                            onFilterSubsystem: { subsystem in
+                                                HapticsPreference.impact()
+                                                model.filter.subsystems = [subsystem]
+                                            }
+                                        )
+                                    } label: {
+                                        DiagnosticLogRow(entry: entry)
+                                    }
+                                    .buttonStyle(DiagnosticRowPressStyle())
+                                    .contextMenu {
+                                        rowContextMenu(for: entry)
+                                    }
+
+                                    Divider()
+                                        .padding(.leading, 16)
+                                        .opacity(colorScheme == .dark ? 0.45 : 0.6)
+                                }
+                            }
                         }
-                        .appleProminentButton()
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(shown) { entry in
-                            logRow(entry)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                }
-                .refreshable {
-                    model.reload()
+                    .frame(minHeight: max(360, proxy.size.height - 64), alignment: .top)
                 }
             }
+            .refreshable {
+                model.reload(force: true)
+            }
         }
-        .appleGroupedBackground()
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("Diagnostic Logs")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $model.searchText, prompt: Text("Filter logs"))
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(
+            text: $model.searchText,
+            isPresented: $isSearching,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: Text("Search logs, module, or #line")
+        )
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    HapticsPreference.impact()
-                    model.liveFollow.toggle()
-                } label: {
-                    Image(systemName: model.liveFollow ? "pause.circle.fill" : "play.circle")
-                        .foregroundStyle(model.liveFollow ? Color.accentColor : Color.secondary)
-                }
-                .accessibilityLabel(model.liveFollow ? "Pause auto-refresh" : "Resume auto-refresh")
-
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
+                    Section {
+                        Text(summaryLine)
+                    }
+
+                    Button {
+                        HapticsPreference.impact()
+                        model.liveFollow.toggle()
+                    } label: {
+                        Label(
+                            model.liveFollow
+                                ? String(localized: "Pause Live Updates")
+                                : String(localized: "Resume Live Updates"),
+                            systemImage: model.liveFollow ? "pause.circle" : "play.circle"
+                        )
+                    }
+
+                    Menu {
+                        sessionMenuButtons
+                    } label: {
+                        Label(String(localized: "Session"), systemImage: model.source.systemImage)
+                    }
+
                     Button {
                         HapticsPreference.impact()
                         model.newestFirst.toggle()
                     } label: {
                         Label(
-                            model.newestFirst ? String(localized: "Oldest First") : String(localized: "Newest First"),
+                            model.newestFirst
+                                ? String(localized: "Oldest First")
+                                : String(localized: "Newest First"),
                             systemImage: "arrow.up.arrow.down"
                         )
                     }
+
+                    Divider()
 
                     Button {
                         let text = model.rawTextForExport()
@@ -312,39 +144,58 @@ struct LogView: View {
                     } label: {
                         Label(
                             copiedAll ? String(localized: "Copied") : String(localized: "Copy Visible Logs"),
-                            systemImage: "doc.on.doc"
+                            systemImage: copiedAll ? "checkmark" : "doc.on.doc"
                         )
                     }
                     .disabled(shown.isEmpty)
 
-                    if let url = model.activeURL, FileManager.default.fileExists(atPath: url.path) {
+                    if let url = model.activeFileURL, FileManager.default.fileExists(atPath: url.path) {
                         ShareLink(item: url) {
                             Label(String(localized: "Share Log File"), systemImage: "square.and.arrow.up")
+                        }
+                    } else if !shown.isEmpty {
+                        ShareLink(item: model.rawTextForExport()) {
+                            Label(String(localized: "Share Visible Logs"), systemImage: "square.and.arrow.up")
                         }
                     }
 
                     if model.source == .current, !model.entries.isEmpty {
                         Divider()
                         Button(role: .destructive) {
-                            HapticsPreference.impact()
-                            model.clearCurrentLog()
+                            confirmingClear = true
                         } label: {
                             Label(String(localized: "Clear Current Log"), systemImage: "trash")
                         }
                     }
                 } label: {
-                    Label("Actions", systemImage: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .accessibilityLabel(String(localized: "Actions"))
+                }
+
+                Button {
+                    HapticsPreference.impact()
+                    isSearching = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .accessibilityLabel(String(localized: "Search"))
                 }
             }
         }
+        .confirmationDialog(
+            String(localized: "Clear Current Log?"),
+            isPresented: $confirmingClear,
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "Clear Current Log"), role: .destructive) {
+                HapticsPreference.impact()
+                model.clearCurrentLog()
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: {
+            Text("This empties the current session log file. Previous session logs are kept.")
+        }
         .onAppear { model.start() }
         .onDisappear { model.stop() }
-        .onChange(of: model.source) { _, _ in model.reload() }
-        .task(id: copiedEntryID) {
-            guard copiedEntryID != nil else { return }
-            try? await Task.sleep(for: .seconds(1.3))
-            copiedEntryID = nil
-        }
         .task(id: copiedAll) {
             guard copiedAll else { return }
             try? await Task.sleep(for: .seconds(1.5))
@@ -352,158 +203,686 @@ struct LogView: View {
         }
     }
 
-    private var summaryHeader: some View {
-        VStack(spacing: 10) {
-            if model.hasPreviousLog {
-                Picker("Session", selection: $model.source) {
-                    ForEach(LogSessionSource.allCases) { src in
-                        Text(src.title).tag(src)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
+    // MARK: - Filter Bar
 
-            HStack(spacing: 10) {
-                statChip(
-                    title: String(localized: "Lines"),
-                    value: "\(model.entries.count)",
-                    tint: .primary
-                )
-                statChip(
-                    title: String(localized: "Errors"),
-                    value: "\(model.errorCount)",
-                    tint: model.errorCount > 0 ? .red : .secondary
-                )
-                statChip(
-                    title: String(localized: "Warnings"),
-                    value: "\(model.warningCount)",
-                    tint: model.warningCount > 0 ? .orange : .secondary
-                )
-                statChip(
-                    title: String(localized: "Size"),
-                    value: ByteCountFormatter.string(fromByteCount: model.fileSizeBytes, countStyle: .file),
-                    tint: .secondary
-                )
-            }
-        }
-    }
-
-    private func statChip(title: String, value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-            Text(value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(tint)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
-    }
-
-    private var filterStrip: some View {
+    private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(LogLevelFilter.allCases) { item in
-                    let active = model.filter == item
-                    Button {
-                        HapticsPreference.impact()
-                        model.filter = item
-                    } label: {
-                        Text(item.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                active
-                                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.13)
-                                    : Color(uiColor: .secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    active ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
-                                    lineWidth: 0.6
-                                )
-                            )
+                Menu {
+                    Section(String(localized: "Level")) {
+                        ForEach(DiagnosticLogEntry.Level.allCases) { level in
+                            let selected = model.filter.levels.contains(level)
+                            let count = countForLevel(level)
+                            Button {
+                                HapticsPreference.impact()
+                                model.filter.toggle(level)
+                            } label: {
+                                let label = count > 0
+                                    ? "\(level.localizedTitle) (\(count))"
+                                    : level.localizedTitle
+                                if selected {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
+
+                    Section(String(localized: "Module")) {
+                        let counts = model.subsystemCounts
+                        ForEach(DiagnosticLogEntry.Subsystem.allCases) { subsystem in
+                            let selected = model.filter.subsystems.contains(subsystem)
+                            let count = counts[subsystem] ?? 0
+                            if count > 0 || selected {
+                                Button {
+                                    HapticsPreference.impact()
+                                    model.filter.toggle(subsystem)
+                                } label: {
+                                    let label = count > 0
+                                        ? "\(subsystem.localizedTitle) (\(count))"
+                                        : subsystem.localizedTitle
+                                    if selected {
+                                        Label(label, systemImage: "checkmark")
+                                    } else {
+                                        Label(label, systemImage: subsystem.systemImage)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section(String(localized: "Session")) {
+                        sessionMenuButtons
+                    }
+
+                    Section(String(localized: "Stream")) {
+                        Button {
+                            HapticsPreference.impact()
+                            model.filter.stderrOnly.toggle()
+                        } label: {
+                            if model.filter.stderrOnly {
+                                Label("stderr", systemImage: "checkmark")
+                            } else {
+                                Text("stderr")
+                            }
+                        }
+                    }
+
+                    if model.filter.isActive || model.source != .current {
+                        Divider()
+                        Button(role: .destructive) {
+                            HapticsPreference.impact()
+                            model.filter.reset()
+                            model.source = .current
+                        } label: {
+                            Label(String(localized: "Reset Filters"), systemImage: "xmark.circle")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Add Filter")
+                            .font(.system(size: 14, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                        in: Capsule()
+                    )
+                }
+
+                if model.source != .current {
+                    activePill(
+                        title: model.source.localizedTitle,
+                        tint: .indigo,
+                        dotColor: nil,
+                        systemImage: model.source.systemImage
+                    ) {
+                        HapticsPreference.impact()
+                        model.source = .current
+                    }
+                }
+
+                if !model.liveFollow {
+                    activePill(
+                        title: String(localized: "Paused"),
+                        tint: .orange,
+                        dotColor: nil,
+                        systemImage: "pause.fill"
+                    ) {
+                        HapticsPreference.impact()
+                        model.liveFollow = true
+                    }
+                }
+
+                ForEach(model.filter.activeChips) { chip in
+                    switch chip {
+                    case let .level(level):
+                        activePill(
+                            title: level.localizedTitle,
+                            tint: level.iosTint,
+                            dotColor: level.iosTint,
+                            systemImage: nil
+                        ) {
+                            HapticsPreference.impact()
+                            model.filter.remove(chip)
+                        }
+                    case let .subsystem(subsystem):
+                        activePill(
+                            title: subsystem.localizedTitle,
+                            tint: Color.accentColor,
+                            dotColor: nil,
+                            systemImage: subsystem.systemImage
+                        ) {
+                            HapticsPreference.impact()
+                            model.filter.remove(chip)
+                        }
+                    case .stderrOnly:
+                        activePill(
+                            title: "stderr",
+                            tint: .orange,
+                            dotColor: nil,
+                            systemImage: "exclamationmark.bubble"
+                        ) {
+                            HapticsPreference.impact()
+                            model.filter.remove(chip)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 16)
         }
     }
 
-    private func logRow(_ entry: DiagnosticLogEntry) -> some View {
-        let isCopied = copiedEntryID == entry.id
-        return Button {
-            UIPasteboard.general.string = entry.text
-            HapticsPreference.impact()
-            copiedEntryID = entry.id
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Capsule()
-                    .fill(entry.level.tint.opacity(entry.level == .info ? 0.35 : 0.85))
-                    .frame(width: 3)
-                    .padding(.vertical, 2)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text("#\(entry.lineNumber)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-
-                        if let badge = entry.level.badgeTitle {
-                            Text(badge)
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(entry.level.tint)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(entry.level.tint.opacity(0.14), in: Capsule())
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if isCopied {
-                            Label(String(localized: "Copied"), systemImage: "checkmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.green)
-                        }
+    @ViewBuilder
+    private var sessionMenuButtons: some View {
+        ForEach(DiagnosticLogSource.allCases) { src in
+            if src != .previous || model.hasPreviousLog || model.source == .previous {
+                Button {
+                    HapticsPreference.impact()
+                    model.source = src
+                } label: {
+                    if model.source == src {
+                        Label(src.localizedFullTitle, systemImage: "checkmark")
+                    } else {
+                        Label(src.localizedFullTitle, systemImage: src.systemImage)
                     }
-
-                    Text(entry.text)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+
+    private func activePill(
+        title: String,
+        tint: Color,
+        dotColor: Color?,
+        systemImage: String?,
+        onRemove: @escaping () -> Void
+    ) -> some View {
+        Button(action: onRemove) {
+            HStack(spacing: 5) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                } else if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(tint)
             .padding(.horizontal, 11)
-            .padding(.vertical, 9)
+            .padding(.vertical, 7)
             .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isCopied
-                            ? Color.green.opacity(0.45)
-                            : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
-                        lineWidth: isCopied ? 1 : 0.5
-                    )
+                tint.opacity(colorScheme == .dark ? 0.22 : 0.13),
+                in: Capsule()
             )
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - Context Menu & Empty State
+
+    @ViewBuilder
+    private func rowContextMenu(for entry: DiagnosticLogEntry) -> some View {
+        Button {
+            UIPasteboard.general.string = entry.headline
+            HapticsPreference.impact()
+        } label: {
+            Label(String(localized: "Copy Message"), systemImage: "doc.on.doc")
+        }
+
+        Button {
+            UIPasteboard.general.string = entry.rawLine
+            HapticsPreference.impact()
+        } label: {
+            Label(String(localized: "Copy Raw Line"), systemImage: "curlybraces")
+        }
+
+        Divider()
+
+        Button {
+            HapticsPreference.impact()
+            model.filter.subsystems = [entry.subsystem]
+        } label: {
+            Label(
+                String(localized: "Filter by \(entry.subsystem.localizedTitle)"),
+                systemImage: entry.subsystem.systemImage
+            )
+        }
+
+        Button {
+            HapticsPreference.impact()
+            model.filter.levels = [entry.level]
+        } label: {
+            Label(
+                String(localized: "Filter by \(entry.level.localizedTitle)"),
+                systemImage: "line.3.horizontal.decrease.circle"
+            )
+        }
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label(
+                model.entries.isEmpty
+                    ? String(localized: "No Diagnostic Logs")
+                    : String(localized: "No Matching Entries"),
+                systemImage: model.entries.isEmpty
+                    ? "doc.text.magnifyingglass"
+                    : "line.3.horizontal.decrease.circle"
+            )
+        } description: {
+            Text(
+                model.entries.isEmpty
+                    ? String(localized: "Runtime events, SSH diagnostics, and sync logs will appear here.")
+                    : String(localized: "Try clearing the active filter or search query.")
+            )
+        } actions: {
+            if !model.entries.isEmpty && (hasActiveToolbarState || !model.searchText.isEmpty) {
+                Button(String(localized: "Reset Filters")) {
+                    HapticsPreference.impact()
+                    model.resetFilters()
+                }
+                .appleProminentButton()
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var summaryLine: String {
+        let size = ByteCountFormatter.string(fromByteCount: model.fileSizeBytes, countStyle: .file)
+        if model.errorCount > 0 {
+            return "\(model.entries.count) · \(model.errorCount) \(String(localized: "Errors")) · \(size)"
+        }
+        return "\(model.entries.count) · \(size)"
+    }
+
+    private func countForLevel(_ level: DiagnosticLogEntry.Level) -> Int {
+        switch level {
+        case .error: model.snapshot.errorCount
+        case .warning: model.snapshot.warningCount
+        case .info: model.snapshot.infoCount
+        case .debug: model.snapshot.debugCount
+        }
+    }
+}
+
+// MARK: - Clean High-Density Row
+
+private struct DiagnosticLogRow: View {
+    let entry: DiagnosticLogEntry
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            subsystemIcon
+
+            VStack(alignment: .leading, spacing: 3.5) {
+                topMetaLine
+
+                Text(verbatim: entry.headline)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                bottomTagLine
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+    }
+
+    private var subsystemIcon: some View {
+        let iconTint: Color = switch entry.level {
+        case .error: .red
+        case .warning: .orange
+        case .info, .debug: Color(uiColor: .secondaryLabel)
+        }
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .fill(colorScheme == .dark ? Color(uiColor: .secondarySystemBackground) : Color(uiColor: .systemBackground))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .strokeBorder(
+                            Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.14),
+                            lineWidth: 0.75
+                        )
+                )
+
+            Image(systemName: entry.subsystem.systemImage)
+                .font(.system(size: 16, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(iconTint)
+        }
+        .frame(width: 36, height: 36)
+        .accessibilityHidden(true)
+    }
+
+    private var topMetaLine: some View {
+        DiagnosticInlineFlowLayout(horizontalSpacing: 6, verticalSpacing: 3) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(entry.level.iosTint)
+                    .frame(width: 7.5, height: 7.5)
+                Text(entry.level.localizedTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(entry.level.iosTint)
+            }
+
+            Text(verbatim: entry.formattedByteCount)
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+
+            HStack(spacing: 4) {
+                Text(verbatim: entry.subsystem.badgeLetter)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .frame(width: 14, height: 14)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                        in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    )
+
+                Text(verbatim: metadataContextText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var metadataContextText: String {
+        if let context = entry.contextLabel, !context.isEmpty {
+            return "\(entry.subsystem.localizedTitle) · \(context)"
+        }
+        if entry.stream == .stderr {
+            return "\(entry.subsystem.localizedTitle) · stderr"
+        }
+        return entry.subsystem.localizedTitle
+    }
+
+    private var bottomTagLine: some View {
+        HStack(spacing: 7) {
+            Text(verbatim: entry.sourceTag)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(tagForeground)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    tagBackground,
+                    in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                )
+
+            Text(verbatim: entry.sequenceAndTimeText)
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+        }
+        .padding(.top, 1)
+    }
+
+    private var tagForeground: Color {
+        switch entry.level {
+        case .error: .red
+        case .warning: .orange
+        case .info, .debug: Color(uiColor: .secondaryLabel)
+        }
+    }
+
+    private var tagBackground: Color {
+        switch entry.level {
+        case .error: Color.red.opacity(colorScheme == .dark ? 0.2 : 0.12)
+        case .warning: Color.orange.opacity(colorScheme == .dark ? 0.2 : 0.13)
+        case .info, .debug: Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08)
+        }
+    }
+}
+
+private struct DiagnosticRowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed
+                    ? Color.primary.opacity(0.06)
+                    : Color.clear
+            )
+    }
+}
+
+// MARK: - Detail View
+
+private struct DiagnosticLogDetailView: View {
+    let entry: DiagnosticLogEntry
+    let source: DiagnosticLogSource
+    let onFilterLevel: (DiagnosticLogEntry.Level) -> Void
+    let onFilterSubsystem: (DiagnosticLogEntry.Subsystem) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copiedKind: CopiedKind?
+
+    private enum CopiedKind: Equatable {
+        case message
+        case raw
+    }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(entry.level.iosTint.opacity(colorScheme == .dark ? 0.2 : 0.12))
+                            Image(systemName: entry.subsystem.systemImage)
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(entry.level.iosTint)
+                        }
+                        .frame(width: 38, height: 38)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(entry.level.iosTint)
+                                    .frame(width: 7.5, height: 7.5)
+                                Text(entry.level.localizedTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(entry.level.iosTint)
+                                Text(verbatim: entry.sourceTag)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Color.primary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    )
+                            }
+                            Text(verbatim: entry.fullTimestampString ?? entry.sequenceAndTimeText)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Text(verbatim: entry.headline)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+            }
+
+            Section("Metadata") {
+                metadataRow("Line", value: "#\(entry.sequence)")
+                metadataRow("Level", value: entry.level.localizedTitle)
+                metadataRow("Module", value: entry.subsystem.localizedTitle)
+                metadataRow("Stream", value: entry.stream.localizedTitle)
+                if let context = entry.contextLabel, !context.isEmpty {
+                    metadataRow("Context", value: context)
+                }
+                if let ts = entry.fullTimestampString {
+                    metadataRow("Timestamp", value: ts)
+                }
+                metadataRow("Size", value: entry.formattedByteCount)
+                metadataRow("Session", value: source.localizedFullTitle)
+            }
+
+            Section("Raw Entry") {
+                Text(verbatim: entry.rawLine)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+            }
+
+            Section("Actions") {
+                Button {
+                    UIPasteboard.general.string = entry.headline
+                    HapticsPreference.impact()
+                    copiedKind = .message
+                } label: {
+                    Label(
+                        copiedKind == .message ? String(localized: "Copied") : String(localized: "Copy Message"),
+                        systemImage: copiedKind == .message ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                }
+
+                Button {
+                    UIPasteboard.general.string = entry.rawLine
+                    HapticsPreference.impact()
+                    copiedKind = .raw
+                } label: {
+                    Label(
+                        copiedKind == .raw ? String(localized: "Copied") : String(localized: "Copy Raw Line"),
+                        systemImage: copiedKind == .raw ? "checkmark.circle.fill" : "curlybraces"
+                    )
+                }
+
+                ShareLink(item: entry.rawLine) {
+                    Label(String(localized: "Share Entry"), systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    onFilterSubsystem(entry.subsystem)
+                    dismiss()
+                } label: {
+                    Label(
+                        String(localized: "Filter by \(entry.subsystem.localizedTitle)"),
+                        systemImage: entry.subsystem.systemImage
+                    )
+                }
+
+                Button {
+                    onFilterLevel(entry.level)
+                    dismiss()
+                } label: {
+                    Label(
+                        String(localized: "Filter by \(entry.level.localizedTitle)"),
+                        systemImage: "line.3.horizontal.decrease.circle"
+                    )
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .appleGroupedBackground()
+        .navigationTitle("#\(entry.sequence)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: copiedKind) {
+            guard copiedKind != nil else { return }
+            try? await Task.sleep(for: .seconds(1.4))
+            copiedKind = nil
+        }
+    }
+
+    private func metadataRow(_ title: LocalizedStringKey, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(verbatim: value)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Wrapping Inline Flow Layout (Zero Truncation)
+
+private struct DiagnosticInlineFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 3
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+        }
+        return CGSize(width: min(usedWidth, maxWidth), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let maxWidth = bounds.width
+        var rows: [[(subview: LayoutSubview, size: CGSize)]] = []
+        var currentRow: [(subview: LayoutSubview, size: CGSize)] = []
+        var currentX: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            if !currentRow.isEmpty, currentX + size.width > maxWidth {
+                rows.append(currentRow)
+                currentRow = []
+                currentX = 0
+            }
+            currentRow.append((subview, size))
+            currentX += size.width + horizontalSpacing
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        var y = bounds.minY
+        for row in rows {
+            let rowHeight = row.map(\.size.height).max() ?? 0
+            var x = bounds.minX
+            for item in row {
+                let offsetY = (rowHeight - item.size.height) / 2
+                item.subview.place(
+                    at: CGPoint(x: x, y: y + offsetY),
+                    proposal: ProposedViewSize(width: min(item.size.width, maxWidth), height: item.size.height)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += rowHeight + verticalSpacing
+        }
+    }
+}
+
+// MARK: - Level Colors
+
+private extension DiagnosticLogEntry.Level {
+    var iosTint: Color {
+        switch self {
+        case .error: Color(uiColor: .systemRed)
+        case .warning: Color(uiColor: .systemOrange)
+        case .info: Color(uiColor: .systemGreen)
+        case .debug: Color(uiColor: .secondaryLabel)
+        }
     }
 }

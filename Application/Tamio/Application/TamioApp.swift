@@ -21,6 +21,8 @@ struct TamioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     init() {
+        // Start diagnostic log capture early so startup, store, sync, and SSH logs are recorded.
+        DiagnosticLogCapture.shared.start()
         #if DEBUG
             NSLog(CommandLine.arguments.joined(separator: "\n"))
         #endif
@@ -85,6 +87,12 @@ struct TamioCommands: Commands {
                     UpdateCenter.shared.checkNow()
                 }
             }
+            Divider()
+            Button("Diagnostic Logs…") {
+                MainWindow.show()
+                AppRouter.shared.openSettings(SettingsCategory.diagnostics)
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {

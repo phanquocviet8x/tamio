@@ -264,7 +264,29 @@ public struct GhosttyConfigurationView: View {
                                 .font(.rxHelp)
                             }
                             ForEach(groups, id: \.0.id) { group, keys in
-                                ConfigGroupCard(group: group, keys: keys, hostSections: hostSections, model: model, query: search)
+                                if category.id == "diagnostics" {
+                                    HStack(spacing: RX.Space.s3) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(group.title)
+                                                .font(.rxBodyStrong)
+                                                .foregroundStyle(.rxInk)
+                                            Text(ConfigLayout.tr("diagnostics.search.summary", default: "Inspect live runtime logs, previous session crashes, and process OSLog entries."))
+                                                .font(.rxHelp)
+                                                .foregroundStyle(.rxInkSecondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Spacer(minLength: RX.Space.s2)
+                                        Button(ConfigLayout.tr("diagnostics.search.open", default: "Open Diagnostics")) {
+                                            navigation.go(category.id)
+                                            search = ""
+                                        }
+                                        .buttonStyle(.rxPrimary)
+                                    }
+                                    .padding(RX.Space.s4)
+                                    .rxCard(padding: 0)
+                                } else {
+                                    ConfigGroupCard(group: group, keys: keys, hostSections: hostSections, model: model, query: search)
+                                }
                             }
                         }
                     }

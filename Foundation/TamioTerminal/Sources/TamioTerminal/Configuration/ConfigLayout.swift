@@ -160,6 +160,9 @@ struct ConfigLayout {
             Group("memory", "Memory", keys: ["scrollback-limit", "image-storage-limit"]),
             Group("compatibility", "Compatibility", keys: ["title", "enquiry-response", "vt-kam-allowed"]),
         ]),
+        Category(id: "diagnostics", title: "Diagnostics", icon: "doc.text", section: .info, groups: [
+            Group("diagnostics", "Diagnostic Logs", [.host("diagnostics.logs")]),
+        ]),
         Category(id: "about", title: "About", icon: "info.circle", section: .info, groups: [
             Group("Tamio", "Tamio", [.host("about.tamio")]),
             Group("updates", "Updates", [.host("about.updates")]),
