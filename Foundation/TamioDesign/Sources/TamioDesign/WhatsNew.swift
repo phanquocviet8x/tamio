@@ -121,6 +121,14 @@ public enum WhatsNewCatalog {
                         platform: .all
                     ),
                     WhatsNewFeature(
+                        id: "assistantkit-v040-branches-security",
+                        symbol: "arrow.triangle.branch",
+                        tint: .purple,
+                        title: String(localized: "AssistantKit v0.4.0: Branch Trees, Origin Security & Search"),
+                        description: String(localized: "Upgraded AssistantKit to v0.4.0 (MarkdownView 4.9.4 / Litext 3.8.3) with length-limit truncation hints, memoized 70% Prompt Caching trim anchors and reset notices, endpoint-origin Keychain binding with Trust Endpoint confirmation, streaming crash-recovery checkpoints, sandboxed HTML file cards, non-destructive branch switchers, reasoning search toggles, new macOS shortcuts, universal composer drag-and-drop, and iOS keep-awake while streaming."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
                         id: "assistantkit-v033-perf-metal",
                         symbol: "sparkles",
                         tint: .purple,

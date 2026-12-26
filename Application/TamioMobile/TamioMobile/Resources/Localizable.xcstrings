@@ -93312,6 +93312,76 @@
           }
         }
       }
+    },
+    "AssistantKit v0.4.0: Branch Trees, Origin Security & Search" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit v0.4.0: Branch Trees, Origin Security & Search"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit v0.4.0：分支树、来源绑定与思考搜索"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit v0.4.0：分支樹、來源綁定與思考搜尋"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit v0.4.0：分岐ツリー・オリジン保護・思考検索"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit v0.4.0: 분기 트리, 오리진 보안 및 추론 검색"
+          }
+        }
+      }
+    },
+    "Upgraded AssistantKit to v0.4.0 (MarkdownView 4.9.4 / Litext 3.8.3) with length-limit truncation hints, memoized 70% Prompt Caching trim anchors and reset notices, endpoint-origin Keychain binding with Trust Endpoint confirmation, streaming crash-recovery checkpoints, sandboxed HTML file cards, non-destructive branch switchers, reasoning search toggles, new macOS shortcuts, universal composer drag-and-drop, and iOS keep-awake while streaming." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Upgraded AssistantKit to v0.4.0 (MarkdownView 4.9.4 / Litext 3.8.3) with length-limit truncation hints, memoized 70% Prompt Caching trim anchors and reset notices, endpoint-origin Keychain binding with Trust Endpoint confirmation, streaming crash-recovery checkpoints, sandboxed HTML file cards, non-destructive branch switchers, reasoning search toggles, new macOS shortcuts, universal composer drag-and-drop, and iOS keep-awake while streaming."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 AssistantKit 升级至 v0.4.0（MarkdownView 4.9.4 / Litext 3.8.3），新增长度截断提示、70% Prompt Caching Trim Anchor 缓存稳定与重置提示、Endpoint Origin Keychain 绑定与 Trust Endpoint 确认、流式崩溃恢复检查点、沙箱 HTML 文件卡片、非破坏性分支切换、思考过程搜索开关、新增 macOS 快捷键、输入框全格式拖拽，以及 iOS 流式生成防息屏。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將 AssistantKit 升級至 v0.4.0（MarkdownView 4.9.4 / Litext 3.8.3），新增長度截斷提示、70% Prompt Caching Trim Anchor 快取穩定與重設提示、Endpoint Origin Keychain 綁定與 Trust Endpoint 確認、串流當機復原檢查點、沙箱 HTML 檔案卡片、非破壞性分支切換、思考過程搜尋開關、新增 macOS 快速鍵、輸入框全格式拖放，以及 iOS 串流生成防休眠。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit を v0.4.0（MarkdownView 4.9.4 / Litext 3.8.3）に更新し、長さ制限の途中終了ヒント、70% Prompt Caching トリムアンカーとリセット通知、Endpoint Origin Keychain バインディングと Trust Endpoint 確認、ストリーミング復旧チェックポイント、サンドボックス HTML ファイルカード、非破壊ブランチ切り替え、思考検索トグル、新しい macOS ショートカット、入力欄ドラッグ＆ドロップ、iOS 生成中のスリープ防止を追加しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AssistantKit을 v0.4.0(MarkdownView 4.9.4 / Litext 3.8.3)으로 업그레이드하여 길이 제한 잘림 안내, 70% Prompt Caching 트림 앵커 및 재설정 알림, Endpoint Origin 키체인 바인딩 및 Trust Endpoint 확인, 스트리밍 충돌 복구 체크포인트, 샌드박스 HTML 파일 카드, 비파괴 분기 전환, 추론 검색 토글, 새 macOS 단축키, 입력창 드래그 앤 드롭, iOS 스트리밍 중 화면 꺼짐 방지를 추가했습니다."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
