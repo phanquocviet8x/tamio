@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.10.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.11.0"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -101,6 +101,20 @@ public enum WhatsNewCatalog {
     public static var releases: [WhatsNewRelease] {
         [
             WhatsNewRelease(
+                version: "0.11.0",
+                releaseNotesURL: releaseNotesURL(for: "0.11.0"),
+                features: [
+                    WhatsNewFeature(
+                        id: "assistantkit-v040-branches-security",
+                        symbol: "arrow.triangle.branch",
+                        tint: .purple,
+                        title: String(localized: "AssistantKit v0.4.0: Branch Trees, Origin Security & Search"),
+                        description: String(localized: "Upgraded AssistantKit to v0.4.0 (MarkdownView 4.9.4 / Litext 3.8.3) with length-limit truncation hints, memoized 70% Prompt Caching trim anchors and reset notices, endpoint-origin Keychain binding with Trust Endpoint confirmation, streaming crash-recovery checkpoints, sandboxed HTML file cards, non-destructive branch switchers, reasoning search toggles, new macOS shortcuts, universal composer drag-and-drop, and iOS keep-awake while streaming."),
+                        platform: .all
+                    ),
+                ]
+            ),
+            WhatsNewRelease(
                 version: "0.10.0",
                 releaseNotesURL: releaseNotesURL(for: "0.10.0"),
                 features: [
@@ -118,14 +132,6 @@ public enum WhatsNewCatalog {
                         tint: .teal,
                         title: String(localized: "Pooled MCP Commands, Lighter Telemetry & Faster Startup"),
                         description: String(localized: "Added a bounded LRU SSH connection pool for repeated MCP agent commands, switched NVIDIA GPU probes to compact CSV with skip caching, deferred startup background work past the first frame, moved store persistence to binary plists with O(1) lookups and debounced iCloud sync, and serialized MCP socket writes."),
-                        platform: .all
-                    ),
-                    WhatsNewFeature(
-                        id: "assistantkit-v040-branches-security",
-                        symbol: "arrow.triangle.branch",
-                        tint: .purple,
-                        title: String(localized: "AssistantKit v0.4.0: Branch Trees, Origin Security & Search"),
-                        description: String(localized: "Upgraded AssistantKit to v0.4.0 (MarkdownView 4.9.4 / Litext 3.8.3) with length-limit truncation hints, memoized 70% Prompt Caching trim anchors and reset notices, endpoint-origin Keychain binding with Trust Endpoint confirmation, streaming crash-recovery checkpoints, sandboxed HTML file cards, non-destructive branch switchers, reasoning search toggles, new macOS shortcuts, universal composer drag-and-drop, and iOS keep-awake while streaming."),
                         platform: .all
                     ),
                     WhatsNewFeature(
