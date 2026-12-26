@@ -18,6 +18,7 @@ the user. To release, rename that heading to the version and date
 
 ### Fixed
 - **Password logins now fall back to `keyboard-interactive` and report real failure details.** `NSRemoteShell` now falls back to `libssh2_userauth_keyboard_interactive_ex` when a server rejects direct `password` authentication on a healthy connection and advertises `keyboard-interactive` (for example OpenSSH with PAM / `ChallengeResponseAuthentication`), preserves the real `libssh2` error and accepted auth methods when sign-in still fails, and surfaces `shell.getLastError()` in the macOS/iOS server editors, terminal, and SFTP failure messages instead of showing a generic wrong-password error.
+- **Fixed a crash when the last reference to a terminal session was released on an SSH worker thread.** The session now hands its main-actor presentation back to the main actor before releasing it, so Ghostty's surface teardown never runs off the main thread.
 
 ## [0.10.0] - 2026-12-12
 
