@@ -369,6 +369,9 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
                 }
             } else {
                 putInformation(String(localized: "Failed to authenticate connection"))
+                if let detail = shell.getLastError(), !detail.isEmpty {
+                    putInformation(detail.replacingOccurrences(of: "\n", with: "\r\n"))
+                }
                 putInformation(String(localized: "Did you forget to add identity or enable auto authentication?"))
             }
             return

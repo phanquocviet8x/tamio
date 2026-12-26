@@ -218,7 +218,9 @@ public class FileTransferContext: ObservableObject, Identifiable, Equatable {
                             ?? String(localized: "Unable to connect for \(machine.remoteAddress):\(machine.remotePort)")
                         return continuation.resume(returning: msg)
                     case .authenticateFailed:
-                        return continuation.resume(returning: String(localized: "Failed to authenticate connection, did you forget to add identity or enable auto authentication?"))
+                        let base = String(localized: "Failed to authenticate connection, did you forget to add identity or enable auto authentication?")
+                        let msg = [base, shell.getLastError()].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " ")
+                        return continuation.resume(returning: msg)
                     }
                 }
                 if !shell.isConnectedFileTransfer {
@@ -273,6 +275,9 @@ public class FileTransferContext: ObservableObject, Identifiable, Equatable {
             return
         case .authenticateFailed:
             putInformation(String(localized: "Failed to authenticate connection, did you forget to add identity or enable auto authentication?"))
+            if let detail = shell.getLastError(), !detail.isEmpty {
+                putInformation(detail.replacingOccurrences(of: "\n", with: "\r\n"))
+            }
             onMainThread { self.processShutdown() }
             return
         }

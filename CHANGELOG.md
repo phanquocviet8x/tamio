@@ -16,6 +16,9 @@ the user. To release, rename that heading to the version and date
 ### Changed
 - **Updated `Packages/AssistantKit` to v0.4.0 (`MarkdownView` 4.9.4 / `Litext` 3.8.3) with stop-reason hints, branch trees, origin-bound API keys, crash-recovery checkpoints, and reasoning search.** Adds inline length-limit truncation banners (`LLMStopReason`), memoized 70% Prompt Caching trim anchors and cache-reset notices (backed by deterministic `AssistantEndpointSecurity.stableHash` for Tamio's host-scope fingerprint), endpoint-origin Keychain binding with **Trust Endpoint** confirmation UI and recursive credential redaction, throttled streaming crash-recovery checkpoints, tool-generated file cards with sandboxed HTML previews, non-destructive downstream branch trees with `< n/m >` switchers and `.assistantconv` archives, optional reasoning full-text search toggles on macOS (`MacAssistantSidebar`) and iOS (`AssistantIOSHistoryView`), universal drag-and-drop in the composer, non-conflicting macOS shortcuts (`⌘D`, `⌘E`, `⇧⌘R`, `⇧⌘S`, `⌘R`, `⌘L`, keeping `⌘T` for new SSH terminal tabs), and iOS keep-awake (`assistantKeepAwake`) while AI replies stream in `AssistantView` and `TerminalAICopilotSheet`, while preserving Tamio's bounded multi-line command scroll containers (`AssistantBoundedScrollView`).
 
+### Fixed
+- **Password logins now fall back to `keyboard-interactive` and report real failure details.** `NSRemoteShell` now falls back to `libssh2_userauth_keyboard_interactive_ex` when a server rejects direct `password` authentication on a healthy connection and advertises `keyboard-interactive` (for example OpenSSH with PAM / `ChallengeResponseAuthentication`), preserves the real `libssh2` error and accepted auth methods when sign-in still fails, and surfaces `shell.getLastError()` in the macOS/iOS server editors, terminal, and SFTP failure messages instead of showing a generic wrong-password error.
+
 ## [0.10.0] - 2026-12-12
 
 ### Changed

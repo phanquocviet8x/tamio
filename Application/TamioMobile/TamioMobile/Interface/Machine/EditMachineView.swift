@@ -891,9 +891,13 @@ struct EditMachineView: View {
                     }
                 } else if let chosen {
                     let refused = String(localized: "\(host) did not accept this key for \(username). Add its public key to ~/.ssh/authorized_keys there.")
-                    credentialsError = chosen.privateKey.isEmpty
+                    let base = chosen.privateKey.isEmpty
                         ? String(localized: "\(username) could not sign in to \(host) with this password.")
                         : refused
+                    credentialsError = [base, wanted].compactMap { message in
+                        guard let message, !message.isEmpty else { return nil }
+                        return message
+                    }.joined(separator: " ")
                 } else {
                     credentialsError = [String(localized: "\(host) did not let \(username) in without a password or key."), wanted]
                         .compactMap(\.self)
