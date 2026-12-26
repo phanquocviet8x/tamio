@@ -422,6 +422,7 @@ import UniformTypeIdentifiers
                 .task {
                     await providerStore.refreshAppleIntelligenceAvailability()
                 }
+                .assistantKeepAwake(while: !assistant.executingConversationIDs.isEmpty)
                 .onDisappear {
                     toastTask?.cancel()
                     toastTask = nil

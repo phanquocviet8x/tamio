@@ -425,6 +425,7 @@ import UniformTypeIdentifiers
         @State private var renameEmoji = ""
         @State private var toastMessage: String?
         @State private var toastTask: Task<Void, Never>?
+        @State private var isChatDropTargeted = false
         @FocusState private var composerFocused: Bool
         @Namespace private var zoomNamespace
 
@@ -765,7 +766,6 @@ import UniformTypeIdentifiers
                             composerFocused = true
                         }
                     )
-                    .layoutPriority(-1)
 
                     AssistantMacComposerDock(
                         assistant: assistant,
@@ -777,6 +777,50 @@ import UniformTypeIdentifiers
                         extraAttachActions: extraAttachActions
                     )
                 }
+            }
+            .overlay {
+                if isChatDropTargeted {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(theme.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                        .background(theme.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .padding(10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: AssistantDropSupport.acceptedTypes, isTargeted: $isChatDropTargeted) { providers in
+                guard assistant.isReadyToChat else { return false }
+                let targetConversationID = activeConversation.id
+                return AssistantDropSupport.handleDrop(
+                    providers: providers,
+                    onText: { dropped in
+                        guard assistant.activeConversationID == targetConversationID else { return }
+                        if assistant.pasteLargeTextAsAttachment, dropped.count >= assistant.largeTextPasteThreshold {
+                            assistant.draftAttachments.append(AssistantAttachment.makePastedTextAttachment(dropped))
+                        } else {
+                            let current = assistant.draftText
+                            assistant.draftText = current.isEmpty ? dropped : current + "\n" + dropped
+                        }
+                        composerFocused = true
+                    },
+                    onAttachments: { built in
+                        guard assistant.activeConversationID == targetConversationID else { return }
+                        assistant.draftAttachments.append(contentsOf: built)
+                        composerFocused = true
+                    },
+                    onImageData: { data, name in
+                        Task {
+                            let built = await Task.detached(priority: .userInitiated) {
+                                AssistantAttachmentBuilder.buildImageAttachment(from: data, name: name)
+                            }.value
+                            guard let built else { return }
+                            await MainActor.run {
+                                guard assistant.activeConversationID == targetConversationID else { return }
+                                assistant.draftAttachments.append(built)
+                                composerFocused = true
+                            }
+                        }
+                    }
+                )
             }
         }
 
@@ -805,6 +849,39 @@ import UniformTypeIdentifiers
                     copyLatestAssistantReply()
                 }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("") {
+                    _ = assistant.duplicateConversation(activeConversation.id)
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                Button("") {
+                    exportConversationMarkdown(activeConversation)
+                }
+                .keyboardShortcut("e", modifiers: .command)
+                Button("") {
+                    renameTitle = activeConversation.title
+                    renameEmoji = activeConversation.icon
+                    renamingConversation = activeConversation
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("") {
+                    assistant.togglePin(activeConversation.id)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("") {
+                    if !activeSession.isStreaming {
+                        activeSession.regenerateLastReply()
+                    }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                Button("") {
+                    composerFocused = true
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                Button("") {
+                    let current = assistant.toolsEnabled(for: activeConversation.id)
+                    assistant.setToolsEnabled(!current, for: activeConversation.id)
+                }
+                .keyboardShortcut("t", modifiers: .command)
             }
             .labelsHidden()
             .opacity(0)
@@ -1214,7 +1291,7 @@ import UniformTypeIdentifiers
         @State private var pulse = false
 
         var body: some View {
-            let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeOperation
+            let activeOp = session.activeOperation
             let shouldPulse = activeOp != nil && !reduceMotion && scenePhase == .active
             Group {
                 if let op = activeOp {

@@ -189,7 +189,7 @@ struct MacAssistantView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .task(id: historySearch) {
+        .task(id: "\(historySearch)|\(assistant.searchIncludesReasoning)") {
             let query = historySearch.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else {
                 matchedSearchIDs = nil
@@ -653,6 +653,34 @@ struct MacAssistantView: View {
                 copyLatestAssistantReply()
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("") {
+                _ = assistant.duplicateConversation(activeConversation.id)
+            }
+            .keyboardShortcut("d", modifiers: .command)
+            Button("") {
+                exportConversationMarkdown(activeConversation)
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            Button("") {
+                renameTitle = activeConversation.title
+                renameEmoji = activeConversation.icon
+                renamingConversation = activeConversation
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("") {
+                assistant.togglePin(activeConversation.id)
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            Button("") {
+                if !activeSession.isStreaming {
+                    activeSession.regenerateLastReply()
+                }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            Button("") {
+                composerFocused = true
+            }
+            .keyboardShortcut("l", modifiers: .command)
         }
         .labelsHidden()
         .opacity(0)

@@ -177,6 +177,7 @@ import UniformTypeIdentifiers
             .presentationDragIndicator(.visible)
             .presentationBackgroundInteraction(.enabled(upThrough: .medium))
             .assistantHapticStrength(assistant.hapticStrength)
+            .assistantKeepAwake(while: !assistant.executingConversationIDs.isEmpty)
             .sheet(isPresented: $showTemplatesSheet) {
                 AssistantChatTemplatesSheet(assistant: assistant) { template in
                     _ = assistant.createConversation(from: template)

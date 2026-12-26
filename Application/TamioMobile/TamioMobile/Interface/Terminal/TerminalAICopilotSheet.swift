@@ -188,6 +188,7 @@ struct TerminalAICopilotSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .assistantKeepAwake(while: !assistant.executingConversationIDs.isEmpty)
         .sheet(isPresented: $showTemplatesSheet) {
             AssistantChatTemplatesSheet(assistant: assistant) { template in
                 let conv = assistant.createConversation(from: template)

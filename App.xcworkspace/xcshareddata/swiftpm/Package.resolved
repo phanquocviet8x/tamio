@@ -24,8 +24,8 @@
         "repositoryURL": "https://github.com/Lakr233/Litext",
         "state": {
           "branch": null,
-          "revision": "a1702d0ac4ec802f60737f81167b6601b496c526",
-          "version": "3.8.1"
+          "revision": "14c1b3048d5cf85cda275926936d8fd053fc460e",
+          "version": "3.8.3"
         }
       },
       {
@@ -42,8 +42,8 @@
         "repositoryURL": "https://github.com/Lakr233/MarkdownView.git",
         "state": {
           "branch": null,
-          "revision": "028d78bc11d66051d371b89d6c3e6774df3319e9",
-          "version": "4.9.1"
+          "revision": "336de8bc23767330cd751e2c6d8d20bb1fabe762",
+          "version": "4.9.4"
         }
       },
       {

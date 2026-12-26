@@ -444,8 +444,11 @@ private final class StubTool: AssistantTool, @unchecked Sendable {
         tokenBudget: 10000
     )
     #expect(prepared.estimatedTokens <= 10000)
-    #expect(!prepared.didPrune)
-    #expect(prepared.turns.count == 16)
+    // AssistantKit v0.4.0 trims earlier turns down to ~70% of the budget so subsequent turns keep a stable cached prefix.
+    #expect(prepared.didPrune)
+    #expect(prepared.estimatedTokens <= 7000)
+    #expect(prepared.turns.count >= 4)
+    #expect(prepared.systemPrompt.contains("Earlier conversation turns condensed"))
 }
 
 @Test func conversationJSON_decodesWithoutCompactionFields() throws {

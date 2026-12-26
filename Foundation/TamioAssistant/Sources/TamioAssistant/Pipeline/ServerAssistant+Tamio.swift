@@ -169,10 +169,9 @@ public enum TamioAssistantConfig {
         }
 
         manager.contextFingerprintExtraProvider = { conversation in
-            var hasher = Hasher()
-            hasher.combine(conversation.customMetadata["targetScope"])
-            hasher.combine(TamioStore.shared.machineGroup.machines.count)
-            return hasher.finalize()
+            let scopeKey = conversation.customMetadata["targetScope"].map { String(describing: $0) } ?? "all"
+            let machineCount = String(TamioStore.shared.machineGroup.machines.count)
+            return Int(truncatingIfNeeded: AssistantEndpointSecurity.stableHash([scopeKey, machineCount]))
         }
 
         manager.crossSessionMemoryPriority = { candidate, active in

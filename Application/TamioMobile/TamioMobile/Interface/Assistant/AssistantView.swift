@@ -318,6 +318,7 @@ struct AssistantView: View {
                 Task { await assistant.mcpService.refreshAllEnabledServers() }
             }
         }
+        .assistantKeepAwake(while: !assistant.executingConversationIDs.isEmpty)
         .onDisappear {
             bridge.inlineApprovalActive = false
             assistant.draftText = inputText

@@ -10,7 +10,6 @@
 //
 
 import AssistantKit
-import CryptoKit
 import MarkdownParser
 import MarkdownView
 import SwiftUI
@@ -227,25 +226,19 @@ final class AssistantMarkdownContentCache {
     static let shared = AssistantMarkdownContentCache()
 
     private final class CacheKeyBox: NSObject {
-        /// Fixed 32-byte SHA-256 digest avoids pinning megabytes of duplicated
-        /// raw markdown strings inside `NSCache` keys while keeping O(1) equality.
-        let digest: Data
-        let utf8Count: Int
+        let text: String
         let compact: Bool
         let isDark: Bool
         let bodyPointSizeHalf: Int
         private let cachedHash: Int
 
         init(text: String, compact: Bool, isDark: Bool, bodyPointSizeHalf: Int) {
-            let utf8 = Data(text.utf8)
-            digest = Data(SHA256.hash(data: utf8))
-            utf8Count = utf8.count
+            self.text = text
             self.compact = compact
             self.isDark = isDark
             self.bodyPointSizeHalf = bodyPointSizeHalf
             var hasher = Hasher()
-            hasher.combine(digest)
-            hasher.combine(utf8Count)
+            hasher.combine(text)
             hasher.combine(compact)
             hasher.combine(isDark)
             hasher.combine(bodyPointSizeHalf)
@@ -257,11 +250,10 @@ final class AssistantMarkdownContentCache {
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? CacheKeyBox else { return false }
             return cachedHash == other.cachedHash
-                && utf8Count == other.utf8Count
                 && compact == other.compact
                 && isDark == other.isDark
                 && bodyPointSizeHalf == other.bodyPointSizeHalf
-                && digest == other.digest
+                && text == other.text
         }
     }
 

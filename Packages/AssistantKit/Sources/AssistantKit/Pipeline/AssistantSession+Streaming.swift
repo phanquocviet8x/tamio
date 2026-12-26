@@ -89,16 +89,29 @@ extension AssistantSession {
         streamReasoning = ""
         streamThinkingDuration = 0
         streamGeneratedImages = []
+        pendingTurnGeneratedFiles = []
+        checkpointAfterMessageID = messages.last?.id
+        checkpointModelLabel = config.model
+        lastCheckpointInstant = nil
         thinkingStartInstant = nil
         activeToolStatus = nil
         canContinueAfterToolLimit = false
         manager.markExecuting(conversationID, running: true)
 
-        let apiKey = await manager.providerStore.apiKeyAsync(for: config.id)
+        let apiKey: String?
+        do {
+            apiKey = try await manager.providerStore.verifiedAPIKeyForRequest(for: config)
+        } catch {
+            appendMessage(AssistantChatMessage(role: .error, text: error.localizedDescription))
+            finishStreamingState(expectedToken: runToken)
+            return
+        }
         let toolSet = manager.makeToolSet(for: conversationID)
         let budget = manager.contextTokenBudget
         let maxRounds = manager.configuration.maxRemoteToolRounds
         var hasAutoCompactedThisTurn = false
+        let isRemoteCloudRequest = config.customBackendID == nil
+        let trimModelKey = "\(config.id):\(config.model)"
 
         do {
             for round in 0 ..< maxRounds {
@@ -115,6 +128,7 @@ extension AssistantSession {
                 let toolSchemas = toolSet.schemas
                 let initialSummary = convMeta?.compactedSummary
                 let initialBoundary = convMeta?.compactedUpToMessageID
+                let existingAnchors = convMeta?.promptTrimAnchors ?? []
                 var prepared = await Task.detached(priority: .userInitiated) {
                     ConversationContextBuilder.build(
                         messages: currentMessages,
@@ -122,7 +136,9 @@ extension AssistantSession {
                         tools: toolSchemas,
                         tokenBudget: budget,
                         compactedSummary: initialSummary,
-                        compactedUpToMessageID: initialBoundary
+                        compactedUpToMessageID: initialBoundary,
+                        modelKey: trimModelKey,
+                        existingTrimAnchors: existingAnchors
                     )
                 }.value
 
@@ -136,6 +152,7 @@ extension AssistantSession {
                         let updatedMessages = messages
                         let updatedSummary = convMeta?.compactedSummary
                         let updatedBoundary = convMeta?.compactedUpToMessageID
+                        let updatedAnchors = convMeta?.promptTrimAnchors ?? []
                         prepared = await Task.detached(priority: .userInitiated) {
                             ConversationContextBuilder.build(
                                 messages: updatedMessages,
@@ -143,7 +160,9 @@ extension AssistantSession {
                                 tools: toolSchemas,
                                 tokenBudget: budget,
                                 compactedSummary: updatedSummary,
-                                compactedUpToMessageID: updatedBoundary
+                                compactedUpToMessageID: updatedBoundary,
+                                modelKey: trimModelKey,
+                                existingTrimAnchors: updatedAnchors
                             )
                         }.value
                     }
@@ -151,6 +170,49 @@ extension AssistantSession {
 
                 didPruneContext = prepared.didPrune
                 lastEstimatedTokens = prepared.estimatedTokens
+
+                if prepared.updatedTrimAnchors != (convMeta?.promptTrimAnchors ?? []) {
+                    let savedAnchors = prepared.updatedTrimAnchors
+                    manager.updateMetadata(conversationID) { item in
+                        item.promptTrimAnchors = savedAnchors.isEmpty ? nil : savedAnchors
+                    }
+                }
+
+                if isRemoteCloudRequest, round == 0 {
+                    let toolsHash = AssistantEndpointSecurity.stableHash(
+                        toolSchemas.flatMap { [$0.name, $0.description, String(data: $0.inputSchemaJSON, encoding: .utf8) ?? ""] }
+                    )
+                    let settingsHash = AssistantEndpointSecurity.stableHash([
+                        config.resolvedWireFormat.rawValue,
+                        config.temperature.map { String($0) } ?? "",
+                        config.maxOutputTokens.map { String($0) } ?? "",
+                        String(config.appendV1Suffix),
+                    ])
+                    let nextFingerprint = AssistantPromptCacheFingerprint(
+                        model: trimModelKey,
+                        systemPromptHash: AssistantEndpointSecurity.stableHash(prepared.systemPrompt),
+                        toolsHash: toolsHash,
+                        trimAnchorHash: prepared.trimAnchorHash,
+                        historyPrefixHash: prepared.historyPrefixHash,
+                        settingsHash: settingsHash
+                    )
+                    let previousFingerprint = convMeta?.lastCloudPromptFingerprint
+                    manager.updateMetadata(conversationID) { item in
+                        item.lastCloudPromptFingerprint = nextFingerprint
+                    }
+                    if let previousFingerprint,
+                       let resetReason = nextFingerprint.resetReason(comparedTo: previousFingerprint),
+                       currentMessages.contains(where: { $0.role == .assistant })
+                    {
+                        appendMessage(
+                            AssistantChatMessage(
+                                role: .notice,
+                                text: resetReason.localizedNoticeText,
+                                cacheResetReason: resetReason
+                            )
+                        )
+                    }
+                }
 
                 let activeCaps = manager.activeModelCapabilities(for: conversationID)
                 let wireTurns = Self.filterTurns(prepared.turns, for: activeCaps)
@@ -181,8 +243,10 @@ extension AssistantSession {
                 }
 
                 if turn.toolCalls.isEmpty {
-                    if !replyText.isEmpty || !replyReasoning.isEmpty || !generatedAttachments.isEmpty {
-                        appendMessage(
+                    let finalAttachments = generatedAttachments + pendingTurnGeneratedFiles
+                    pendingTurnGeneratedFiles = []
+                    if !replyText.isEmpty || !replyReasoning.isEmpty || !finalAttachments.isEmpty {
+                        appendAssistantReplyWithBranching(
                             AssistantChatMessage(
                                 role: .assistant,
                                 text: replyText.isEmpty ? "." : replyText,
@@ -190,9 +254,10 @@ extension AssistantSession {
                                 thinkingDuration: thinkingDuration,
                                 thinkingSignature: turn.thinkingSignature,
                                 isPlaceholderText: replyText.isEmpty,
-                                attachments: generatedAttachments,
+                                attachments: finalAttachments,
                                 modelLabel: config.model,
                                 tokenUsage: turn.usage,
+                                stopReason: turn.stopReason,
                                 previousVersions: replyText.isEmpty ? [] : consumeCarriedVersions()
                             )
                         )
@@ -296,16 +361,19 @@ extension AssistantSession {
                         } else {
                             summaryAttachments = []
                         }
-                        if !summaryText.isEmpty || !summaryReasoning.isEmpty || !summaryAttachments.isEmpty {
-                            appendMessage(
+                        let finalWrapAttachments = summaryAttachments + pendingTurnGeneratedFiles
+                        pendingTurnGeneratedFiles = []
+                        if !summaryText.isEmpty || !summaryReasoning.isEmpty || !finalWrapAttachments.isEmpty {
+                            appendAssistantReplyWithBranching(
                                 AssistantChatMessage(
                                     role: .assistant,
                                     text: summaryText.isEmpty ? "." : summaryText,
                                     reasoning: summaryReasoning,
                                     thinkingDuration: finalizeThinkingDuration(),
                                     isPlaceholderText: summaryText.isEmpty,
-                                    attachments: summaryAttachments,
-                                    modelLabel: config.model
+                                    attachments: finalWrapAttachments,
+                                    modelLabel: config.model,
+                                    stopReason: summaryTurn.stopReason
                                 )
                             )
                         }
@@ -416,15 +484,21 @@ extension AssistantSession {
                 registerReferenceURLs(output.references)
             }
             let toolAttachments: [AssistantAttachment]
-            if output.images.isEmpty, output.audio.isEmpty {
+            if output.images.isEmpty, output.audio.isEmpty, output.files.isEmpty {
                 toolAttachments = []
             } else {
                 let rawImages = output.images
                 let rawAudio = output.audio
+                let rawFiles = output.files
                 let toolDisplayName = tool.displayName
-                toolAttachments = await Task.detached(priority: .userInitiated) {
-                    Self.makeToolOutputAttachments(images: rawImages, audio: rawAudio, toolName: toolDisplayName)
+                let built = await Task.detached(priority: .userInitiated) {
+                    Self.makeToolOutputAttachments(images: rawImages, audio: rawAudio, files: rawFiles, toolName: toolDisplayName)
                 }.value
+                let generatedFiles = built.filter { $0.kind == .generatedFile }
+                if !generatedFiles.isEmpty {
+                    pendingTurnGeneratedFiles.append(contentsOf: generatedFiles)
+                }
+                toolAttachments = built.filter { $0.kind != .generatedFile }
             }
             settleToolRow(
                 rowID: rowID,
@@ -551,6 +625,7 @@ extension AssistantSession {
             }
             streamReasoning += chunk
             updateThinkingDuration(wholeSecondsOnly: true)
+            writeStreamingCheckpointIfNeeded(force: false)
         }
 
         let textEmitter = BalancedEmitter(duration: 0.28, frequency: 20, adaptiveToLength: true) { @MainActor [weak self] chunk in
@@ -560,6 +635,7 @@ extension AssistantSession {
                 _ = finalizeThinkingDuration()
             }
             streamText += chunk
+            writeStreamingCheckpointIfNeeded(force: false)
         }
 
         let reasoningFlushGate = ReasoningFlushGate()
@@ -617,6 +693,8 @@ extension AssistantSession {
                         accumulator.appendSignature(sig)
                     case let .usage(usage):
                         accumulator.setUsage(usage)
+                    case let .stopReason(reason):
+                        accumulator.setStopReason(reason)
                     }
                 }
                 turn = accumulator.buildResponseTurn()
@@ -724,8 +802,11 @@ extension AssistantSession {
         let partialText = streamText.trimmingCharacters(in: .whitespacesAndNewlines)
         let partialReasoning = streamReasoning.trimmingCharacters(in: .whitespacesAndNewlines)
         let duration = finalizeThinkingDuration()
-        guard !partialText.isEmpty || !partialReasoning.isEmpty else { return }
-        appendMessage(
+        guard !partialText.isEmpty || !partialReasoning.isEmpty else {
+            clearStreamingCheckpoint()
+            return
+        }
+        appendAssistantReplyWithBranching(
             AssistantChatMessage(
                 role: .assistant,
                 text: partialText.isEmpty ? "." : partialText,
@@ -735,6 +816,7 @@ extension AssistantSession {
                 modelLabel: modelLabel
             )
         )
+        clearStreamingCheckpoint()
         streamText = ""
         streamReasoning = ""
         streamThinkingDuration = 0
@@ -867,7 +949,7 @@ extension AssistantSession {
                         streamText = latestContent
                     }
                     let finalText = resolveCitationsIfNeeded(streamText.trimmingCharacters(in: .whitespacesAndNewlines))
-                    appendMessage(
+                    appendAssistantReplyWithBranching(
                         AssistantChatMessage(
                             role: .assistant,
                             text: finalText.isEmpty ? String(localized: "(No response)", bundle: .module) : finalText,
@@ -952,7 +1034,7 @@ extension AssistantSession {
                         streamText = latestContent
                     }
                     let finalText = resolveCitationsIfNeeded(streamText.trimmingCharacters(in: .whitespacesAndNewlines))
-                    appendMessage(
+                    appendAssistantReplyWithBranching(
                         AssistantChatMessage(
                             role: .assistant,
                             text: finalText.isEmpty ? String(localized: "(No response)", bundle: .module) : finalText,
@@ -1019,6 +1101,7 @@ private final class BackendStreamAccumulator: @unchecked Sendable {
     var generatedImages: [LLMImageAttachment] = []
     var thinkingSignature = ""
     var usage: LLMTokenUsage?
+    var stopReason: LLMStopReason?
 
     func appendReasoning(_ delta: String) {
         lock.lock()
@@ -1056,6 +1139,12 @@ private final class BackendStreamAccumulator: @unchecked Sendable {
         lock.unlock()
     }
 
+    func setStopReason(_ reason: LLMStopReason) {
+        lock.lock()
+        stopReason = reason
+        lock.unlock()
+    }
+
     func buildResponseTurn() -> LLMResponseTurn {
         lock.lock()
         defer { lock.unlock() }
@@ -1065,7 +1154,8 @@ private final class BackendStreamAccumulator: @unchecked Sendable {
             toolCalls: toolCalls,
             thinkingSignature: thinkingSignature.isEmpty ? nil : thinkingSignature,
             usage: usage,
-            generatedImages: generatedImages
+            generatedImages: generatedImages,
+            stopReason: stopReason
         )
     }
 }

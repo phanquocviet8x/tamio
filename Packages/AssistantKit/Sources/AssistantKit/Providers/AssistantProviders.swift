@@ -722,6 +722,9 @@ public nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sen
     /// Optional identifier of a registered host `AssistantLLMBackend` (e.g. local MLX / llama.cpp).
     /// When set, requests route through that backend instead of HTTP `RemoteLLMClient`.
     public var customBackendID: String?
+    /// Normalized `scheme://host[:port]` origin bound when the provider's Keychain credential was saved.
+    /// Prevents silently forwarding stored credentials if `baseURL` is changed externally.
+    public var boundEndpointOrigin: String?
     public var isEnabled: Bool
     public var createdAt: Date
 
@@ -743,6 +746,7 @@ public nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sen
         temperature: Double? = nil,
         maxOutputTokens: Int? = nil,
         customBackendID: String? = nil,
+        boundEndpointOrigin: String? = nil,
         isEnabled: Bool = true,
         createdAt: Date = Date()
     ) {
@@ -763,6 +767,7 @@ public nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sen
         self.temperature = temperature
         self.maxOutputTokens = maxOutputTokens
         self.customBackendID = customBackendID
+        self.boundEndpointOrigin = boundEndpointOrigin
         self.isEnabled = isEnabled
         self.createdAt = createdAt
     }
@@ -770,7 +775,7 @@ public nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sen
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, baseURL, appendV1Suffix, model, availableModels, pinnedModels
         case customUserAgent, customIcon, wireFormatOverride, customHeaders, additionalBodyFields
-        case capabilitiesOverride, temperature, maxOutputTokens, customBackendID
+        case capabilitiesOverride, temperature, maxOutputTokens, customBackendID, boundEndpointOrigin
         case isEnabled, createdAt
     }
 
@@ -794,6 +799,7 @@ public nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sen
         temperature = try c.decodeIfPresent(Double.self, forKey: .temperature)
         maxOutputTokens = try c.decodeIfPresent(Int.self, forKey: .maxOutputTokens)
         customBackendID = try c.decodeIfPresent(String.self, forKey: .customBackendID)
+        boundEndpointOrigin = try c.decodeIfPresent(String.self, forKey: .boundEndpointOrigin)
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
@@ -1156,9 +1162,11 @@ public final class AIProviderStore {
         loadedCredentialIDs.insert(clean.id)
         apiKeyCache[clean.id] = normalizedKey
         if let normalizedKey {
+            clean.boundEndpointOrigin = AssistantEndpointSecurity.normalizedOrigin(from: clean.baseURL)
             credentialProviderIDs.insert(clean.id)
             writeKeychainAsync(value: normalizedKey, for: clean.id)
         } else {
+            clean.boundEndpointOrigin = nil
             credentialProviderIDs.remove(clean.id)
         }
         providers.append(clean)
@@ -1182,11 +1190,17 @@ public final class AIProviderStore {
             loadedCredentialIDs.insert(clean.id)
             apiKeyCache[clean.id] = normalized
             if normalized != nil {
+                clean.boundEndpointOrigin = AssistantEndpointSecurity.normalizedOrigin(from: clean.baseURL)
                 credentialProviderIDs.insert(clean.id)
             } else {
+                clean.boundEndpointOrigin = nil
                 credentialProviderIDs.remove(clean.id)
             }
             writeKeychainAsync(value: normalized, for: clean.id)
+        } else if clean.boundEndpointOrigin == nil,
+                  providers[index].boundEndpointOrigin != nil
+        {
+            clean.boundEndpointOrigin = providers[index].boundEndpointOrigin
         }
         providers[index] = clean
         if !clean.isEnabled, activeSelection == .custom(providerId: clean.id) {
@@ -1283,6 +1297,9 @@ public final class AIProviderStore {
                 loadedCredentialIDs.insert(providerID)
                 apiKeyCache[providerID] = trimmed
                 credentialProviderIDs.insert(providerID)
+                if let idx = providers.firstIndex(where: { $0.id == providerID }) {
+                    providers[idx].boundEndpointOrigin = AssistantEndpointSecurity.normalizedOrigin(from: providers[idx].baseURL)
+                }
                 writeKeychainAsync(value: trimmed, for: providerID)
             }
         }
@@ -1302,11 +1319,39 @@ public final class AIProviderStore {
         persistCredentialHints()
     }
 
+    /// Returns `true` when the saved Keychain key for `providerId` is bound to a different endpoint origin.
+    public func hasOriginMismatch(for providerId: String) -> Bool {
+        guard let config = provider(id: providerId) else { return false }
+        return credentialProviderIDs.contains(providerId) && AssistantEndpointSecurity.hasEndpointOriginMismatch(for: config)
+    }
+
+    /// Re-binds the saved credential of `providerId` to its current `baseURL` origin after explicit user confirmation.
+    public func confirmEndpointOriginBinding(for providerId: String) {
+        guard let idx = providers.firstIndex(where: { $0.id == providerId }) else { return }
+        providers[idx].boundEndpointOrigin = AssistantEndpointSecurity.normalizedOrigin(from: providers[idx].baseURL)
+        persist()
+    }
+
+    /// Fetches the API key for outbound HTTP requests, throwing `RemoteLLMError.endpointOriginMismatch`
+    /// if the provider's `baseURL` origin changed since the credential was saved.
+    public func verifiedAPIKeyForRequest(for config: AIProviderConfig) async throws -> String? {
+        guard config.customBackendID == nil else { return nil }
+        let key = await apiKeyAsync(for: config.id)
+        if let key, !key.isEmpty, AssistantEndpointSecurity.hasEndpointOriginMismatch(for: config) {
+            throw RemoteLLMError.endpointOriginMismatch(
+                providerName: config.name,
+                boundOrigin: config.boundEndpointOrigin ?? "",
+                currentOrigin: AssistantEndpointSecurity.normalizedOrigin(from: config.baseURL) ?? config.baseURL
+            )
+        }
+        return key
+    }
+
     public func fetchModels(for config: AIProviderConfig, apiKeyOverride: String? = nil) async throws -> [String] {
         let fetchedKey: String? = if let apiKeyOverride {
             apiKeyOverride
         } else {
-            await apiKeyAsync(for: config.id)
+            try await verifiedAPIKeyForRequest(for: config)
         }
         let effectiveKey = fetchedKey?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1342,10 +1387,20 @@ public final class AIProviderStore {
 
     public func testConnection(for config: AIProviderConfig, apiKeyOverride: String? = nil) async -> AIProviderTestResult {
         let start = ContinuousClock.now
-        let fetchedKey: String? = if let apiKeyOverride {
-            apiKeyOverride
+        let fetchedKey: String?
+        if let apiKeyOverride {
+            fetchedKey = apiKeyOverride
         } else {
-            await apiKeyAsync(for: config.id)
+            do {
+                fetchedKey = try await verifiedAPIKeyForRequest(for: config)
+            } catch {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: 0,
+                    message: error.localizedDescription,
+                    discoveredModels: []
+                )
+            }
         }
         let effectiveKey = fetchedKey?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1551,6 +1606,17 @@ public final class AIProviderStore {
             credentialProviderIDs = Set(storedHints)
         } else {
             credentialProviderIDs = Set(providers.map(\.id))
+        }
+        // Silently backfill endpoint-origin binding for legacy saved providers on first load.
+        var didBackfill = false
+        for idx in providers.indices where providers[idx].boundEndpointOrigin == nil && credentialProviderIDs.contains(providers[idx].id) {
+            if let origin = AssistantEndpointSecurity.normalizedOrigin(from: providers[idx].baseURL) {
+                providers[idx].boundEndpointOrigin = origin
+                didBackfill = true
+            }
+        }
+        if didBackfill {
+            persist()
         }
     }
 

@@ -186,6 +186,19 @@ struct MacAssistantSidebar: View {
                         searchFieldFocused = true
                     }
                 }
+            Button {
+                assistant.searchIncludesReasoning.toggle()
+            } label: {
+                Image(systemName: assistant.searchIncludesReasoning ? "brain.filled.head.profile" : "brain")
+                    .font(.system(size: 11))
+                    .foregroundStyle(assistant.searchIncludesReasoning ? Color.rxAccent : Color.rxInkTertiary)
+            }
+            .buttonStyle(.plain)
+            .help(
+                assistant.searchIncludesReasoning
+                    ? String(localized: "Searching reasoning text (click to exclude)")
+                    : String(localized: "Include reasoning in search")
+            )
             if !searchText.isEmpty {
                 Button {
                     withAnimation(.easeOut(duration: 0.14)) { searchText = "" }
