@@ -242,9 +242,11 @@ public enum RXNativeFont {
                 gv.style = style == .clear ? .clear : .regular
                 gv.cornerRadius = cornerRadius
                 gv.tintColor = tint
-                if #available(macOS 27.0, *) {
-                    gv.effectIsInteractive = isInteractive
-                }
+                #if compiler(>=6.4)
+                    if #available(macOS 27.0, *) {
+                        gv.effectIsInteractive = isInteractive
+                    }
+                #endif
                 gv.contentView = contentView
                 gv.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(gv)
