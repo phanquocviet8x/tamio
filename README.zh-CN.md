@@ -30,7 +30,7 @@
 
 ---
 
-Tamio 是一款基于 **Swift 6 / SwiftUI** 打造的苹果全平台原生 SSH 客户端与 AI 运维工作台，融合了 GPU 加速的 **Ghostty** 终端、无 Agent 实时服务器监控、**NASA 3D 地球**集群仪表盘、双栏 **SFTP**、端到端加密 **iCloud 同步**、跨端 **AES-256-GCM 备份**，以及基于 Tamio **MCP** 引擎的应用内 **AI 集群助手**。
+Tamio 是一款基于 **Swift 6**（macOS **AppKit** / iOS & iPadOS **UIKit**）打造的苹果全平台原生 SSH 客户端与 AI 运维工作台，融合了 GPU 加速的 **Ghostty** 终端（含智能历史命令联想与会话日志记录）、无 Agent 实时服务器监控、**NASA 3D 地球**集群仪表盘、双栏 **SFTP**、端到端加密 **iCloud 同步**、跨端 **AES-256-GCM 备份**，以及基于 Tamio **MCP** 引擎的应用内 **AI 集群助手**。
 
 > [!NOTE]
 > **二次开发说明**：本仓库（`zxfccmm4/tamio`）基于 **[missuo/tamio](https://github.com/missuo/tamio)**（MIT）进行持续二次开发，完整保留原有 macOS 架构、共享 `Foundation/` 模块及上游提交历史，并将 **`TamioMobile`（iOS 17+ / iPadOS）** 与 **原生 `Tamio`（macOS 14+）** 推进至全功能对齐。
@@ -41,15 +41,18 @@ Tamio 是一款基于 **Swift 6 / SwiftUI** 打造的苹果全平台原生 SSH �
 
 | 能力模块 | macOS（`Tamio`） | iOS & iPadOS（`TamioMobile`） |
 | :--- | :---: | :---: |
-| **Ghostty GPU 终端、查找栏、跳板机与 SOCKS5** | 支持 | 支持 |
+| **Ghostty GPU 终端、查找栏、跳板机与 SOCKS5** | 支持（含 WindTerm 风格右键菜单与编码切换） | 支持 |
+| **历史命令智能联想与自动补全** | 行内灰色预览 + 复用候选弹窗（`Tab` 补全） | 键盘上方横向候选胶囊栏 |
+| **终端会话日志记录（`REC`）** | 工具栏（`⌥⌘L`）、右键菜单与 Finder 定位 | 顶部 `REC` 胶囊、更多菜单、文件浏览与分享 |
 | **集群概览仪表盘、3D 地球与 360° 平面地图** | 2K Metal PBR（RealityKit / SceneKit） | 2K 按需 Metal SceneKit（静止 0 FPS） |
-| **4 种首页卡片样式与 VPS 自动 GeoIP 国旗** | 标准 · 遥测 · 紧凑 · 列表 | 标准 · 遥测 · 紧凑 · 列表 |
+| **4 种首页卡片样式、Bento 服务器与 OS 徽章** | 标准 · 遥测 · 紧凑 · 列表 | 标准 · 遥测 · 紧凑 · 列表 |
 | **NASA 地球 SSH 连接飞行动画** | 点击跳过的 3D 轨道弧线 | 点按跳过 + `CoreHaptics` 同步触觉反馈 |
-| **无 Agent 四页签实时监控** | 概览 · 图表 · 进程 · Docker 容器 | 概览 · 图表 · 进程 · Docker 容器 |
+| **无 Agent 四页签实时监控与菜单栏弹窗** | 概览 · 图表 · 进程 · Docker · 菜单栏弹窗 | 概览 · 图表 · 进程 · Docker |
 | **AI 集群助手与终端 SSH Copilot** | 侧栏停靠 / 拖拽缩放 / 置顶悬浮窗 | 底层终端可交互半屏面板 + 实时执行横幅 |
 | **MCP 服务与独立侧边栏（`⌘6`）** | 35 个工具 · 7 款主流 AI 客户端一键安装 | 应用内复用 26 个服务器运维工具 |
 | **双栏 SFTP、加密同步与 `.tamiobackup.json`** | 多流断点续传 · 外部编辑器 · iCloud · AES-256-GCM | 多流断点续传 · 远程文件浏览 · iCloud · AES-256-GCM · Face ID |
 | **统一诊断日志（`OSLog` + 控制台）** | 设置 › 诊断（`⇧⌘L`）分栏检查器 | 高密度三行列表 · 可组合筛选胶囊 |
+| **浅/深/色调自适应矢量应用图标** | `Resources/Tamio.icon` | `Resources/Tamio.icon` |
 | **原生系统集成** | GitHub Releases 自动更新 · 快捷指令 | 软件更新与 IPA 导出 · 灵动岛 / 锁屏实时活动 · Ghost Remote |
 | **5 种语言完整本地化** | 简中 · 繁中 · 英语 · 日语 · 韩语 | 简中 · 繁中 · 英语 · 日语 · 韩语 |
 
@@ -59,11 +62,11 @@ Tamio 是一款基于 **Swift 6 / SwiftUI** 打造的苹果全平台原生 SSH �
 
 ### 1. 集群概览仪表盘、NASA 3D 地球与高帧率首页卡片
 - **可折叠集群概览仪表盘**：首页顶部提供 4 项核心 KPI 指标（在线节点、平均 CPU、内存占用、分布地区）、采用 NASA 昼夜贴图的 **3D 地球**（macOS 15+ 采用 RealityKit Metal PBR，旧系统与大集群自动切按需 SceneKit；iOS/iPadOS 统一采用按需 Metal SceneKit 渲染，配备 Fresnel 大气辉光与缓存区域徽章），支持一键切换 **360° 交互式平面地图**与支持悬停/滑动钉选的 **实时聚合网络流量图表**。
-- **丝滑滚动、大规模集群低开销与长时间运行防发热**：`MachineStatusView` 中统一的 `EarthTextureGenerator` 在后台异步解码并调色地球贴图至单外观 2048 px 缩略图缓存，并按需懒加载平面地图与 PBR 粗糙度贴图（iOS 端在收到内存警告时自动释放）。iOS 端 3D 地球严格按需渲染（**静止 0 FPS**），概览看板仅在可见且位于活跃首页标签页时按 5 秒采样（图表上限 61 帧），移除持续性定时器与无限闪烁动画，首页卡片采用值类型快照、按需拖拽修饰器与屏幕可见卡片优先刷新。双端共享至多 6 路并发后台 SSH 会话池，后台摘要采集复用近期计数器基线跳过重复 `/bin/sleep 1` 与静态探测，iOS 在 `.background` 仅暂停轮询而不拆断会话或清空缓存指标（短暂 `.inactive` 中断期间同样保留已有会话），事件循环即时释放已完成 SSH 命令通道并在 `libssh2_session_free` 前关闭静默断链 Socket 防止长运行内存泄漏，SSH 事件循环线程断开时干净退出，显示器休眠时暂停菜单栏动画定时器，大幅减少首页/监控/文件页无效 SwiftUI 重绘与主线程字体枚举，超过 20 台节点自动默认平面地图。
-- **4 种卡片视图、自定义排序与自动 GeoIP 识别**：支持 **标准**、**遥测**、**紧凑**、**列表** 四种风格切换（iOS 端首页卡片标题独立整行展示，紧凑模式概览控制栏拆分为两行），支持拖拽自定义排序（自定义顺序 / 在线优先 / 名称 / CPU / 内存 / 负载）与一键**隐藏离线节点**（附带隐藏计数与快速恢复）；内置带缓存的地区识别引擎（支持 ISO/IATA 机房代码、中英文国家/城市名、主机名与公网 IP 批量回填，自动跳过内网及 Tailscale 地址），并支持编辑页手动选择地区或一键探测。
+- **丝滑滚动、大规模集群低开销与长时间运行防发热**：`MachineStatusView` 中统一的 `EarthTextureGenerator` 在后台异步解码并调色地球贴图至单外观 2048 px 缩略图缓存，并按需懒加载平面地图与 PBR 粗糙度贴图（iOS 端在收到内存警告时自动释放）。iOS 端 3D 地球严格按需渲染（**静止 0 FPS**），概览看板仅在可见且位于活跃首页标签页时按 5 秒采样（图表上限 61 帧），移除持续性定时器与无限闪烁动画，首页卡片采用值类型快照、按需拖拽修饰器与屏幕可见卡片优先刷新。双端共享至多 6 路并发后台 SSH 会话池，后台摘要采集复用近期计数器基线跳过重复 `/bin/sleep 1` 与静态探测，iOS 在 `.background` 仅暂停轮询而不拆断会话或清空缓存指标（短暂 `.inactive` 中断期间同样保留已有会话），事件循环即时释放已完成 SSH 命令通道并在 `libssh2_session_free` 前关闭静默断链 Socket 防止长运行内存泄漏，SSH 事件循环线程断开时干净退出，显示器休眠时暂停菜单栏动画定时器，大幅减少首页/监控/文件页无效重绘与主线程字体枚举，超过 20 台节点自动默认平面地图。
+- **4 种卡片视图、Bento 服务器卡片、OS 徽章与自动 GeoIP**：支持 **标准**、**遥测**、**紧凑**、**列表** 四种风格切换，全面加入语义化 SF Symbols、脉冲状态点、渐变曲线与**品牌配色操作系统缩略图徽章**（覆盖首页四类卡片、Bento 服务器卡片、服务器详情/检查器与监控页信息条）；支持拖拽自定义排序（自定义顺序 / 在线优先 / 名称 / CPU / 内存 / 负载）与一键**隐藏离线节点**（附带隐藏计数与快速恢复）；内置带缓存的地区识别引擎（支持 ISO/IATA 机房代码、中英文国家/城市名、主机名与公网 IP 批量回填，自动跳过内网及 Tailscale 地址），并支持编辑页手动选择地区或一键探测。
 
 ### 2. AI 集群助手、终端 SSH Copilot 与独立 MCP 中枢
-- **独立 MCP 侧边栏（`⌘6`，macOS）与 35 个共享工具**：采用等高卡片与官方矢量图标，支持 **Claude Code、Codex CLI、Cursor、Claude Desktop、Windsurf、VS Code、Gemini CLI** 一键安装/更新/卸载配置、实时 JSON-RPC 握手验证、Tamio Skill 安装与按主机粒度授权，按客户端串行化 Unix Socket 写入与 UTF-8 安全截断，配置扫描全离主线程，内置按主机、跳板链与凭据隔离的有界 LRU `SSHConnectionPool` 连接池加速高频 MCP/Agent 命令（`KnownHosts.forget` 时同步驱逐旧连接），并预编译 `CommandRiskClassifier` 规则。内置 26 个服务器运维工具及 9 个带审批的应用管理控制工具（`get_app_status`、`open_terminal`、`open_files`、`open_monitor`、`navigate_app` 等）。
+- **独立 MCP 侧边栏（`⌘6`，macOS）与 35 个共享工具**：采用 macOS 26 风格全宽滚动与分组列表卡片、等分 4 列 KPI 概览与右对齐操作按钮，配备官方矢量品牌图标，支持 **Claude Code、Codex CLI、Cursor、Claude Desktop、Windsurf、VS Code、Gemini CLI** 一键安装/更新/卸载配置、实时 JSON-RPC 握手验证、Tamio Skill 安装与按主机粒度授权，按客户端串行化 Unix Socket 写入与 UTF-8 安全截断，配置扫描全离主线程，内置按主机、跳板链与凭据隔离的有界 LRU `SSHConnectionPool` 连接池加速高频 MCP/Agent 命令（`KnownHosts.forget` 时同步驱逐旧连接），并预编译 `CommandRiskClassifier` 规则。内置 26 个服务器运维工具及 9 个带审批的应用管理控制工具（`get_app_status`、`open_terminal`、`open_files`、`open_monitor`、`navigate_app` 等）。
 - **终端内嵌 SSH AI Copilot**：macOS 支持拖拽分割线、阅读宽度扩展及弹出为由 AppKit 锁定尺寸的独立**始终置顶**悬浮窗；iOS/iPadOS 半屏面板开启时底层终端依然可直接操作，顶部实时脉冲横幅与节流更新的灵动岛实时活动追踪 AI 执行状态。长多行脚本在实时条带与审批卡片中自动限高滚动展示，不撑爆窗口也不截断操作按钮；已执行命令以行内 **SSH 操作卡片** 呈现输出、耗时与复制/插入/运行操作。
 - **200K–1M 长上下文与零卡顿交互架构**：默认 200K Token 上下文预算（最高可调至 `1M`），提供可点击用量指示条、长上下文自动压缩与按需原地滚动摘要、渐进多级保留首尾关键信息的工具输出压缩、默认开启跨会话记忆；采用 O(1) `BalancedEmitter` 光标切片、增量式 `ConversationContextBuilder` 裁剪、12 会话 `AssistantManager` LRU 查找、持久化流式 `URLSession` 与 `Base64EncodingCache`，并将 Keychain 校验、`FoundationModels` 探测、上下文估算、终端快照脱敏、对话加载与长文本 Markdown 解析（配合 SHA-256 `NSCache` 键）全面移出主线程，海量模型菜单升级为可搜索虚拟化弹窗。
 - **独立 `Packages/AssistantKit`（v0.4.0）引擎与 Metal 流体消散动效**：通用多服务商流式对话引擎（支持 OpenAI Chat Completions 与 Responses API `/responses`、Anthropic 自动 Prompt Caching 断点与 70% Trim Anchor 缓存稳定/重置诊断、`developer` 角色、`preservedThinking`、`extraFields` 透传、自定义 HTTP Headers 与额外 JSON Body 字段、精选 `AIModelCatalog` 与手动能力覆写、真实 API Token 与缓存命中统计、`LLMStopReason` 长度截断提示、15 分钟长思考超时、服务商级 `temperature`/`maxOutputTokens`、首轮系统提示词冻结、回复非破坏性版本历史与下游分支树 `< n/m >` 切换及 `.assistantconv` 归档、流式崩溃恢复检查点、中断工具调用自动修复、Endpoint Origin Keychain 绑定与 **Trust Endpoint** 确认和递归凭证脱敏、以及 JSON 配置导入/导出）、Keychain 存储、按会话防抖落盘与 4 线程并发全文搜索（双端支持按需开启思考过程搜索）、滚动上下文压缩、审批门控与双端全对齐的 SwiftUI 对话组件均沉淀在独立可复用包 `Packages/AssistantKit`（`AssistantKit` + `AssistantUI`，基于 `MarkdownView 4.9.4` / `Litext 3.8.3`，开启行内装饰缓存、160 条 / 24 MB Markdown 缓存与 48 MB 解码图片缓存并隔离 `@Observable` 刷新边界）中。双端全面配备原生多行编辑器（macOS `MacComposerTextView` 支持中日韩输入法防误提交、`Return` / `⌘+Return` 发送模式、剪贴板粘贴图片/文件、长文本自动转附件与工作区快捷键 `⌘N` / `⌘K` / `⌘.` / `⌘⇧C` / `⌘D` / `⌘E` / `⇧⌘R` / `⇧⌘S` / `⌘R` / `⌘L`；iOS 原生 UIKit `IOSComposerTextView` 支持剪贴板粘贴、Liquid Glass 底栏同步变形、iOS 26/27 工具栏防溢出、iOS 18+ Zoom 转场与流式生成防息屏），支持输入框全格式拖拽、ImageIO 图片缩放与 EXIF/GPS 隐私脱敏、二进制附件外置落盘、工具生成文件卡片与沙箱 HTML 预览、PDF 文本/图片双模式导入、原生音频输入（零拷贝 WAV 解析）与生成图流式展示、iOS `PhotosPicker`、分会话附件草稿、视觉/音频/工具/思考能力护栏、保留 CRLF 的 Markdown 感知引用解析、**管理模板…**（`AssistantChatTemplatesSheet` 及内置 SSH/运维模板）、macOS 与 iOS 统一的 **Streamable HTTP / SSE 外部 MCP 客户端**（含握手合并、401 重试护栏、Keychain 保护 Header 与内置编辑器）、**导出长图…**（`AssistantConversationExportSheet`，支持 `380pt`/`680pt`/`1200pt` 宽度预设、明暗预览与上限 32 MP / 16,384 px 的异步原生 `MarkdownTextView` 离屏渲染）以及 **复制为图片 / 懒加载 `ShareLink` 复制为 Markdown / 压缩上下文**、可配置触觉反馈强度，以及删除 AI 会话或消息时的 Telegram 风格 2D Stable Fluids **Metal GPU 流体流沙消散动效**（支持离主线程异步管线预热、单通道合批消散并在空闲时缩减至 `1×1` 释放显存，遵循减弱动态效果设置）。
@@ -71,18 +74,22 @@ Tamio 是一款基于 **Swift 6 / SwiftUI** 打造的苹果全平台原生 SSH �
 
 ### 3. Ghostty 终端、NASA 地球 SSH 飞行动画与系统自动化
 - **专业级终端体验**：GPU 加速 Ghostty 渲染（`libghostty-spm 2.2.2026120701`，默认关闭 `font-thicken` 以呈现更锐利的中英文笔画），由离主线程 O(1) 环形缓冲输出驱动，内置 **终端查找栏（`⌘F` / `⌘G` / `⇧⌘G` / `Esc`）**、原生 **跳板机（`ProxyJump`）**、**SOCKS5（`-D`）** 动态端口转发（本地/远程/动态转发全面采用非阻塞写队列与异步 SOCKS5 握手）、原生 **Apple 快捷指令（`AppIntents`）**（打开服务器终端、执行 SSH 命令、读取终端输出、发送终端输入），并在致命传输错误时立即断连与平衡 `NSProcessInfo` 活动断言。
+- **历史命令智能联想与自动补全（macOS & iOS）**：按服务器独立持久化命令历史（`CommandHistoryStore`），输入时实时执行前缀与模糊匹配并按频次和最近使用智能排序；底层采用纯 ASCII 字节快速路径与复用视图池以消除输入卡顿。macOS 支持光标旁行内灰色预测与弹窗候选（上下键切换、`Tab` / `Enter` 补全）；iOS 在键盘栏上方提供轻巧横向候选胶囊栏，点按一键补全，双端均可在「设置 › 会话」中随时开关。
+- **终端会话日志记录（SecureCRT 风格，macOS & iOS）**：按终端窗口独立启停（`TerminalSessionLogger`），采用独立串行后台队列写入以防阻塞终端 I/O。支持流式 UTF-8 安全 ANSI 转义符清理、自定义保存目录（macOS 默认 `~/Documents/Tamio Logs`，iOS 默认 `Documents/SessionLogs`）、自定义文件名模板（`{name}`、`{host}`、`{date}`、`{time}`，自动避开重名冲突）、建连自动记录开关、脉冲红点 `REC` 状态胶囊、macOS 工具栏（`⌥⌘L`）/ 右键菜单 / Finder 定位，以及 iOS 内置日志浏览、左滑删除与系统分享导出（亦可在「文件」App 访问）。
+- **WindTerm 风格终端右键菜单与实时编码切换（macOS）**：五语完整本地化，集成**复制**、**复制命令**、**复制当前行**、**粘贴**、**粘贴选定文本**（不覆盖剪贴板）、7 色高亮色点栏、**高亮文本…**、**清除高亮**、**查找…**、**在线搜索**子菜单（Google / GitHub / Stack Overflow / DuckDuckGo）、**清除回滚**、**清屏**、**全选**、**上一条 / 下一条命令**、**发送 Ctrl+C / Ctrl+D**、**实时 SSH 字符编码切换**（`UTF-8`、`GB18030 / GBK`、`Big5`、`Shift-JIS`、`ISO-8859-1`，底层 `NSRemoteShell` 安全回退防多字节断片丢失）、**会话日志**子菜单、**重新连接**与**重置**。
+- **企业级 SSH 认证稳定性与终端主题还原一致性**：将认证方法探测、`password` 与 `keyboard-interactive` 拆分为独立的 15 秒超时窗口（避免 EulerOS / 慢 PAM 主机提前报 `-9` 超时），支持识别中文 `密码` / `口令` 及 `passphrase` 交互式提示；同时将 macOS 终端磨砂玻璃效果改为默认关闭（开启时背景不透明度由 `0.3` 提升至 `0.82`），并按实际亮度检测同步背景色，确保实机终端主题与设置预览高度一致。
 - **电影级 NASA 地球 SSH 飞行航线**：连接远程主机时播放非阻塞、随时可跳过的 3D 地球飞行航线动画（全地球展示 → 俯冲至出发地 → 发光等离子轨道与尾迹追踪、目标锁定准星、迷你航路进度条 HUD → 目标节点绿色落地脉冲，可在设置中开关），iOS 端同步匹配多阶段 `CoreHaptics` 细腻触觉反馈并遵循减弱动态效果设置。
 - **移动端顺手交互（灵感源自 `iGhostVT`）**：零闪烁常驻 `ZStack` 标签页、Safari 风格手势切换胶囊与 iPad 顶部标签栏、可自定义触控键盘栏、输入/软键盘锁定、`Keep Awake`、`NWPathMonitor` 断网自动重连、**灵动岛 / 锁屏 / 待机实时活动**，以及 **Ghost Remote** 局域网发现与配对。
 
 ### 4. 无 Agent 四页签实时监控
-- **概览（Overview）**：单次 `Canvas` 平滑贝塞尔曲线与 macOS 悬停读数、动态 CPU/内存环形仪表、负载健康徽章、网络接口与 TCP 状态、精简 10 列 CSV NVIDIA GPU 探测（`nvidia-smi`，自动为无 GPU 或 macOS 主机启用跳过缓存）与静态 CPU 核心缓存、优化 `/proc` 解析及各挂载点磁盘 I/O。
+- **概览（Overview）与菜单栏弹窗**：采用独立高度双列布局（彻底避免多网卡 Docker 节点拉高负载卡片留白），内置单次 `Canvas` 平滑贝塞尔曲线与 macOS 悬停读数、动态 CPU/内存环形仪表、带核数标注的负载健康徽章、可展开的**网络**接口列表（监控页默认展示最繁忙的 6 条、菜单栏弹窗 4 条，支持一键展开全部）、精简 10 列 CSV NVIDIA GPU 探测（`nvidia-smi`，自动为无 GPU 或 macOS 主机启用跳过缓存）与静态 CPU 核心缓存、优化 `/proc` 解析、各挂载点磁盘 I/O，以及防裁切、曲线不压数字的 `408pt` 菜单栏弹窗。
 - **图表（Charts）**：6 组动画 Swift Charts（`CPU`、`内存 / Swap`、`磁盘`、`进程`、`上传 / 下载`、`TCP / UDP`），支持滑动查看、暂停/恢复，iOS 端配备有界 LRU 与内存警告自动清理。
 - **进程与容器**：支持按 `CPU` / `Memory` / `PID` 排序与搜索，提供 `kill` / `kill -9` 安全确认，以及 Docker 容器实时状态与一键启动、重启、停止。
 
 ### 5. SFTP、端到端加密同步、跨端备份与原生体验
 - **跨平台 `.tamiobackup.json` 加密备份**：由双端共享的 `TamioBackupEngine` 驱动，支持按 4 大类目（服务器与凭据、代码片段与端口转发、AI 服务商与密钥、运维技能与偏好设置）选择性导出与导入，采用基于 CommonCrypto 硬件加速 PBKDF2-HMAC-SHA256 的 **AES-256-GCM** 或明文 JSON，在 iPhone、iPad、Mac 之间完全互通并支持合并/覆盖预览。
 - **多流断点续传 SFTP、极速冷启动与弱网韧性**：≥ 4 MiB 的大文件下载自动暂存 `.tamio-part` 与分片续传清单，并拆分为至多 4 路并行工作窃取持久句柄 SFTP 流（跳板机或 `ProxyCommand` 下自动降为 2 路），支持分片自动重试、10 Hz 节流进度回调与失败后从已完成分片续传。底层启用 `TCP_NODELAY`、内核 `SO_KEEPALIVE` 保活、`poll()` 驱动 `NSRemoteShell` I/O（彻底消除 `usleep` 忙轮询）、512 KiB 滑动窗口流水线上传、30 秒以上独立传输停滞超时、消除重复 SFTP `lstat` 与路径解析往返、致命传输错误即时断连防卡死、文件浏览单次自动重连与 MCP 握手重试；搭配并发 `FileBrowser` + `TransferQueue`、低开销目录排序、语法高亮远程编辑（iOS 代码片段亦已迁移至原生 `TamioEditor`）、外部编辑器（`VS Code` / `Cursor` / `Zed`）探测缓存、首帧后延迟后台初始化、二进制 plist FIFO 本地存储与 O(1) ID 查找及硬件 AES 密钥（修复 `IOObjectRelease` 泄漏）与 KnownHosts 索引缓存、基于共享 `SyncedSettingsCore` 的去抖端到端加密 iCloud 同步（读取前主动刷新 KVS、忽略本地连接时间戳变化并兼容 App Store `SC_Info` 签名判定），以及 iOS 面容 ID / 密码应用锁。
-- **原生软件更新、双端统一诊断日志与 5 语完整支持**：双端共享 `GitHubReleaseUpdater` 更新引擎——macOS **GitHub Releases 原生自动更新器**（`Sparkle 2.10.1`）支持原生排版发布说明、版本过渡头部、3 步下载/校验/重启进度底座（支持后台继续）、SHA-256 校验与可靠重启；iOS / iPadOS 内置 **软件更新**，支持检测并下载 `.ipa`、实时进度与 SHA-256 校验，一键导出至「文件」或系统分享以配合 **AltStore、SideStore、Feather、LiveContainer、TrollStore** 自签安装；双端全新统一 **诊断日志**，由共享 tee 管道采集引擎（`DiagnosticLogCapture`）、结构化解析、上次崩溃日志保留与进程内 `OSLog` 查询驱动（iOS 端提供可组合 `+ 添加过滤器` 胶囊与高密度三行列表及详情页，macOS 端在设置 › 诊断 / `⇧⌘L` 中提供分栏检查器与导出）；每次升级自动展示苹果风格 **What's New** 欢迎页，完整覆盖 **简体中文、繁体中文、英语、日语、韩语**（macOS 2,610+ / iOS 3,015+ 词条，另含 `AssistantKit` 690+ 词条）。
+- **原生界面体验、浅/深自适应图标、软件更新与 5 语支持**：双端全面采用原生 AppKit / UIKit 交互，统一邮件风格分类选择器、在 iOS 42 个滚动视图恢复 iOS 26/27 柔和渐进模糊导航栏、iOS 18+ 缩放转场、数字更新动画，以及全新极简分层矢量 **`Tamio.icon`**（浅色纯白瓷底 `#FFFFFF`、深色黑曜石底 `#11121A`、支持系统色调模式，并已同步更新 `TamioLogo.png`）；双端共享 `GitHubReleaseUpdater` 更新引擎（macOS `Sparkle 2.10.1` 原生更新器 + iOS `.ipa` 下载、SHA-256 校验与自签导出）、统一 **诊断日志**（`DiagnosticLogCapture` + `OSLog` 查询），升级自动弹出 **What's New** 欢迎页，完整覆盖 **简体中文、繁体中文、英语、日语、韩语**（macOS 2,610+ / iOS 3,015+ 词条，另含 `AssistantKit` 690+ 词条）。
 
 ---
 
