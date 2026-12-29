@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.11.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,52 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "1.0.0",
+                releaseNotesURL: releaseNotesURL(for: "1.0.0"),
+                features: [
+                    WhatsNewFeature(
+                        id: "terminal-command-suggestions",
+                        symbol: "clock.arrow.circlepath",
+                        tint: .indigo,
+                        title: String(localized: "Smart Command Suggestions & Autocomplete"),
+                        description: String(localized: "Per-server persistent command history with real-time prefix and fuzzy matching as you type, frequency and recency ranking, inline preview with Tab completion on macOS, a compact touch suggestion bar above the keyboard on iOS, and a toggle in Session Settings."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "terminal-session-logging",
+                        symbol: "record.circle.fill",
+                        tint: .red,
+                        title: String(localized: "Per-Session Terminal Logging"),
+                        description: String(localized: "SecureCRT-style session logging with independent start/stop controls per terminal, live REC indicators, streaming ANSI cleanup, customizable folders and filename templates ({name}, {host}, {date}, {time}), auto-record on SSH connect, Finder reveal on macOS, and Files browsing and sharing on iOS."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "terminal-context-menu-encoding",
+                        symbol: "contextualmenu.and.cursorarrow",
+                        tint: .blue,
+                        title: String(localized: "Expanded Terminal Context Menu & Encoding"),
+                        description: String(localized: "Localized right-click menu on macOS with Copy Command, Copy Current Line, Paste Selected Text, 7-color highlighting, Find, Search Online, prompt navigation, Ctrl+C/Ctrl+D signals, Clear Scrollback/Screen, live SSH encoding switching (UTF-8, GB18030, Big5, Shift-JIS, ISO-8859-1), Reconnect, Reset, and Session Log controls."),
+                        platform: .macOS
+                    ),
+                    WhatsNewFeature(
+                        id: "ssh-auth-theme-consistency",
+                        symbol: "lock.shield.fill",
+                        tint: .green,
+                        title: String(localized: "Reliable Enterprise SSH Auth & Accurate Terminal Themes"),
+                        description: String(localized: "Separate 15-second auth deadlines for slow PAM/EulerOS servers with Chinese password/passphrase keyboard-interactive detection, plus frosted glass defaulted off on macOS (0.82 opacity when enabled) so live terminal themes match the Settings preview accurately."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "refreshed-interface-motion-icon",
+                        symbol: "sparkles.rectangle.stack.fill",
+                        tint: .cyan,
+                        title: String(localized: "Refreshed Interface, Motion & Adaptive App Icon"),
+                        description: String(localized: "New minimalist vector app icon with automatic Light, Dark, and Tinted appearances. Updated Home cards across all four styles with brand-tinted OS badges, redesigned MCP hub, Bento server cards, unified category pickers, soft progressive blur bars, animated numeric counters, Zoom Transitions on iOS, and balanced Monitor and Menu Bar popover layouts."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "0.11.0",
                 releaseNotesURL: releaseNotesURL(for: "0.11.0"),
@@ -147,7 +193,7 @@ public enum WhatsNewCatalog {
                         symbol: "globe.asia.australia.fill",
                         tint: .indigo,
                         title: String(localized: "Lower 3D Globe Memory, Smoother UI & Unified Core"),
-                        description: String(localized: "Unified macOS and iOS Earth texture loading with single-appearance 2048 px caching and lazy flat-map/roughness decoding, reduced redundant SwiftUI redraws, paused menu-bar timers during display sleep, unified updater, sync, and CommonCrypto backup engines, and migrated iOS snippets to TamioEditor."),
+                        description: String(localized: "Unified macOS and iOS Earth texture loading with single-appearance 2048 px caching and lazy flat-map/roughness decoding, reduced redundant UI redraws, paused menu-bar timers during display sleep, unified updater, sync, and CommonCrypto backup engines, and migrated iOS snippets to TamioEditor."),
                         platform: .all
                     ),
                 ]
@@ -841,279 +887,484 @@ public enum WhatsNewStore {
     }
 }
 
-// MARK: - Apple-Native What's New Sheet
+// MARK: - Apple-Native What's New Sheet (AppKit / UIKit)
 
-public struct WhatsNewSheet<Icon: View>: View {
-    public let release: WhatsNewRelease
-    public let showsCloseButton: Bool
-    public let onContinue: () -> Void
-    private let icon: () -> Icon
+#if os(iOS)
+    import UIKit
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var appeared = false
+    public struct WhatsNewSheet<Icon: View>: View {
+        public let release: WhatsNewRelease
+        public let showsCloseButton: Bool
+        public let onContinue: () -> Void
+        private let icon: () -> Icon
 
-    public init(
-        release: WhatsNewRelease = WhatsNewCatalog.currentRelease(),
-        showsCloseButton: Bool = false,
-        onContinue: @escaping () -> Void,
-        @ViewBuilder icon: @escaping () -> Icon
-    ) {
-        self.release = release
-        self.showsCloseButton = showsCloseButton
-        self.onContinue = onContinue
-        self.icon = icon
-    }
-
-    public var body: some View {
-        #if os(iOS)
-            iosBody
-        #else
-            macOSBody
-        #endif
-    }
-
-    #if os(iOS)
-        private var iosBody: some View {
-            NavigationStack {
-                ScrollView {
-                    VStack(spacing: 28) {
-                        VStack(spacing: 14) {
-                            icon()
-                                .frame(width: 64, height: 64)
-                                .clipShape(.rect(cornerRadius: 64 * 0.2237, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 64 * 0.2237, style: .continuous)
-                                        .strokeBorder(
-                                            Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10),
-                                            lineWidth: 0.5
-                                        )
-                                }
-                                .shadow(
-                                    color: Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14),
-                                    radius: 12,
-                                    x: 0,
-                                    y: 5
-                                )
-
-                            Text(String(localized: "What’s New in Tamio"))
-                                .font(.largeTitle.bold())
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text(String(localized: "Version \(release.version)"))
-                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(Color.rxAccent)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Color.rxAccentFill, in: Capsule())
-                        }
-                        .padding(.top, showsCloseButton ? 8 : 34)
-                        .opacity(appeared ? 1 : 0)
-                        .offset(y: appeared ? 0 : 8)
-
-                        VStack(alignment: .leading, spacing: 22) {
-                            ForEach(Array(release.platformFeatures.enumerated()), id: \.element.id) { index, feature in
-                                featureRow(feature, iconFontSize: 28, iconBox: 40)
-                                    .opacity(appeared ? 1 : 0)
-                                    .offset(y: appeared ? 0 : 12)
-                                    .animation(
-                                        reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.86).delay(0.05 * Double(index + 1)),
-                                        value: appeared
-                                    )
-                            }
-                        }
-                        .frame(maxWidth: 440, alignment: .leading)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 28)
-                }
-                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                .toolbar(showsCloseButton ? .visible : .hidden, for: .navigationBar)
-                .toolbar {
-                    if showsCloseButton {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button {
-                                onContinue()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.body.weight(.semibold))
-                            }
-                            .accessibilityLabel(String(localized: "Done"))
-                        }
-                    }
-                }
-                .safeAreaInset(edge: .bottom) {
-                    iosBottomDock
-                }
-                .onAppear { triggerAppearance() }
-            }
+        public init(
+            release: WhatsNewRelease = WhatsNewCatalog.currentRelease(),
+            showsCloseButton: Bool = false,
+            onContinue: @escaping () -> Void,
+            @ViewBuilder icon: @escaping () -> Icon
+        ) {
+            self.release = release
+            self.showsCloseButton = showsCloseButton
+            self.onContinue = onContinue
+            self.icon = icon
         }
 
-        private var iosBottomDock: some View {
-            VStack(spacing: 12) {
-                Link(destination: release.releaseNotesURL) {
-                    HStack(spacing: 4) {
-                        Text(String(localized: "View Full Release Notes"))
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Color.rxAccent)
-                }
-
-                iosContinueButton
-            }
-            .frame(maxWidth: 440)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .top) {
-                Divider().opacity(0.45)
-            }
-        }
-
-        @ViewBuilder
-        private var iosContinueButton: some View {
-            let label = Text(String(localized: "Continue"))
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-
-            if #available(iOS 26.0, *) {
-                Button(action: onContinue) {
-                    label
-                }
-                .buttonStyle(.glassProminent)
-                .tint(Color.rxAccentSolid)
-            } else {
-                Button(action: onContinue) {
-                    label
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.rxAccentSolid)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        }
-    #else
-        private var macOSBody: some View {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 24) {
-                        VStack(spacing: 10) {
-                            icon()
-                                .frame(width: 56, height: 56)
-
-                            Text(String(localized: "What’s New in Tamio"))
-                                .font(.system(size: 26, weight: .bold))
-                                .foregroundStyle(.rxInk)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Text(String(localized: "Version \(release.version)"))
-                                .font(.rxCaption.monospacedDigit())
-                                .foregroundStyle(.rxAccent)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 3)
-                                .background(Color.rxAccentFill, in: Capsule())
-                        }
-                        .padding(.top, 28)
-                        .opacity(appeared ? 1 : 0)
-                        .offset(y: appeared ? 0 : 6)
-
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(Array(release.platformFeatures.enumerated()), id: \.element.id) { index, feature in
-                                featureRow(feature, iconFontSize: 24, iconBox: 36)
-                                    .opacity(appeared ? 1 : 0)
-                                    .offset(y: appeared ? 0 : 10)
-                                    .animation(
-                                        reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86).delay(0.05 * Double(index + 1)),
-                                        value: appeared
-                                    )
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 36)
-                    }
-                    .padding(.bottom, 24)
-                }
-
-                Hairline()
-
-                HStack(spacing: RX.Space.s3) {
-                    Link(destination: release.releaseNotesURL) {
-                        HStack(spacing: 4) {
-                            Text(String(localized: "View Full Release Notes"))
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .font(.rxBody)
-                        .foregroundStyle(.rxAccent)
-                    }
-
-                    Spacer()
-
-                    Button(String(localized: "Continue"), action: onContinue)
-                        .buttonStyle(.rxPrimary)
-                        .keyboardShortcut(.defaultAction)
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-            }
-            .frame(width: 480, height: 580)
-            .onExitCommand {
-                onContinue()
-            }
-            .onAppear { triggerAppearance() }
-        }
-    #endif
-
-    private func featureRow(_ feature: WhatsNewFeature, iconFontSize: CGFloat, iconBox: CGFloat) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            Image(systemName: feature.symbol)
-                .font(.system(size: iconFontSize, weight: .regular))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(feature.tint)
-                .frame(width: iconBox, height: iconBox, alignment: .center)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(feature.title)
-                #if os(iOS)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                #else
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.rxInk)
-                #endif
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(feature.description)
-                #if os(iOS)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                #else
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.rxInkSecondary)
-                #endif
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        public var body: some View {
+            WhatsNewIOSBridge(release: release, showsCloseButton: showsCloseButton, onContinue: onContinue, icon: AnyView(icon()))
+                .ignoresSafeArea()
         }
     }
 
-    private func triggerAppearance() {
-        guard !appeared else { return }
-        if reduceMotion {
-            appeared = true
-        } else {
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
-                appeared = true
+    private struct WhatsNewIOSBridge: UIViewControllerRepresentable {
+        let release: WhatsNewRelease
+        let showsCloseButton: Bool
+        let onContinue: () -> Void
+        let icon: AnyView
+
+        func makeUIViewController(context _: Context) -> UINavigationController {
+            let vc = WhatsNewIOSViewController(release: release, showsCloseButton: showsCloseButton, onContinue: onContinue, icon: icon)
+            return UINavigationController(rootViewController: vc)
+        }
+
+        func updateUIViewController(_: UINavigationController, context _: Context) {}
+    }
+
+    @MainActor
+    private final class WhatsNewIOSViewController: UIViewController {
+        private let release: WhatsNewRelease
+        private let showsCloseButton: Bool
+        private let onContinue: () -> Void
+        private let icon: AnyView
+
+        private let scrollView = UIScrollView()
+        private let headerStack = UIStackView()
+        private var featureViews: [UIView] = []
+        private var animated = false
+
+        init(release: WhatsNewRelease, showsCloseButton: Bool, onContinue: @escaping () -> Void, icon: AnyView) {
+            self.release = release
+            self.showsCloseButton = showsCloseButton
+            self.onContinue = onContinue
+            self.icon = icon
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            scrollView.applySoftTopEdgeEffect()
+            view.backgroundColor = .systemBackground
+            navigationController?.setNavigationBarHidden(!showsCloseButton, animated: false)
+            if showsCloseButton {
+                let close = UIBarButtonItem(image: UIImage(systemName: "xmark"), style: .plain, target: self, action: #selector(continueTapped))
+                close.accessibilityLabel = String(localized: "Done")
+                navigationItem.rightBarButtonItem = close
+            }
+
+            let dock = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            dock.translatesAutoresizingMaskIntoConstraints = false
+            let hairline = UIView()
+            hairline.backgroundColor = .separator.withAlphaComponent(0.45)
+            hairline.translatesAutoresizingMaskIntoConstraints = false
+            dock.contentView.addSubview(hairline)
+
+            var linkCfg = UIButton.Configuration.plain()
+            linkCfg.title = String(localized: "View Full Release Notes")
+            linkCfg.image = UIImage(systemName: "arrow.up.right")
+            linkCfg.imagePlacement = .trailing
+            linkCfg.imagePadding = 4
+            linkCfg.preferredSymbolConfigurationForImage = .init(pointSize: 10, weight: .semibold)
+            linkCfg.baseForegroundColor = RXNativeColor.accent
+            let linkBtn = UIButton(configuration: linkCfg)
+            linkBtn.addAction(UIAction { [release] _ in UIApplication.shared.open(release.releaseNotesURL) }, for: .touchUpInside)
+
+            var ctaCfg = UIButton.Configuration.filled()
+            ctaCfg.title = String(localized: "Continue")
+            ctaCfg.baseBackgroundColor = RXNativeColor.accentSolid
+            ctaCfg.baseForegroundColor = RXNativeColor.onAccent
+            ctaCfg.cornerStyle = .large
+            ctaCfg.buttonSize = .large
+            let cta = UIButton(configuration: ctaCfg)
+            cta.addTarget(self, action: #selector(continueTapped), for: .touchUpInside)
+            cta.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+
+            let dockStack = UIStackView(arrangedSubviews: [linkBtn, cta])
+            dockStack.axis = .vertical
+            dockStack.spacing = 12
+            dockStack.translatesAutoresizingMaskIntoConstraints = false
+            dock.contentView.addSubview(dockStack)
+
+            scrollView.alwaysBounceVertical = true
+            scrollView.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(scrollView)
+            view.addSubview(dock)
+
+            // Header
+            let iconBox = UIView()
+            iconBox.layer.cornerRadius = 64 * 0.2237
+            iconBox.layer.cornerCurve = .continuous
+            iconBox.clipsToBounds = true
+            iconBox.layer.borderWidth = 0.5
+            iconBox.layer.borderColor = UIColor.label.withAlphaComponent(0.12).cgColor
+            iconBox.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([iconBox.widthAnchor.constraint(equalToConstant: 64), iconBox.heightAnchor.constraint(equalToConstant: 64)])
+            let iconHost = UIHostingController(rootView: icon)
+            addChild(iconHost)
+            iconHost.view.backgroundColor = .clear
+            iconHost.view.translatesAutoresizingMaskIntoConstraints = false
+            iconBox.addSubview(iconHost.view)
+            NSLayoutConstraint.activate([
+                iconHost.view.leadingAnchor.constraint(equalTo: iconBox.leadingAnchor),
+                iconHost.view.trailingAnchor.constraint(equalTo: iconBox.trailingAnchor),
+                iconHost.view.topAnchor.constraint(equalTo: iconBox.topAnchor),
+                iconHost.view.bottomAnchor.constraint(equalTo: iconBox.bottomAnchor),
+            ])
+            iconHost.didMove(toParent: self)
+
+            let titleLbl = UILabel()
+            titleLbl.text = String(localized: "What’s New in Tamio")
+            titleLbl.font = .systemFont(ofSize: 30, weight: .bold)
+            titleLbl.textColor = .label
+            titleLbl.textAlignment = .center
+            titleLbl.numberOfLines = 0
+
+            let verPill = UILabel()
+            verPill.text = "  \(String(localized: "Version \(release.version)"))  "
+            verPill.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            verPill.textColor = RXNativeColor.accent
+            verPill.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.12)
+            verPill.layer.cornerRadius = 11
+            verPill.layer.masksToBounds = true
+            verPill.heightAnchor.constraint(equalToConstant: 24).isActive = true
+
+            headerStack.axis = .vertical
+            headerStack.alignment = .center
+            headerStack.spacing = 12
+            headerStack.addArrangedSubview(iconBox)
+            headerStack.addArrangedSubview(titleLbl)
+            headerStack.addArrangedSubview(verPill)
+            // Keep content at full contrast from frame 0; animating alpha from 0
+            // leaves dark-mode copy dim or near-invisible when SwiftUI delays appearance.
+            headerStack.alpha = 1
+            headerStack.transform = UIAccessibility.isReduceMotionEnabled ? .identity : CGAffineTransform(translationX: 0, y: 10)
+
+            let featuresStack = UIStackView()
+            featuresStack.axis = .vertical
+            featuresStack.spacing = 22
+            for feature in release.platformFeatures {
+                let row = makeFeatureRow(feature)
+                row.alpha = 1
+                row.transform = UIAccessibility.isReduceMotionEnabled ? .identity : CGAffineTransform(translationX: 0, y: 14)
+                featuresStack.addArrangedSubview(row)
+                featureViews.append(row)
+            }
+
+            let outer = UIStackView(arrangedSubviews: [headerStack, featuresStack])
+            outer.axis = .vertical
+            outer.spacing = 28
+            outer.translatesAutoresizingMaskIntoConstraints = false
+            scrollView.addSubview(outer)
+
+            NSLayoutConstraint.activate([
+                scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: dock.topAnchor),
+
+                outer.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: showsCloseButton ? 8 : 34),
+                outer.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+                outer.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
+                outer.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+                outer.leadingAnchor.constraint(greaterThanOrEqualTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 28),
+                outer.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -28),
+
+                dock.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                dock.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                dock.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                hairline.leadingAnchor.constraint(equalTo: dock.leadingAnchor),
+                hairline.trailingAnchor.constraint(equalTo: dock.trailingAnchor),
+                hairline.topAnchor.constraint(equalTo: dock.topAnchor),
+                hairline.heightAnchor.constraint(equalToConstant: 0.5),
+                dockStack.topAnchor.constraint(equalTo: dock.topAnchor, constant: 12),
+                dockStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+                dockStack.centerXAnchor.constraint(equalTo: dock.centerXAnchor),
+                dockStack.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+                dockStack.leadingAnchor.constraint(greaterThanOrEqualTo: dock.leadingAnchor, constant: 24),
+                dockStack.trailingAnchor.constraint(lessThanOrEqualTo: dock.trailingAnchor, constant: -24),
+            ])
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            playEntranceIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            playEntranceIfNeeded()
+        }
+
+        private func playEntranceIfNeeded() {
+            guard !animated else { return }
+            animated = true
+            if UIAccessibility.isReduceMotionEnabled {
+                headerStack.transform = .identity
+                featureViews.forEach { $0.transform = .identity }
+                return
+            }
+            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2, options: [.allowUserInteraction]) {
+                self.headerStack.transform = .identity
+            }
+            for (idx, v) in featureViews.enumerated() {
+                UIView.animate(withDuration: 0.42, delay: 0.04 * Double(idx + 1), usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2, options: [.allowUserInteraction]) {
+                    v.transform = .identity
+                }
+            }
+        }
+
+        private func makeFeatureRow(_ feature: WhatsNewFeature) -> UIView {
+            let iv = UIImageView(image: UIImage(systemName: feature.symbol))
+            iv.preferredSymbolConfiguration = UIImage.SymbolConfiguration(hierarchicalColor: UIColor(feature.tint)).applying(UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+            iv.tintColor = UIColor(feature.tint)
+            iv.contentMode = .scaleAspectFit
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([iv.widthAnchor.constraint(equalToConstant: 40), iv.heightAnchor.constraint(equalToConstant: 40)])
+
+            let t = UILabel(); t.text = feature.title; t.font = .preferredFont(forTextStyle: .headline); t.textColor = .label; t.numberOfLines = 0
+            let d = UILabel(); d.text = feature.description; d.font = .preferredFont(forTextStyle: .subheadline); d.textColor = .secondaryLabel; d.numberOfLines = 0
+            let textStack = UIStackView(arrangedSubviews: [t, d]); textStack.axis = .vertical; textStack.spacing = 3
+
+            let row = UIStackView(arrangedSubviews: [iv, textStack])
+            row.axis = .horizontal; row.alignment = .top; row.spacing = 16
+            return row
+        }
+
+        @objc private func continueTapped() { onContinue() }
+    }
+#else
+    import AppKit
+
+    public struct WhatsNewSheet<Icon: View>: View {
+        public let release: WhatsNewRelease
+        public let showsCloseButton: Bool
+        public let onContinue: () -> Void
+        private let icon: () -> Icon
+
+        public init(
+            release: WhatsNewRelease = WhatsNewCatalog.currentRelease(),
+            showsCloseButton: Bool = false,
+            onContinue: @escaping () -> Void,
+            @ViewBuilder icon: @escaping () -> Icon
+        ) {
+            self.release = release
+            self.showsCloseButton = showsCloseButton
+            self.onContinue = onContinue
+            self.icon = icon
+        }
+
+        public var body: some View {
+            WhatsNewMacBridge(release: release, onContinue: onContinue, icon: AnyView(icon()))
+                .frame(width: 480, height: 580)
+        }
+    }
+
+    private struct WhatsNewMacBridge: NSViewControllerRepresentable {
+        let release: WhatsNewRelease
+        let onContinue: () -> Void
+        let icon: AnyView
+
+        func makeNSViewController(context _: Context) -> WhatsNewMacViewController {
+            WhatsNewMacViewController(release: release, onContinue: onContinue, icon: icon)
+        }
+
+        func updateNSViewController(_: WhatsNewMacViewController, context _: Context) {}
+    }
+
+    @MainActor
+    private final class WhatsNewMacViewController: NSViewController {
+        private let release: WhatsNewRelease
+        private let onContinue: () -> Void
+        private let icon: AnyView
+
+        init(release: WhatsNewRelease, onContinue: @escaping () -> Void, icon: AnyView) {
+            self.release = release
+            self.onContinue = onContinue
+            self.icon = icon
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        override func loadView() {
+            let root = WhatsNewMacRootView(frame: NSRect(x: 0, y: 0, width: 480, height: 580))
+            root.wantsLayer = true
+            view = root
+
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.borderType = .noBorder
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+
+            let doc = WhatsNewFlippedView()
+            doc.translatesAutoresizingMaskIntoConstraints = false
+
+            let iconHost = NSHostingView(rootView: icon)
+            iconHost.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                iconHost.widthAnchor.constraint(equalToConstant: 56),
+                iconHost.heightAnchor.constraint(equalToConstant: 56),
+            ])
+
+            let titleLbl = NSTextField(wrappingLabelWithString: String(localized: "What’s New in Tamio"))
+            titleLbl.font = .systemFont(ofSize: 26, weight: .bold)
+            titleLbl.textColor = RXNativeColor.ink
+            titleLbl.alignment = .center
+
+            let pill = NSTextField(labelWithString: "  \(String(localized: "Version \(release.version)"))  ")
+            pill.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            pill.textColor = RXNativeColor.accent
+            pill.wantsLayer = true
+            pill.layer?.cornerRadius = 9
+            (view as? WhatsNewMacRootView)?.versionPill = pill
+
+            let header = NSStackView(views: [iconHost, titleLbl, pill])
+            header.orientation = .vertical
+            header.alignment = .centerX
+            header.spacing = 10
+
+            let list = NSStackView()
+            list.orientation = .vertical
+            list.alignment = .leading
+            list.spacing = 18
+            for feature in release.platformFeatures {
+                let row = makeFeatureRow(feature)
+                list.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+            }
+
+            let outer = NSStackView(views: [header, list])
+            outer.orientation = .vertical
+            outer.alignment = .centerX
+            outer.spacing = 24
+            outer.translatesAutoresizingMaskIntoConstraints = false
+            list.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
+
+            doc.addSubview(outer)
+            scroll.documentView = doc
+
+            let hairline = RXNativeHairlineView()
+            hairline.translatesAutoresizingMaskIntoConstraints = false
+
+            let linkBtn = NSButton(title: String(localized: "View Full Release Notes ↗"), target: self, action: #selector(openNotes))
+            linkBtn.isBordered = false
+            linkBtn.contentTintColor = RXNativeColor.accent
+            linkBtn.font = RXNativeFont.body
+
+            let contBtn = RXNativeButton(title: String(localized: "Continue"), style: .primary, target: self, action: #selector(continueTapped))
+            contBtn.keyEquivalent = "\r"
+
+            let footer = NSStackView(views: [linkBtn, NSView(), contBtn])
+            footer.orientation = .horizontal
+            footer.alignment = .centerY
+            footer.translatesAutoresizingMaskIntoConstraints = false
+
+            view.addSubview(scroll)
+            view.addSubview(hairline)
+            view.addSubview(footer)
+
+            NSLayoutConstraint.activate([
+                scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                scroll.topAnchor.constraint(equalTo: view.topAnchor),
+                scroll.bottomAnchor.constraint(equalTo: hairline.topAnchor),
+
+                doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+                doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+                doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+                doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+
+                outer.topAnchor.constraint(equalTo: doc.topAnchor, constant: 28),
+                outer.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -24),
+                outer.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 36),
+                outer.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -36),
+
+                hairline.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                hairline.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                hairline.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -14),
+
+                footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+                footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+                footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16),
+            ])
+        }
+
+        private func makeFeatureRow(_ feature: WhatsNewFeature) -> NSView {
+            let iv = NSImageView()
+            let base = NSImage(systemSymbolName: feature.symbol, accessibilityDescription: nil)
+            iv.image = base
+            iv.symbolConfiguration = NSImage.SymbolConfiguration.preferringHierarchical().applying(.init(pointSize: 22, weight: .regular))
+            iv.contentTintColor = NSColor(feature.tint)
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([iv.widthAnchor.constraint(equalToConstant: 36), iv.heightAnchor.constraint(equalToConstant: 36)])
+
+            let t = NSTextField(wrappingLabelWithString: feature.title)
+            t.font = .systemFont(ofSize: 14, weight: .semibold)
+            t.textColor = RXNativeColor.ink
+
+            let d = NSTextField(wrappingLabelWithString: feature.description)
+            d.font = .systemFont(ofSize: 12.5, weight: .regular)
+            d.textColor = RXNativeColor.inkSecondary
+
+            let text = NSStackView(views: [t, d])
+            text.orientation = .vertical
+            text.alignment = .leading
+            text.spacing = 3
+
+            let row = NSStackView(views: [iv, text])
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.spacing = 16
+            return row
+        }
+
+        @objc private func openNotes() {
+            NSWorkspace.shared.open(release.releaseNotesURL)
+        }
+
+        @objc private func continueTapped() {
+            onContinue()
+        }
+
+        override func cancelOperation(_: Any?) {
+            onContinue()
+        }
+    }
+
+    private final class WhatsNewMacRootView: NSView {
+        weak var versionPill: NSTextField? {
+            didSet { updateColors() }
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = RXNativeColor.surface.cgColor
+                versionPill?.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.12).cgColor
             }
         }
     }
-}
+
+    private final class WhatsNewFlippedView: NSView {
+        override var isFlipped: Bool { true }
+    }
+#endif

@@ -13,6 +13,26 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-29
+
+### Added
+- **Smart command history suggestions and autocomplete on macOS and iOS.** Tracks executed SSH commands per server in `CommandHistoryStore` with real-time prefix and fuzzy matching ranked by recency and frequency, an inline ghost preview and pooled suggestion popup with `Tab`/`Enter` completion on macOS, a compact touch suggestion strip above the keyboard bar on iOS, and a toggle in Session Settings.
+- **SecureCRT-style per-session terminal logging on macOS and iOS.** Adds `TerminalSessionLogger` backed by a serial background queue with streaming UTF-8-safe ANSI cleanup, customizable save directory (macOS default `~/Documents/Tamio Logs`, iOS `Documents/SessionLogs`), customizable filename templates (`{name}`, `{host}`, `{date}`, `{time}` with collision avoidance), optional auto-record on SSH connect, live pulsing red `REC` badges, macOS toolbar (`⌥⌘L`) / context menu / Finder reveal, and an iOS saved logs browser with Files access and Share Sheet export.
+- **Expanded localized macOS terminal right-click menu and live SSH encoding switching.** Adds Copy Command, Copy Current Line, Paste Selected Text (preserving the clipboard), a 7-color highlight dot bar, Highlight Text…, Clear Highlight, Find…, Search Online (Google / GitHub / Stack Overflow / DuckDuckGo), Clear Scrollback, Clear Screen, Select All, Previous/Next Command navigation, Send Ctrl+C / Ctrl+D, live `NSRemoteShell` channel encoding switching (`UTF-8`, `GB18030 / GBK`, `Big5`, `Shift-JIS`, `ISO-8859-1` with safe UTF-8/Latin-1 fallback), Session Log actions, Reconnect, and Reset.
+- **Minimalist layered vector app icon (`Resources/Tamio.icon`) with Light, Dark, and Tinted appearances.** Uses pure porcelain white (`#FFFFFF`) in Light mode and obsidian (`#11121A`) in Dark mode with closed-fill vector artwork compiled natively for macOS and iOS 26.
+- **Brand-tinted OS distribution thumbnail badges across Home, Servers, Inspector, and Monitor.** Adds `OSLogo.platformTintColor(for:)` across 12 Linux/BSD distributions on both macOS and iOS.
+
+### Changed
+- **Refreshed macOS and iOS UI with native AppKit/UIKit controls, motion, and soft progressive blur.** Upgrades Home cards across all four styles, Bento server cards, unified Mail-style category pickers, macOS 26-styled MCP hub with full-bleed scrolling, iOS 26 soft progressive blur navigation bars across 42 scrollable views (`applySoftTopEdgeEffect()`), iOS 18+ Zoom Transitions, and smooth animated numeric counters.
+- **Synced `TamioLogo.png` with the new minimalist vector icon** as a full-bleed `512×512` asset (`393 KB → 56 KB`) used in READMEs and iOS welcome/about/settings/update views.
+- **Optimized command suggestion typing latency.** Uses a pooled 8-row popup with arithmetic frame layout, cached fonts and caret geometry, pure `[UInt8]` ASCII matching fast paths, and UTF-8-boundary-safe trailing output slicing.
+
+### Fixed
+- **Improved SSH auth reliability on slow PAM / EulerOS servers and fixed terminal theme vs preview mismatches.** `NSRemoteShell` now checks advertised auth methods first, uses separate 15-second deadlines for `password` and `keyboard-interactive` instead of sharing one 8-second timer, and recognizes Chinese `密码`/`口令` and `passphrase` prompts. macOS frosted glass (`RXGlass`) now defaults to off and raises `terminalOpacity` from `0.3` to `0.82` when enabled, while `TamioTerminalAppearance` resolves active theme luminance so live sessions match the Settings preview.
+- **Fixed macOS Monitor Load card vertical stretching and Menu Bar popover clipping.** Decoupled the two-column dashboard layout with direct Auto Layout constraints, enforced required vertical hugging on monitor cards, collapsed overflowing Docker network interfaces behind a **Show all N interfaces** toggle (6 on Monitor, 4 in Menu Bar), stopped rebuilding `MonitorFactsNSView` on every 3-second tick, widened the Menu Bar popover to `408pt` with `sizingOptions = []`, and stacked compact throughput peak labels above their sparklines with no overlap or clipping.
+- **Fixed a macOS `NSTextField.updateConstraints` layout-cycle crash** in the terminal suggestion popup and inline ghost preview by constructing manually framed labels with `translatesAutoresizingMaskIntoConstraints = true`, `preferredMaxLayoutWidth = 0`, and cached width measurements.
+- **Fixed iOS modal sheet dismissal and reported UI issues** across Add Server sheets, dark-mode What's New text contrast, Home dashboard shadow stripes, and trend chart rendering.
+
 ## [0.11.0] - 2026-12-27
 
 ### Changed
