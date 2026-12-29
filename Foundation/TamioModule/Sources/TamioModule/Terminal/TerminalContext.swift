@@ -29,6 +29,23 @@ public extension TerminalSessionSurface {
     func setupCloseChain(_: @escaping () -> Void) {}
 }
 
+public struct TerminalPasswordPrompt: Identifiable, Sendable {
+    public let id = UUID()
+    public let host: String
+    public let port: String
+    public let username: String
+    public let detail: String?
+    public let canSaveToServer: Bool
+
+    public init(host: String, port: String, username: String, detail: String?, canSaveToServer: Bool) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.detail = detail
+        self.canSaveToServer = canSaveToServer
+    }
+}
+
 open class TerminalContext: ObservableObject, Identifiable, Equatable {
     public var id: UUID = .init()
 
@@ -75,12 +92,160 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
 
     /// The folder the shell last reported, when it reports one.
     @Published public private(set) var workingDirectory: String?
+    /// Shown when SSH authentication fails so the user can enter a password manually and retry.
+    @Published public var passwordPrompt: TerminalPasswordPrompt?
+    /// Current character encoding used for SSH channel decoding/encoding.
+    @Published public private(set) var textEncoding: String.Encoding = .utf8
+    /// Whether this SSH session is currently recording output to a log file.
+    @Published public private(set) var isLoggingSession = false
+    /// Active log file URL while recording, otherwise `nil`.
+    @Published public private(set) var currentLogURL: URL?
+    /// Most recent log file URL recorded during this session (for quick reveal/share after stopping).
+    @Published public private(set) var lastSessionLogURL: URL?
+    /// Optional callback notified as the user types a shell command line (used by history suggestions).
+    public var onCommandInputChanged: ((String) -> Void)?
+    private var manualPasswordOverride: String?
+    private let commandTracker = CommandInputTracker()
+    private let sessionLogger = TerminalSessionLogger()
     private let metadataLock = NSLock()
     private var directoryReader = WorkingDirectoryReader()
     private var promptStateReader = PromptStateReader()
     private var isAtIdlePrompt = false
     private var hasTypedSincePrompt = false
     private let directoryHookToken = UUID()
+
+    public var historyScopeKey: String {
+        switch remoteType {
+        case .machine:
+            return machine.id.uuidString
+        case .command:
+            return "cmd:\(machine.remoteAddress):\(machine.remotePort)"
+        case .local:
+            return "local"
+        }
+    }
+
+    public func updateTextEncoding(_ encoding: String.Encoding) {
+        textEncoding = encoding
+        existingShell?.updateTextEncoding(encoding.rawValue)
+    }
+
+    public func replaceTrackedCommandLine(_ command: String) {
+        commandTracker.replaceCurrentLine(command)
+        onMainThread { [weak self] in
+            self?.onCommandInputChanged?(command)
+        }
+    }
+
+    private var sessionLogDisplayName: String {
+        switch remoteType {
+        case .machine:
+            machine.name
+        case .command:
+            command?.remoteAddress ?? navigationTitle
+        case .local:
+            String(localized: "This Mac")
+        }
+    }
+
+    private var sessionLogHost: String {
+        switch remoteType {
+        case .machine:
+            machine.remoteAddress
+        case .command:
+            command?.remoteAddress ?? ""
+        case .local:
+            ""
+        }
+    }
+
+    @discardableResult
+    public func startSessionLog() throws -> URL {
+        guard remoteType != .local else {
+            throw TerminalSessionLogError.unsupportedLocalSession
+        }
+        sessionLogger.onUnexpectedStop = { [weak self] stoppedURL, _ in
+            onMainThread {
+                guard let self else { return }
+                self.isLoggingSession = false
+                self.currentLogURL = nil
+                if let stoppedURL { self.lastSessionLogURL = stoppedURL }
+            }
+        }
+        let url = try sessionLogger.start(name: sessionLogDisplayName, host: sessionLogHost)
+        onMainThread { [weak self] in
+            guard let self else { return }
+            self.isLoggingSession = true
+            self.currentLogURL = url
+            self.lastSessionLogURL = url
+        }
+        return url
+    }
+
+    public func stopSessionLog() {
+        guard let stopped = sessionLogger.stop() else { return }
+        onMainThread { [weak self] in
+            guard let self else { return }
+            self.isLoggingSession = false
+            self.currentLogURL = nil
+            self.lastSessionLogURL = stopped
+        }
+    }
+
+    @discardableResult
+    public func toggleSessionLog() throws -> URL? {
+        if isLoggingSession || sessionLogger.isLogging {
+            stopSessionLog()
+            return nil
+        }
+        return try startSessionLog()
+    }
+
+    public func dismissPasswordPrompt() {
+        manualPasswordOverride = nil
+        passwordPrompt = nil
+    }
+
+    public func submitManualPassword(_ password: String, saveToServer: Bool) {
+        let user = machine.loginUsername(with: nil)
+        passwordPrompt = nil
+        manualPasswordOverride = password
+        closedByUser = false
+        if saveToServer, remoteType == .machine {
+            onMainThread { [weak self] in
+                guard let self else { return }
+                var record = TamioStore.shared.machineGroup[self.machine.id]
+                guard record.isNotPlaceholder() else { return }
+                if let raw = record.associatedIdentity,
+                   let id = UUID(uuidString: raw),
+                   TamioStore.shared.identityGroup.identities.contains(where: { $0.id == id })
+                {
+                    var identity = TamioStore.shared.identityGroup[id]
+                    if identity.isPrivate && identity.privateKey.isEmpty && !identity.usesAgent {
+                        identity.password = password
+                        TamioStore.shared.identityGroup[id] = identity
+                    } else {
+                        var privateIdentity = RDIdentity(username: user, password: password, authenticAutomatically: false)
+                        privateIdentity.name = record.name
+                        privateIdentity.isPrivate = true
+                        TamioStore.shared.identityGroup.insert(privateIdentity)
+                        record.associatedIdentity = privateIdentity.id.uuidString
+                    }
+                } else {
+                    var privateIdentity = RDIdentity(username: user, password: password, authenticAutomatically: false)
+                    privateIdentity.name = record.name
+                    privateIdentity.isPrivate = true
+                    TamioStore.shared.identityGroup.insert(privateIdentity)
+                    record.associatedIdentity = privateIdentity.id.uuidString
+                }
+                record.signsInWithoutCredentials = false
+                TamioStore.shared.machineGroup[self.machine.id] = record
+            }
+        }
+        Self.queue.async { [weak self] in
+            self?.processBootstrap()
+        }
+    }
 
     private var title: String = "" {
         didSet {
@@ -198,6 +363,17 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
         bufferAccessLock.lock()
         _dataBuffer += str
         bufferAccessLock.unlock()
+        if remoteType != .local {
+            let tracked = commandTracker.observeInput(str)
+            if let completed = tracked.completed, CommandHistoryStore.isEnabled {
+                CommandHistoryStore.shared.record(completed, for: historyScopeKey)
+            }
+            let current = tracked.currentLine
+            onMainThread { [weak self] in
+                guard let self else { return }
+                self.onCommandInputChanged?(current)
+            }
+        }
         if str.contains("\r") || str.contains("\n") {
             onMainThread { [weak self] in
                 self?.isAtIdlePrompt = false
@@ -291,7 +467,9 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
     }
 
     public func putInformation(_ str: String) {
-        surface.write(str + "\r\n")
+        let line = str + "\r\n"
+        surface.write(line)
+        sessionLogger.append(line)
     }
 
     public func processBootstrap() {
@@ -311,6 +489,8 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
         }
 
         setupShellData()
+        shell.textEncoding = textEncoding.rawValue
+        commandTracker.reset()
 
         debugPrint("\(self) \(#function) \(machine.id)")
         putInformation(String(localized: "[*] Creating Connection"))
@@ -330,7 +510,15 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
         }
 
         let identity: RDIdentity?
-        if machine.associatedIdentity != nil, !machine.signsInWithoutCredentials {
+        let overridePassword = manualPasswordOverride
+        manualPasswordOverride = nil
+        if let overridePassword {
+            identity = RDIdentity(
+                username: machine.loginUsername(with: nil),
+                password: overridePassword,
+                authenticAutomatically: false
+            )
+        } else if machine.associatedIdentity != nil, !machine.signsInWithoutCredentials {
             guard let resolved = TamioStore.shared.workerAssociatedIdentity(for: machine) else {
                 putInformation(String(localized: "Malformed machine or identity data"))
                 return
@@ -342,7 +530,7 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
 
         let result = shell.connectAndAuthenticate(
             identity: identity,
-            autoIdentities: TamioStore.shared.workerIdentitiesForAutoAuth,
+            autoIdentities: overridePassword == nil ? TamioStore.shared.workerIdentitiesForAutoAuth : [],
             for: machine
         ) { [self] hintText in
             putInformation(hintText)
@@ -362,17 +550,31 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
             return
         case .authenticateFailed:
             ending = .authFailed
+            let detail = shell.getLastError()
             if machine.signsInWithoutCredentials {
                 putInformation(String(localized: "The server did not let \(machine.loginUsername(with: nil)) in without a password or key."))
-                if let wanted = shell.getLastError() {
-                    putInformation(wanted)
+                if let detail, !detail.isEmpty {
+                    putInformation(detail)
                 }
             } else {
                 putInformation(String(localized: "Failed to authenticate connection"))
-                if let detail = shell.getLastError(), !detail.isEmpty {
+                if let detail, !detail.isEmpty {
                     putInformation(detail.replacingOccurrences(of: "\n", with: "\r\n"))
                 }
                 putInformation(String(localized: "Did you forget to add identity or enable auto authentication?"))
+            }
+            if remoteType != .local, !closedByUser {
+                let prompt = TerminalPasswordPrompt(
+                    host: machine.remoteAddress,
+                    port: machine.remotePort,
+                    username: machine.loginUsername(with: identity),
+                    detail: detail?.isEmpty == false ? detail : nil,
+                    canSaveToServer: remoteType == .machine
+                )
+                onMainThread { [weak self] in
+                    guard let self, !self.closedByUser else { return }
+                    self.passwordPrompt = prompt
+                }
             }
             return
         }
@@ -403,6 +605,9 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
             // opened for, are typed once the shell is there, as if the user
             // had typed them.
             onMainThread {
+                if let self, self.remoteType != .local, SessionLogSettings.autoStart, !self.sessionLogger.isLogging {
+                    _ = try? self.startSessionLog()
+                }
                 if let self, self.remoteType == .machine {
                     let token = self.directoryHookToken
                     let machineID = self.machine.id
@@ -445,6 +650,7 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
             // when OSC 7 / OSC 133 shell metadata actually changes.
             guard let self else { return }
             surface.write(output)
+            sessionLogger.append(output)
             processOutputMetadata(output)
         } withContinuationHandler: { [weak self] in
             self?.continueDecision ?? false
@@ -481,6 +687,9 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
     }
 
     private func processOutputMetadata(_ output: String) {
+        if remoteType != .local {
+            commandTracker.observeOutput(output)
+        }
         metadataLock.lock()
         let promptReady = promptStateReader.read(output)
         let path = directoryReader.read(output)
@@ -502,6 +711,7 @@ open class TerminalContext: ObservableObject, Identifiable, Equatable {
     }
 
     public func processShutdown(exitFromShell: Bool = false) {
+        stopSessionLog()
         if remoteType == .machine {
             let token = directoryHookToken
             let machineID = machine.id
