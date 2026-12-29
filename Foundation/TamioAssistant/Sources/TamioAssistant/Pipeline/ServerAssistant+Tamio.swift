@@ -239,7 +239,7 @@ public extension AssistantManager {
         updateMetadata(conversationID) { conv in
             conv.targetScope = clean
         }
-        activeSession.resetOnDeviceContext()
+        sessionIfLoaded(for: conversationID)?.resetOnDeviceContext()
     }
 
     func sanitizedScope(_ scope: AssistantTargetScope) -> AssistantTargetScope {
@@ -281,6 +281,29 @@ public extension AssistantManager {
             meta["targetScope"] = scope.encodedJSONValue()
         }
         return createNewConversation(pinnedSkills: nil, customMetadata: meta, select: select)
+    }
+
+    /// Returns an isolated conversation bound to a specific terminal context,
+    /// reusing `existingID` only when it still exists and `forceNew` is false.
+    @discardableResult
+    func ensureTerminalConversation(
+        existingID: UUID?,
+        targetScope: AssistantTargetScope,
+        terminalSessionID: UUID,
+        forceNew: Bool = false
+    ) -> AssistantConversation {
+        if !forceNew, let existingID, let existing = conversation(id: existingID) {
+            selectConversation(existing.id)
+            return existing
+        }
+        let scope = sanitizedScope(targetScope)
+        var meta: [String: AssistantJSONValue] = [
+            "terminalSessionID": .string(terminalSessionID.uuidString),
+        ]
+        if scope != .all {
+            meta["targetScope"] = scope.encodedJSONValue()
+        }
+        return createNewConversation(pinnedSkills: nil, customMetadata: meta, select: true)
     }
 
     // MARK: - Dynamic Host Context

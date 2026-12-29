@@ -192,9 +192,31 @@ struct MacTerminalAIPanel: View {
     @State private var autoAttachScreenContext = true
     @State private var showTemplatesSheet = false
     @State private var toastMessage: String?
+    @State private var copilotConversationID: UUID?
     @Namespace private var zoomNamespace
 
-    private var session: ConversationSession { assistant.activeSession }
+    private var scopedTarget: AssistantTargetScope {
+        (context.remoteType == .machine && context.machine.isNotPlaceholder())
+            ? .hosts([context.machine.id])
+            : .all
+    }
+
+    private var effectiveConversationID: UUID? {
+        if let id = copilotConversationID, assistant.conversation(id: id) != nil {
+            return id
+        }
+        if let id = context.copilotConversationID, assistant.conversation(id: id) != nil {
+            return id
+        }
+        return nil
+    }
+
+    private var session: ConversationSession {
+        if let id = effectiveConversationID {
+            return assistant.session(for: id)
+        }
+        return assistant.activeSession
+    }
 
     private var isCompactLayout: Bool {
         presentation == .docked && !isExpanded && availableWidth < 500
@@ -255,6 +277,7 @@ struct MacTerminalAIPanel: View {
                             pendingAttachments = attachments
                         }
                     )
+                    .id(session.conversationID)
                     .layoutPriority(-1)
                 }
 
@@ -279,6 +302,7 @@ struct MacTerminalAIPanel: View {
                         sendPrompt(text, explicitAttachments: attachments)
                     }
                 )
+                .id(session.conversationID)
                 .frame(maxWidth: presentation == .floating ? 820 : .infinity)
                 .padding(isCompactLayout ? 10 : 14)
                 .frame(maxWidth: .infinity)
@@ -308,9 +332,13 @@ struct MacTerminalAIPanel: View {
         .onAppear {
             bridge.install()
             bridge.inlineApprovalActive = true
-            if context.remoteType == .machine, context.machine.isNotPlaceholder() {
-                assistant.targetScope = .hosts([context.machine.id])
-            }
+            ensureScopedConversation(forceNew: false)
+        }
+        .onChange(of: context.id) { _, _ in
+            inputText = ""
+            pendingAttachments = []
+            copilotConversationID = nil
+            ensureScopedConversation(forceNew: false)
         }
         .sheet(isPresented: $showTemplatesSheet) {
             AssistantChatTemplatesSheet(assistant: assistant) { template in
@@ -324,9 +352,10 @@ struct MacTerminalAIPanel: View {
     // MARK: - Header & Controls (Pure AppKit)
 
     private var panelHeader: some View {
-        let selection = assistant.effectiveSelection(for: assistant.activeConversationID)
+        let headerConversationID = effectiveConversationID ?? assistant.activeConversationID
+        let selection = assistant.effectiveSelection(for: headerConversationID)
         let iconSource = MacAIProviderIconSource.from(selection: selection, store: providerStore)
-        let model = assistant.activeModelLabel()
+        let model = assistant.activeModelLabel(for: headerConversationID)
         let subtitle: String = {
             if presentation == .floating || isExpanded {
                 return model.isEmpty ? context.displayName : "\(context.displayName) · \(model)"
@@ -442,18 +471,32 @@ struct MacTerminalAIPanel: View {
         flashToast(String(localized: "Saved to Snippets"))
     }
 
+    private func ensureScopedConversation(forceNew: Bool) {
+        let conv = assistant.ensureTerminalConversation(
+            existingID: forceNew ? nil : context.copilotConversationID,
+            targetScope: scopedTarget,
+            terminalSessionID: context.id,
+            forceNew: forceNew
+        )
+        context.copilotConversationID = conv.id
+        copilotConversationID = conv.id
+    }
+
     private func createScopedNewConversation() {
-        let scope: AssistantTargetScope = (context.remoteType == .machine && context.machine.isNotPlaceholder())
-            ? .hosts([context.machine.id])
-            : .all
-        assistant.createNewConversation(targetScope: scope)
+        inputText = ""
+        pendingAttachments = []
+        ensureScopedConversation(forceNew: true)
     }
 
     private func createConversationFromTemplate(_ template: AssistantChatTemplate) {
+        inputText = ""
+        pendingAttachments = []
         let conv = assistant.createConversation(from: template)
         if context.remoteType == .machine, context.machine.isNotPlaceholder() {
             assistant.setTargetScope(.hosts([context.machine.id]), for: conv.id)
         }
+        context.copilotConversationID = conv.id
+        copilotConversationID = conv.id
     }
 
     private func flashToast(_ message: String) {

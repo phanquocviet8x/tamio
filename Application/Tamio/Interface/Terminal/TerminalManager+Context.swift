@@ -47,6 +47,8 @@ extension TerminalManager {
     final class Context: TamioModule.TerminalContext {
         private let surfaceBridge: TerminalSurfaceBridge
         var termInterface: TamioTerminalView { surfaceBridge.termInterface }
+        /// Keeps SSH AI Copilot isolated per terminal across panel toggles and pop-out/dock-back.
+        var copilotConversationID: UUID?
 
         init(machine: RDMachine) {
             surfaceBridge = TerminalSurfaceBridge()

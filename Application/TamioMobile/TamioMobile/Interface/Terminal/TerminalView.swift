@@ -139,12 +139,18 @@ struct TerminalView: View {
             }
         }
         .sheet(isPresented: $showsAICopilot) {
+            let targetContext = activeContext
             TerminalAICopilotSheet(
-                machine: activeContext.remoteType == .machine && activeContext.machine.isNotPlaceholder() ? activeContext.machine : nil,
-                terminalTitle: activeContext.remoteType == .machine ? activeContext.machine.name : activeContext.navigationTitle,
-                terminal: activeContext.termInterface
+                terminalID: targetContext.id,
+                existingConversationID: targetContext.copilotConversationID,
+                machine: targetContext.remoteType == .machine && targetContext.machine.isNotPlaceholder() ? targetContext.machine : nil,
+                terminalTitle: targetContext.remoteType == .machine ? targetContext.machine.name : targetContext.navigationTitle,
+                terminal: targetContext.termInterface,
+                onConversationChanged: { [weak targetContext] id in
+                    targetContext?.copilotConversationID = id
+                }
             ) { command, run in
-                activeContext.termInterface.sendInputText(run ? command + "\n" : command)
+                targetContext.termInterface.sendInputText(run ? command + "\n" : command)
             }
         }
         .onAppear {

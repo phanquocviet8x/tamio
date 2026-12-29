@@ -13,6 +13,9 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Fixed
+- **Isolated SSH AI Copilot conversations per terminal on macOS and iOS.** Opening AI Copilot no longer rewrites the global active conversation's server scope to the current host; each terminal keeps its own `copilotConversationID` across reopening, server switching, and macOS pop-out/dock-back. Fixed iOS `TerminalAICopilotSheet` failing to remount its hosted transcript and composer after creating a new or templated conversation, cleared drafts on session switches, and scoped `setTargetScope`'s on-device context reset to the target conversation.
+
 ## [1.0.1] - 2026-12-29
 
 ### Added

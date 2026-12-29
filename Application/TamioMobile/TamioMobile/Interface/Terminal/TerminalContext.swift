@@ -52,6 +52,8 @@ final class TerminalContext: TamioModule.TerminalContext {
 
     private let surfaceBridge = TerminalSurfaceBridge()
     var termInterface: TamioTerminalView { surfaceBridge.termInterface }
+    /// Keeps SSH AI Copilot isolated per terminal tab and server.
+    var copilotConversationID: UUID?
 
     /// Mirrors iGhostVT's `SessionStatusOverlay` states so slow connections or
     /// shells show a clear Liquid Glass pill instead of a blank black screen.

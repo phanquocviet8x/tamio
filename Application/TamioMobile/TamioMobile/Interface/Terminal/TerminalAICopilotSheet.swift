@@ -20,18 +20,24 @@ import TamioTerminal
 import UIKit
 
 struct TerminalAICopilotSheet: View {
+    let terminalID: UUID
+    let existingConversationID: UUID?
     let machine: RDMachine?
     let terminalTitle: String
     let terminal: TamioTerminalView
+    let onConversationChanged: (UUID) -> Void
     let onInject: (String, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         TerminalAICopilotBridge(
+            terminalID: terminalID,
+            existingConversationID: existingConversationID,
             machine: machine,
             terminalTitle: terminalTitle,
             terminal: terminal,
+            onConversationChanged: onConversationChanged,
             onInject: onInject,
             onClose: { dismiss() }
         )
@@ -43,17 +49,23 @@ struct TerminalAICopilotSheet: View {
 }
 
 private struct TerminalAICopilotBridge: UIViewControllerRepresentable {
+    let terminalID: UUID
+    let existingConversationID: UUID?
     let machine: RDMachine?
     let terminalTitle: String
     let terminal: TamioTerminalView
+    let onConversationChanged: (UUID) -> Void
     let onInject: (String, Bool) -> Void
     let onClose: () -> Void
 
     func makeUIViewController(context _: Context) -> UINavigationController {
         let vc = TerminalAICopilotViewController(
+            terminalID: terminalID,
+            existingConversationID: existingConversationID,
             machine: machine,
             terminalTitle: terminalTitle,
             terminal: terminal,
+            onConversationChanged: onConversationChanged,
             onInject: onInject,
             onClose: onClose
         )
@@ -71,9 +83,13 @@ private final class CopilotDraftState: ObservableObject {
 
 @MainActor
 final class TerminalAICopilotViewController: UIViewController {
+    private let terminalID: UUID
+    private var copilotConversationID: UUID?
+    private var mountedConversationID: UUID?
     private let machine: RDMachine?
     private let terminalTitle: String
     private let terminal: TamioTerminalView
+    private let onConversationChanged: (UUID) -> Void
     private let onInject: (String, Bool) -> Void
     private let onClose: () -> Void
 
@@ -98,15 +114,21 @@ final class TerminalAICopilotViewController: UIViewController {
     private var composerHost: UIHostingController<AnyView>?
 
     init(
+        terminalID: UUID,
+        existingConversationID: UUID?,
         machine: RDMachine?,
         terminalTitle: String,
         terminal: TamioTerminalView,
+        onConversationChanged: @escaping (UUID) -> Void,
         onInject: @escaping (String, Bool) -> Void,
         onClose: @escaping () -> Void
     ) {
+        self.terminalID = terminalID
+        copilotConversationID = existingConversationID
         self.machine = machine
         self.terminalTitle = terminalTitle
         self.terminal = terminal
+        self.onConversationChanged = onConversationChanged
         self.onInject = onInject
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
@@ -115,7 +137,19 @@ final class TerminalAICopilotViewController: UIViewController {
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
 
-    private var session: ConversationSession { assistant.activeSession }
+    private var scopedTarget: AssistantTargetScope {
+        if let machine, machine.isNotPlaceholder() {
+            return .hosts([machine.id])
+        }
+        return .all
+    }
+
+    private var session: ConversationSession {
+        if let copilotConversationID {
+            return assistant.session(for: copilotConversationID)
+        }
+        return assistant.activeSession
+    }
 
     private var hasContent: Bool {
         session.hasVisibleMessages
@@ -128,18 +162,36 @@ final class TerminalAICopilotViewController: UIViewController {
         view.backgroundColor = .systemGroupedBackground
         title = String(localized: "SSH AI Copilot")
 
+        bridge.inlineApprovalActive = true
+        ensureScopedConversation(forceNew: false)
+
         setupNavBar()
         setupNotReadyView()
         setupReadyStack()
         setupToast()
 
-        bridge.inlineApprovalActive = true
-        if let machine, machine.isNotPlaceholder() {
-            assistant.targetScope = .hosts([machine.id])
-        }
-
         syncState()
         startStateObserver()
+    }
+
+    private func ensureScopedConversation(forceNew: Bool) {
+        let conv = assistant.ensureTerminalConversation(
+            existingID: forceNew ? nil : copilotConversationID,
+            targetScope: scopedTarget,
+            terminalSessionID: terminalID,
+            forceNew: forceNew
+        )
+        copilotConversationID = conv.id
+        onConversationChanged(conv.id)
+    }
+
+    private func activateConversation(_ conv: AssistantConversation) {
+        draft.inputText = ""
+        draft.pendingAttachments = []
+        copilotConversationID = conv.id
+        onConversationChanged(conv.id)
+        mountHostedViews()
+        syncState()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -176,7 +228,7 @@ final class TerminalAICopilotViewController: UIViewController {
                     if let machine = self.machine, machine.isNotPlaceholder() {
                         self.assistant.setTargetScope(.hosts([machine.id]), for: conv.id)
                     }
-                    self.syncState()
+                    self.activateConversation(conv)
                 }
             }
             children.append(UIMenu(title: String(localized: "Templates"), children: tmplActions))
@@ -190,7 +242,10 @@ final class TerminalAICopilotViewController: UIViewController {
     }
 
     private func createNewConversation() {
-        assistant.createNewConversation(targetScope: machine.map { .hosts([$0.id]) } ?? .all)
+        draft.inputText = ""
+        draft.pendingAttachments = []
+        ensureScopedConversation(forceNew: true)
+        mountHostedViews()
         syncState()
     }
 
@@ -201,7 +256,7 @@ final class TerminalAICopilotViewController: UIViewController {
             if let machine = self.machine, machine.isNotPlaceholder() {
                 self.assistant.setTargetScope(.hosts([machine.id]), for: conv.id)
             }
-            self.syncState()
+            self.activateConversation(conv)
         }
         .tamioAssistantTheme()
         present(UIHostingController(rootView: root), animated: true)
@@ -431,10 +486,14 @@ final class TerminalAICopilotViewController: UIViewController {
     }
 
     private func mountHostedViews() {
+        let currentSession = session
+        let currentID = currentSession.conversationID
+        mountedConversationID = currentID
+
         let transcriptRoot = AnyView(
             CopilotTranscriptHost(
                 assistant: assistant,
-                session: session,
+                session: currentSession,
                 defaultExpand: assistant.inlineActivityStepsEnabled,
                 onInsert: { [weak self] cmd in
                     self?.onInject(cmd, false)
@@ -455,6 +514,7 @@ final class TerminalAICopilotViewController: UIViewController {
                     self?.draft.pendingAttachments = atts
                 }
             )
+            .id(currentID)
             .tamioAssistantTheme()
         )
         if let transcriptHost {
@@ -469,7 +529,7 @@ final class TerminalAICopilotViewController: UIViewController {
         let composerRoot = AnyView(
             CopilotComposerHost(
                 assistant: assistant,
-                session: session,
+                session: currentSession,
                 draft: draft,
                 onAttachSnapshot: { [weak self] in
                     guard let self else { return }
@@ -485,6 +545,7 @@ final class TerminalAICopilotViewController: UIViewController {
                     self?.sendPrompt(text, explicitAttachments: atts)
                 }
             )
+            .id(currentID)
             .tamioAssistantTheme()
         )
         if let composerHost {
@@ -543,6 +604,9 @@ final class TerminalAICopilotViewController: UIViewController {
         notReadyView.isHidden = ready
         readyStack.isHidden = !ready
         guard ready else { return }
+        if mountedConversationID != session.conversationID {
+            mountHostedViews()
+        }
         let content = hasContent
         emptyScroll.isHidden = content
         transcriptContainer.isHidden = !content
