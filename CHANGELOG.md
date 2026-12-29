@@ -13,6 +13,9 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Changed
+- **Upgraded iOS SSH AI Copilot context header controls to iOS 26 Liquid Glass.** Replaced flat host chip and toggle buttons with an `RXGlassSurfaceView` capsule for the active terminal title and native `.glass()` / `.prominentGlass()` toggle pills grouped inside `RXGlassContainerView` with haptic feedback and cross-dissolve transitions (gracefully falling back to `.filled()` / `.tinted()` capsules on iOS 17–25).
+
 ### Fixed
 - **Fixed iOS SSH AI Copilot header bar still stretching vertically in v1.0.2/v1.0.3 and unified its background with the sheet.** Raised the compact hugging constraints on `headerBar` and `liveStrip` from priority `200` to `900`, set `emptyScroll` and `transcriptHost` (`sizingOptions = []`) to vertical priority `50`, removed the competing `composerHug` constraint so the header always stays `44pt` tall, and made `headerBar` transparent with a hairline divider so the navigation bar, context header, and body share one seamless surface in Light and Dark mode.
 

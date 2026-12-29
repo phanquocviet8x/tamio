@@ -310,10 +310,11 @@ final class TerminalAICopilotViewController: UIViewController {
         let headerBar = UIView()
         headerBar.backgroundColor = .clear
         headerBar.translatesAutoresizingMaskIntoConstraints = false
-        let chip = UIView()
-        chip.backgroundColor = UIColor.tintColor.withAlphaComponent(0.12)
-        chip.layer.cornerRadius = 11
-        let termIcon = UIImageView(image: UIImage(systemName: "terminal.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
+
+        let chip = RXGlassSurfaceView(style: .regular, cornerRadius: 15, interactive: false)
+        chip.isCapsule = true
+        chip.translatesAutoresizingMaskIntoConstraints = false
+        let termIcon = UIImageView(image: UIImage(systemName: "terminal.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)))
         termIcon.tintColor = .tintColor
         termIcon.contentMode = .scaleAspectFit
         termIcon.setContentHuggingPriority(.required, for: .horizontal)
@@ -330,27 +331,30 @@ final class TerminalAICopilotViewController: UIViewController {
         chipRow.alignment = .center
         chipRow.spacing = 5
         chipRow.translatesAutoresizingMaskIntoConstraints = false
-        chip.addSubview(chipRow)
+        chip.contentView.addSubview(chipRow)
         chip.setContentHuggingPriority(.required, for: .vertical)
         chip.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
-            chipRow.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 8),
-            chipRow.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -8),
-            chipRow.topAnchor.constraint(equalTo: chip.topAnchor, constant: 4),
-            chipRow.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -4),
+            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            chipRow.leadingAnchor.constraint(equalTo: chip.contentView.leadingAnchor, constant: 11),
+            chipRow.trailingAnchor.constraint(equalTo: chip.contentView.trailingAnchor, constant: -11),
+            chipRow.topAnchor.constraint(equalTo: chip.contentView.topAnchor, constant: 6),
+            chipRow.bottomAnchor.constraint(equalTo: chip.contentView.bottomAnchor, constant: -6),
         ])
 
         sshOpsBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            HapticsPreference.impact()
             self.assistant.inlineActivityStepsEnabled.toggle()
-            self.refreshToggles()
+            self.refreshToggles(animated: true)
             self.mountHostedViews()
         }, for: .touchUpInside)
 
         screenCtxBtn.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            HapticsPreference.impact()
             self.autoAttachScreenContext.toggle()
-            self.refreshToggles()
+            self.refreshToggles(animated: true)
         }, for: .touchUpInside)
 
         let spacer = UIView()
@@ -367,7 +371,26 @@ final class TerminalAICopilotViewController: UIViewController {
         screenCtxBtn.setContentHuggingPriority(.required, for: .vertical)
         screenCtxBtn.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        let headerRow = UIStackView(arrangedSubviews: [chip, spacer, sshOpsBtn, screenCtxBtn])
+        let toggleGroup = RXGlassContainerView(spacing: 6)
+        toggleGroup.translatesAutoresizingMaskIntoConstraints = false
+        toggleGroup.setContentHuggingPriority(.required, for: .horizontal)
+        toggleGroup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        toggleGroup.setContentHuggingPriority(.required, for: .vertical)
+        toggleGroup.setContentCompressionResistancePriority(.required, for: .vertical)
+        let toggleStack = UIStackView(arrangedSubviews: [sshOpsBtn, screenCtxBtn])
+        toggleStack.axis = .horizontal
+        toggleStack.alignment = .center
+        toggleStack.spacing = 6
+        toggleStack.translatesAutoresizingMaskIntoConstraints = false
+        toggleGroup.contentView.addSubview(toggleStack)
+        NSLayoutConstraint.activate([
+            toggleStack.leadingAnchor.constraint(equalTo: toggleGroup.contentView.leadingAnchor),
+            toggleStack.trailingAnchor.constraint(equalTo: toggleGroup.contentView.trailingAnchor),
+            toggleStack.topAnchor.constraint(equalTo: toggleGroup.contentView.topAnchor),
+            toggleStack.bottomAnchor.constraint(equalTo: toggleGroup.contentView.bottomAnchor),
+        ])
+
+        let headerRow = UIStackView(arrangedSubviews: [chip, spacer, toggleGroup])
         headerRow.axis = .horizontal
         headerRow.alignment = .center
         headerRow.spacing = 8
@@ -380,12 +403,12 @@ final class TerminalAICopilotViewController: UIViewController {
         NSLayoutConstraint.activate([
             headerRow.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 14),
             headerRow.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -14),
-            headerRow.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 8),
-            headerRow.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -8),
+            headerRow.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 6),
+            headerRow.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -10),
         ])
 
         let sep = UIView()
-        sep.backgroundColor = RXNativeColor.hairline
+        sep.backgroundColor = RXNativeColor.hairline.withAlphaComponent(0.55)
         sep.translatesAutoresizingMaskIntoConstraints = false
 
         setupEmptyQuickActions()
@@ -456,20 +479,53 @@ final class TerminalAICopilotViewController: UIViewController {
         mountHostedViews()
     }
 
-    private func refreshToggles() {
-        applyToggleStyle(sshOpsBtn, title: String(localized: "SSH Ops"), icon: "list.bullet.indent", on: assistant.inlineActivityStepsEnabled)
-        applyToggleStyle(screenCtxBtn, title: String(localized: "Screen Context"), icon: "text.viewfinder", on: autoAttachScreenContext)
+    private func refreshToggles(animated: Bool = false) {
+        let apply = {
+            self.applyToggleStyle(self.sshOpsBtn, title: String(localized: "SSH Ops"), icon: "list.bullet.indent", on: self.assistant.inlineActivityStepsEnabled)
+            self.applyToggleStyle(self.screenCtxBtn, title: String(localized: "Screen Context"), icon: "text.viewfinder", on: self.autoAttachScreenContext)
+        }
+        if animated {
+            UIView.transition(with: sshOpsBtn, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.applyToggleStyle(self.sshOpsBtn, title: String(localized: "SSH Ops"), icon: "list.bullet.indent", on: self.assistant.inlineActivityStepsEnabled)
+            }
+            UIView.transition(with: screenCtxBtn, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.applyToggleStyle(self.screenCtxBtn, title: String(localized: "Screen Context"), icon: "text.viewfinder", on: self.autoAttachScreenContext)
+            }
+        } else {
+            apply()
+        }
     }
 
     private func applyToggleStyle(_ btn: UIButton, title: String, icon: String, on: Bool) {
-        var cfg = UIButton.Configuration.filled()
+        var cfg: UIButton.Configuration
+        if #available(iOS 26.0, *) {
+            cfg = on ? .prominentGlass() : .glass()
+        } else {
+            cfg = on ? .filled() : .tinted()
+        }
         cfg.title = title
-        cfg.image = UIImage(systemName: icon)
-        cfg.imagePadding = 4
-        cfg.buttonSize = .mini
+        cfg.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        cfg.imagePadding = 5
+        cfg.buttonSize = .small
         cfg.cornerStyle = .capsule
-        cfg.baseBackgroundColor = on ? .tintColor : .tertiarySystemFill
-        cfg.baseForegroundColor = on ? .white : .secondaryLabel
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 11)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 12, weight: .semibold)
+            return out
+        }
+        if on {
+            cfg.baseBackgroundColor = .tintColor
+            cfg.baseForegroundColor = .white
+        } else {
+            if #available(iOS 26.0, *) {
+                cfg.baseBackgroundColor = nil
+                cfg.baseForegroundColor = .label
+            } else {
+                cfg.baseBackgroundColor = .tertiarySystemFill
+                cfg.baseForegroundColor = .secondaryLabel
+            }
+        }
         btn.configuration = cfg
     }
 
