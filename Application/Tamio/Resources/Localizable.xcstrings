@@ -82441,6 +82441,74 @@
           }
         }
       }
+    },
+    "Isolated AI Copilot Session per Terminal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isolated AI Copilot Session per Terminal"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH AI アシスタントのターミナル別独立セッション"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널별 독립 SSH AI 어시스턴트 세션"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH AI 助手按终端独立会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH AI 助手依終端機獨立工作階段"
+          }
+        }
+      }
+    },
+    "Each SSH terminal now maintains its own isolated AI Copilot conversation scoped to that host across reopening, server switching, and macOS pop-out/dock-back. Fixed iOS Copilot reusing stale views after starting a new or templated conversation, and cleared drafts when switching sessions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each SSH terminal now maintains its own isolated AI Copilot conversation scoped to that host across reopening, server switching, and macOS pop-out/dock-back. Fixed iOS Copilot reusing stale views after starting a new or templated conversation, and cleared drafts when switching sessions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各 SSH ターミナルが対象ホストに紐づいた独立した AI コパイロット会話を保持するようになりました。再表示やサーバー切り替え、macOS のポップアウト/ドック復帰でも混在しません。iOS で新規またはテンプレート会話を作成した後に古い画面が残る不具合を修正し、切り替え時に下書きを消去するようにしました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이제 각 SSH 터미널이 해당 호스트에 범위가 지정된 독립 AI 코파일럿 대화를 유지합니다. 다시 열기, 서버 전환, macOS 팝아웃/도킹 복귀 시에도 섞이지 않으며, iOS에서 새 대화나 템플릿 대화 생성 후 이전 화면이 남던 문제와 전환 시 초안 미초기화 문제를 수정했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个 SSH 终端现在都会维护各自独立并绑定该主机的 AI 助手会话，重新打开、切换服务器以及 macOS 浮窗弹出/停靠均互不串扰；同时修复了 iOS 新建或从模板创建会话后仍显示旧界面的问题，并在切换会话时自动清空草稿。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每個 SSH 終端機現在都會維護各自獨立並綁定該主機的 AI 助手工作階段，重新開啟、切換伺服器與 macOS 浮窗彈出/停靠均互不干擾；同時修復了 iOS 新建或從範本建立工作階段後仍顯示舊畫面的問題，並在切換工作階段時自動清空草稿。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

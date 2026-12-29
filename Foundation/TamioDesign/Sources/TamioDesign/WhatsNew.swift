@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.2"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,20 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "1.0.2",
+                releaseNotesURL: releaseNotesURL(for: "1.0.2"),
+                features: [
+                    WhatsNewFeature(
+                        id: "isolated-terminal-ai-sessions",
+                        symbol: "bubble.left.and.text.bubble.right.fill",
+                        tint: .indigo,
+                        title: String(localized: "Isolated AI Copilot Session per Terminal"),
+                        description: String(localized: "Each SSH terminal now maintains its own isolated AI Copilot conversation scoped to that host across reopening, server switching, and macOS pop-out/dock-back. Fixed iOS Copilot reusing stale views after starting a new or templated conversation, and cleared drafts when switching sessions."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "1.0.1",
                 releaseNotesURL: releaseNotesURL(for: "1.0.1"),
