@@ -84,12 +84,8 @@ private let adaptiveApprovalBackground = Color(uiColor: UIColor { traits in
     return UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 0.94)
 })
 
-private let adaptiveBrandBackground = Color(uiColor: UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-        return UIColor(red: 0.067, green: 0.071, blue: 0.102, alpha: 1.0)
-    }
-    return UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-})
+private let widgetGroupedBackground = Color(uiColor: .systemGroupedBackground)
+private let widgetCardBackground = Color(uiColor: .secondarySystemGroupedBackground)
 
 // MARK: - Live Activity (Dynamic Island + Notification Banner / Lock Screen)
 
@@ -910,22 +906,22 @@ private struct TamioQuickLaunchWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var isDark: Bool { colorScheme == .dark }
-    private var ink: Color { isDark ? .white : Color(red: 0.067, green: 0.071, blue: 0.102) }
-    private var secondaryInk: Color { ink.opacity(0.55) }
-    private var tileFill: Color { isDark ? .white.opacity(0.08) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.045) }
-    private var tileBorder: Color { isDark ? .white.opacity(0.11) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.08) }
+    private var ink: Color { Color(uiColor: .label) }
+    private var secondaryInk: Color { Color(uiColor: .secondaryLabel) }
+    private var tileFill: Color { widgetCardBackground }
+    private var tileBorder: Color { isDark ? .white.opacity(0.08) : .black.opacity(0.05) }
 
     var body: some View {
         switch family {
         case .systemSmall:
             smallBody
                 .containerBackground(for: .widget) {
-                    adaptiveBrandBackground
+                    widgetGroupedBackground
                 }
         case .systemMedium:
             mediumBody
                 .containerBackground(for: .widget) {
-                    adaptiveBrandBackground
+                    widgetGroupedBackground
                 }
         case .accessoryCircular:
             ZStack {
@@ -956,7 +952,7 @@ private struct TamioQuickLaunchWidgetView: View {
         default:
             smallBody
                 .containerBackground(for: .widget) {
-                    adaptiveBrandBackground
+                    widgetGroupedBackground
                 }
         }
     }
@@ -1069,8 +1065,9 @@ private struct TamioQuickLaunchWidgetView: View {
         .background(tileFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(tileBorder, lineWidth: 0.6)
+                .strokeBorder(tileBorder, lineWidth: 0.5)
         }
+        .shadow(color: isDark ? .clear : .black.opacity(0.03), radius: 2, y: 1)
     }
 
     private func widgetTile(title: String, symbol: String, tint: Color, url: String) -> some View {
@@ -1101,8 +1098,9 @@ private struct TamioQuickLaunchWidgetView: View {
             .background(tileFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(tileBorder, lineWidth: 0.6)
+                    .strokeBorder(tileBorder, lineWidth: 0.5)
             }
+            .shadow(color: isDark ? .clear : .black.opacity(0.03), radius: 2, y: 1)
         }
     }
 }
