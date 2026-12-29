@@ -207,7 +207,9 @@ jobs:
 
   publish-release:
     needs: [build-ios-release, build-macos-release]
-    runs-on: macos-26
+    # Run on ubuntu-latest so release publishing never waits on macos-26 capacity.
+    # Switch back to macos-26 if SPARKLE_PRIVATE_KEY is ever configured for appcast signing.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
