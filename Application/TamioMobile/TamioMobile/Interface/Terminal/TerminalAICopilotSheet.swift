@@ -99,7 +99,7 @@ final class TerminalAICopilotViewController: UIViewController {
     private var autoAttachScreenContext = true
 
     private let notReadyView = UIView()
-    private let readyStack = UIStackView()
+    private let readyContainer = UIView()
     private let sshOpsBtn = UIButton(type: .system)
     private let screenCtxBtn = UIButton(type: .system)
     private let emptyScroll = UIScrollView()
@@ -297,20 +297,19 @@ final class TerminalAICopilotViewController: UIViewController {
     }
 
     private func setupReadyStack() {
-        readyStack.axis = .vertical
-        readyStack.spacing = 0
-        readyStack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(readyStack)
+        readyContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(readyContainer)
         NSLayoutConstraint.activate([
-            readyStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            readyStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            readyStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            readyStack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            readyContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            readyContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            readyContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            readyContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
         // Context header bar
         let headerBar = UIView()
         headerBar.backgroundColor = .secondarySystemGroupedBackground
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
         let chip = UIView()
         chip.backgroundColor = UIColor.tintColor.withAlphaComponent(0.12)
         chip.layer.cornerRadius = 11
@@ -350,7 +349,20 @@ final class TerminalAICopilotViewController: UIViewController {
             self.refreshToggles()
         }, for: .touchUpInside)
 
-        let headerRow = UIStackView(arrangedSubviews: [chip, UIView(), sshOpsBtn, screenCtxBtn])
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
+        chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sshOpsBtn.setContentHuggingPriority(.required, for: .horizontal)
+        sshOpsBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sshOpsBtn.setContentHuggingPriority(.required, for: .vertical)
+        sshOpsBtn.setContentCompressionResistancePriority(.required, for: .vertical)
+        screenCtxBtn.setContentHuggingPriority(.required, for: .horizontal)
+        screenCtxBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        screenCtxBtn.setContentHuggingPriority(.required, for: .vertical)
+        screenCtxBtn.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        let headerRow = UIStackView(arrangedSubviews: [chip, spacer, sshOpsBtn, screenCtxBtn])
         headerRow.axis = .horizontal
         headerRow.alignment = .center
         headerRow.spacing = 8
@@ -365,24 +377,63 @@ final class TerminalAICopilotViewController: UIViewController {
 
         let sep = UIView()
         sep.backgroundColor = .separator
-        sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        sep.translatesAutoresizingMaskIntoConstraints = false
 
         setupEmptyQuickActions()
-
-        liveStrip.isHidden = true
-        composerContainer.translatesAutoresizingMaskIntoConstraints = false
+        emptyScroll.translatesAutoresizingMaskIntoConstraints = false
         transcriptContainer.translatesAutoresizingMaskIntoConstraints = false
+        liveStrip.isHidden = true
+        liveStrip.translatesAutoresizingMaskIntoConstraints = false
+        composerContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        readyStack.addArrangedSubview(headerBar)
-        readyStack.addArrangedSubview(sep)
-        readyStack.addArrangedSubview(emptyScroll)
-        readyStack.addArrangedSubview(transcriptContainer)
-        readyStack.addArrangedSubview(liveStrip)
-        readyStack.addArrangedSubview(composerContainer)
+        let bottomStack = UIStackView(arrangedSubviews: [liveStrip, composerContainer])
+        bottomStack.axis = .vertical
+        bottomStack.spacing = 0
+        bottomStack.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        transcriptContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        composerContainer.setContentHuggingPriority(.required, for: .vertical)
+        // Use direct constraints instead of an outer vertical UIStackView so plain
+        // container views (headerBar / liveStrip) always hug their own contents
+        // and emptyScroll / transcriptContainer always fill 100% of remaining space.
+        let headerHug = headerBar.heightAnchor.constraint(equalToConstant: 0)
+        headerHug.priority = UILayoutPriority(200)
+        let liveHug = liveStrip.heightAnchor.constraint(equalToConstant: 0)
+        liveHug.priority = UILayoutPriority(200)
+        let composerHug = composerContainer.heightAnchor.constraint(equalToConstant: 0)
+        composerHug.priority = UILayoutPriority(200)
+
+        readyContainer.addSubview(headerBar)
+        readyContainer.addSubview(sep)
+        readyContainer.addSubview(emptyScroll)
+        readyContainer.addSubview(transcriptContainer)
+        readyContainer.addSubview(bottomStack)
+
+        NSLayoutConstraint.activate([
+            headerBar.leadingAnchor.constraint(equalTo: readyContainer.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
+            headerBar.topAnchor.constraint(equalTo: readyContainer.topAnchor),
+            headerHug,
+
+            sep.leadingAnchor.constraint(equalTo: readyContainer.leadingAnchor),
+            sep.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
+            sep.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            sep.heightAnchor.constraint(equalToConstant: 0.5),
+
+            emptyScroll.leadingAnchor.constraint(equalTo: readyContainer.leadingAnchor),
+            emptyScroll.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
+            emptyScroll.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            emptyScroll.bottomAnchor.constraint(equalTo: bottomStack.topAnchor),
+
+            transcriptContainer.leadingAnchor.constraint(equalTo: readyContainer.leadingAnchor),
+            transcriptContainer.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
+            transcriptContainer.topAnchor.constraint(equalTo: sep.bottomAnchor),
+            transcriptContainer.bottomAnchor.constraint(equalTo: bottomStack.topAnchor),
+
+            bottomStack.leadingAnchor.constraint(equalTo: readyContainer.leadingAnchor),
+            bottomStack.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
+            bottomStack.bottomAnchor.constraint(equalTo: readyContainer.bottomAnchor),
+            liveHug,
+            composerHug,
+        ])
 
         refreshToggles()
         mountHostedViews()
@@ -602,7 +653,7 @@ final class TerminalAICopilotViewController: UIViewController {
     private func syncState() {
         let ready = assistant.isReadyToChat
         notReadyView.isHidden = ready
-        readyStack.isHidden = !ready
+        readyContainer.isHidden = !ready
         guard ready else { return }
         if mountedConversationID != session.conversationID {
             mountHostedViews()
@@ -764,9 +815,11 @@ private final class MobileLiveSSHOperationStripUIView: UIView {
         caption.text = String(localized: "Running on SSH")
         caption.font = .systemFont(ofSize: 11, weight: .semibold)
         caption.textColor = RXNativeColor.accent
+        caption.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         hostLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
         hostLabel.textColor = .secondaryLabel
+        hostLabel.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         let titleRow = UIStackView(arrangedSubviews: [caption, hostLabel, UIView()])
         titleRow.axis = .horizontal
@@ -776,6 +829,7 @@ private final class MobileLiveSSHOperationStripUIView: UIView {
         commandLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         commandLabel.textColor = .label
         commandLabel.numberOfLines = 3
+        commandLabel.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         let textStack = UIStackView(arrangedSubviews: [titleRow, commandLabel])
         textStack.axis = .vertical
