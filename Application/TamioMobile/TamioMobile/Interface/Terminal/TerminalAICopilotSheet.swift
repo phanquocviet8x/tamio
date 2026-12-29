@@ -210,6 +210,7 @@ final class TerminalAICopilotViewController: UIViewController {
             menu: makeNewConversationMenu()
         )
         menuBtn.accessibilityLabel = String(localized: "New Conversation")
+        navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = menuBtn
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: String(localized: "Done"), style: .done, target: self, action: #selector(onDone))
     }
@@ -311,33 +312,47 @@ final class TerminalAICopilotViewController: UIViewController {
         headerBar.backgroundColor = .clear
         headerBar.translatesAutoresizingMaskIntoConstraints = false
 
-        let chip = RXGlassSurfaceView(style: .regular, cornerRadius: 15, interactive: false)
+        let chip = RXGlassSurfaceView(style: .regular, cornerRadius: 16, interactive: false)
         chip.isCapsule = true
         chip.translatesAutoresizingMaskIntoConstraints = false
-        let termIcon = UIImageView(image: UIImage(systemName: "terminal.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)))
-        termIcon.tintColor = .tintColor
-        termIcon.contentMode = .scaleAspectFit
-        termIcon.setContentHuggingPriority(.required, for: .horizontal)
-        termIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let chipLeading: UIView
+        if let machine, machine.isNotPlaceholder() {
+            let liveDot = UIView()
+            liveDot.backgroundColor = .systemGreen
+            liveDot.layer.cornerRadius = 3
+            liveDot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                liveDot.widthAnchor.constraint(equalToConstant: 6),
+                liveDot.heightAnchor.constraint(equalToConstant: 6),
+            ])
+            chipLeading = liveDot
+        } else {
+            let termIcon = UIImageView(image: UIImage(systemName: "terminal.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)))
+            termIcon.tintColor = .tintColor
+            termIcon.contentMode = .scaleAspectFit
+            chipLeading = termIcon
+        }
+        chipLeading.setContentHuggingPriority(.required, for: .horizontal)
+        chipLeading.setContentCompressionResistancePriority(.required, for: .horizontal)
         let chipLbl = UILabel()
         chipLbl.text = terminalTitle
-        chipLbl.font = .systemFont(ofSize: 12, weight: .semibold)
+        chipLbl.font = .systemFont(ofSize: 12.5, weight: .semibold)
         chipLbl.textColor = .label
         chipLbl.lineBreakMode = .byTruncatingTail
         chipLbl.setContentHuggingPriority(.required, for: .vertical)
         chipLbl.setContentCompressionResistancePriority(.required, for: .vertical)
-        let chipRow = UIStackView(arrangedSubviews: [termIcon, chipLbl])
+        let chipRow = UIStackView(arrangedSubviews: [chipLeading, chipLbl])
         chipRow.axis = .horizontal
         chipRow.alignment = .center
-        chipRow.spacing = 5
+        chipRow.spacing = 6
         chipRow.translatesAutoresizingMaskIntoConstraints = false
         chip.contentView.addSubview(chipRow)
         chip.setContentHuggingPriority(.required, for: .vertical)
         chip.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
-            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
-            chipRow.leadingAnchor.constraint(equalTo: chip.contentView.leadingAnchor, constant: 11),
-            chipRow.trailingAnchor.constraint(equalTo: chip.contentView.trailingAnchor, constant: -11),
+            chip.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            chipRow.leadingAnchor.constraint(equalTo: chip.contentView.leadingAnchor, constant: 12),
+            chipRow.trailingAnchor.constraint(equalTo: chip.contentView.trailingAnchor, constant: -12),
             chipRow.topAnchor.constraint(equalTo: chip.contentView.topAnchor, constant: 6),
             chipRow.bottomAnchor.constraint(equalTo: chip.contentView.bottomAnchor, constant: -6),
         ])
@@ -408,7 +423,7 @@ final class TerminalAICopilotViewController: UIViewController {
         ])
 
         let sep = UIView()
-        sep.backgroundColor = RXNativeColor.hairline.withAlphaComponent(0.55)
+        sep.backgroundColor = RXNativeColor.hairline.withAlphaComponent(0.32)
         sep.translatesAutoresizingMaskIntoConstraints = false
 
         setupEmptyQuickActions()
@@ -476,6 +491,9 @@ final class TerminalAICopilotViewController: UIViewController {
         ])
 
         refreshToggles()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (vc: TerminalAICopilotViewController, _) in
+            vc.refreshToggles()
+        }
         mountHostedViews()
     }
 
@@ -497,6 +515,8 @@ final class TerminalAICopilotViewController: UIViewController {
     }
 
     private func applyToggleStyle(_ btn: UIButton, title: String, icon: String, on: Bool) {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let accent = RXNativeColor.accent.resolvedColor(with: traitCollection)
         var cfg: UIButton.Configuration
         if #available(iOS 26.0, *) {
             cfg = on ? .prominentGlass() : .glass()
@@ -508,23 +528,24 @@ final class TerminalAICopilotViewController: UIViewController {
         cfg.imagePadding = 5
         cfg.buttonSize = .small
         cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 11)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 12)
         cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = .systemFont(ofSize: 12, weight: .semibold)
             return out
         }
         if on {
-            cfg.baseBackgroundColor = .tintColor
-            cfg.baseForegroundColor = .white
+            cfg.baseBackgroundColor = accent.withAlphaComponent(isDark ? 0.42 : 0.18)
+            cfg.baseForegroundColor = isDark ? .white : accent
+            btn.tintColor = accent
         } else {
             if #available(iOS 26.0, *) {
                 cfg.baseBackgroundColor = nil
-                cfg.baseForegroundColor = .label
             } else {
                 cfg.baseBackgroundColor = .tertiarySystemFill
-                cfg.baseForegroundColor = .secondaryLabel
             }
+            cfg.baseForegroundColor = .secondaryLabel
+            btn.tintColor = nil
         }
         btn.configuration = cfg
     }

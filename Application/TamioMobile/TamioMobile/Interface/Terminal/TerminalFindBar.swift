@@ -334,9 +334,13 @@ final class TerminalFindBarUIView: UIView, UITextFieldDelegate {
         historyScroll.isHidden = !showHistory
         if showHistory {
             for (index, term) in state.recentQueries.enumerated() {
-                var cfg = UIButton.Configuration.filled()
+                var cfg = UIButton.Configuration.rxGlass()
                 cfg.title = term
-                cfg.baseBackgroundColor = RXNativeColor.surface.withAlphaComponent(0.92)
+                if #available(iOS 26.0, *) {
+                    cfg.baseBackgroundColor = nil
+                } else {
+                    cfg.baseBackgroundColor = RXNativeColor.surface.withAlphaComponent(0.92)
+                }
                 cfg.baseForegroundColor = RXNativeColor.inkSecondary
                 cfg.cornerStyle = .capsule
                 cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)

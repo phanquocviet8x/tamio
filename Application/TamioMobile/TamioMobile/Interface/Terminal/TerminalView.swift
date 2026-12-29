@@ -899,7 +899,7 @@ private final class TerminalLockedBannerUIView: UIView {
         label.textColor = RXNativeColor.inkSecondary
         label.numberOfLines = 0
 
-        var cfg = UIButton.Configuration.gray()
+        var cfg = UIButton.Configuration.rxGlass()
         cfg.title = String(localized: "Unlock")
         cfg.buttonSize = .small
         cfg.cornerStyle = .capsule
@@ -2027,12 +2027,12 @@ private final class MobileTerminalLiveAIBannerUIView: UIView {
         col.spacing = 1
 
         let inspect = UIButton(type: .system)
-        var cfg = UIButton.Configuration.filled()
+        var cfg = UIButton.Configuration.rxProminentGlass()
         cfg.title = String(localized: "Inspect")
         cfg.buttonSize = .mini
         cfg.cornerStyle = .capsule
-        cfg.baseBackgroundColor = UIColor.tintColor.withAlphaComponent(0.16)
-        cfg.baseForegroundColor = .tintColor
+        cfg.baseBackgroundColor = RXNativeColor.accent.withAlphaComponent(0.22)
+        cfg.baseForegroundColor = RXNativeColor.accent
         inspect.configuration = cfg
         inspect.setContentHuggingPriority(.required, for: .horizontal)
         inspect.addAction(UIAction { [weak self] _ in self?.onInspect?() }, for: .touchUpInside)

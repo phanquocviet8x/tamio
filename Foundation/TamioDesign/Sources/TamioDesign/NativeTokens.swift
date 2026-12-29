@@ -1242,6 +1242,23 @@ public enum RXNativeFont {
         }
     }
 
+    public extension UIButton.Configuration {
+        /// Primary or tinted action button backed by iOS 26 `.prominentGlass()`
+        /// (which honors translucent `baseBackgroundColor` tints), falling
+        /// back to `.filled()` on iOS 17–25.
+        static func rxProminentGlass() -> UIButton.Configuration {
+            if #available(iOS 26.0, *) { return .prominentGlass() }
+            return .filled()
+        }
+
+        /// Neutral secondary glass button backed by iOS 26 `.glass()`, falling
+        /// back to `.tinted()` on iOS 17–25.
+        static func rxGlass() -> UIButton.Configuration {
+            if #available(iOS 26.0, *) { return .glass() }
+            return .tinted()
+        }
+    }
+
     // MARK: - iOS 26 Liquid Glass & Ambient Backdrop (Pure UIKit)
 
     public enum RXGlassStyle: Sendable {

@@ -20,6 +20,30 @@ extension View {
     }
 
     @ViewBuilder
+    func appleGlassButton() -> some View {
+        if #available(iOS 26.0, *) {
+            buttonStyle(.glass)
+        } else {
+            buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    func appleGlassCapsule(tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            let base: Glass = {
+                var g = Glass.regular
+                if let tint { g = g.tint(tint) }
+                if interactive { g = g.interactive() }
+                return g
+            }()
+            glassEffect(base, in: .capsule)
+        } else {
+            background(tint ?? Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
     func appleTabBarMinimize() -> some View {
         if #available(iOS 26.0, *) {
             tabBarMinimizeBehavior(.onScrollDown)

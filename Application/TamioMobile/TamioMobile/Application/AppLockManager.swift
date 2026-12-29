@@ -143,12 +143,12 @@ final class AppLockOverlayUIView: UIView {
         errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
 
-        var btnCfg = UIButton.Configuration.filled()
+        var btnCfg = UIButton.Configuration.rxProminentGlass()
         btnCfg.title = String(localized: "Unlock with Face ID")
         btnCfg.image = UIImage(systemName: "faceid")
         btnCfg.imagePadding = 8
         btnCfg.buttonSize = .large
-        btnCfg.cornerStyle = .large
+        btnCfg.cornerStyle = .capsule
         unlockBtn.configuration = btnCfg
         unlockBtn.addAction(UIAction { [weak self] _ in
             self?.lock.authenticate()

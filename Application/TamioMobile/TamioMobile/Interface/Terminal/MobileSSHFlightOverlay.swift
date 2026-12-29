@@ -1184,7 +1184,7 @@ private final class MobileFlightStatusBarUIView: UIView {
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        var btnCfg = UIButton.Configuration.filled()
+        var btnCfg = UIButton.Configuration.rxGlass()
         btnCfg.title = String(localized: "Skip")
         btnCfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.10)
         btnCfg.baseForegroundColor = UIColor.white.withAlphaComponent(0.84)

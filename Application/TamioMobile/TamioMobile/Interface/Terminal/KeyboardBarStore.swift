@@ -179,7 +179,7 @@ final class KeyboardBarEditorTableController: UITableViewController, UITextField
         symbolField.delegate = self
         symbolField.addTarget(self, action: #selector(symbolChanged), for: .editingChanged)
 
-        var cfg = UIButton.Configuration.filled()
+        var cfg = UIButton.Configuration.rxProminentGlass()
         cfg.title = String(localized: "Add")
         cfg.buttonSize = .small
         cfg.cornerStyle = .capsule

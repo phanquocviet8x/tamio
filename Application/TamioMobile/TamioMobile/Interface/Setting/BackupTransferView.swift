@@ -346,24 +346,24 @@ final class BackupTransferTableController: UITableViewController, UIDocumentPick
         cell.backgroundColor = .clear
         cell.selectionStyle = .none
 
-        var primaryCfg = UIButton.Configuration.filled()
+        var primaryCfg = UIButton.Configuration.rxProminentGlass()
         primaryCfg.title = String(localized: "Export & Share Backup")
         primaryCfg.image = UIImage(systemName: "square.and.arrow.up")
         primaryCfg.imagePadding = 8
         primaryCfg.baseBackgroundColor = RXNativeColor.accentSolid
         primaryCfg.baseForegroundColor = RXNativeColor.onAccent
-        primaryCfg.cornerStyle = .large
+        primaryCfg.cornerStyle = .capsule
         primaryCfg.buttonSize = .large
         let shareBtn = UIButton(configuration: primaryCfg)
         shareBtn.isEnabled = canExport
         shareBtn.addTarget(self, action: #selector(exportShareTapped), for: .touchUpInside)
         shareButton = shareBtn
 
-        var secondaryCfg = UIButton.Configuration.tinted()
+        var secondaryCfg = UIButton.Configuration.rxGlass()
         secondaryCfg.title = String(localized: "Save Backup to Files…")
         secondaryCfg.image = UIImage(systemName: "folder.badge.plus")
         secondaryCfg.imagePadding = 8
-        secondaryCfg.cornerStyle = .large
+        secondaryCfg.cornerStyle = .capsule
         secondaryCfg.buttonSize = .large
         let filesBtn = UIButton(configuration: secondaryCfg)
         filesBtn.isEnabled = canExport

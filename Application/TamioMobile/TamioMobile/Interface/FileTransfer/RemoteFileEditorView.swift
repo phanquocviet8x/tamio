@@ -226,8 +226,9 @@ final class RemoteFileEditorViewController: UIViewController, UIAdaptivePresenta
             cfg.image = UIImage(systemName: "doc.badge.ellipsis")
             cfg.text = String(localized: "Can't open \(name)")
             cfg.secondaryText = message
-            var btn = UIButton.Configuration.filled()
+            var btn = UIButton.Configuration.rxProminentGlass()
             btn.title = String(localized: "Try Again")
+            btn.cornerStyle = .capsule
             cfg.button = btn
             cfg.buttonProperties.primaryAction = UIAction { [weak self] _ in
                 guard let self else { return }

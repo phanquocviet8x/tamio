@@ -342,8 +342,12 @@ final class AboutTableViewController: UITableViewController {
         sub.textColor = RXNativeColor.inkSecondary
         sub.textAlignment = .center
 
-        var verCfg = UIButton.Configuration.filled()
-        verCfg.baseBackgroundColor = RXNativeColor.surface
+        var verCfg = copiedVersion ? UIButton.Configuration.rxProminentGlass() : UIButton.Configuration.rxGlass()
+        if #available(iOS 26.0, *) {
+            verCfg.baseBackgroundColor = copiedVersion ? UIColor.systemGreen.withAlphaComponent(0.20) : nil
+        } else {
+            verCfg.baseBackgroundColor = RXNativeColor.surface
+        }
         verCfg.baseForegroundColor = copiedVersion ? .systemGreen : RXNativeColor.inkSecondary
         verCfg.cornerStyle = .capsule
         verCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 13, bottom: 6, trailing: 13)
@@ -357,9 +361,11 @@ final class AboutTableViewController: UITableViewController {
             return out
         }
         let verBtn = UIButton(configuration: verCfg)
-        verBtn.layer.borderWidth = 0.6
-        verBtn.layer.borderColor = (copiedVersion ? UIColor.systemGreen.withAlphaComponent(0.45) : UIColor.separator).cgColor
-        verBtn.layer.cornerRadius = 15
+        if #unavailable(iOS 26.0) {
+            verBtn.layer.borderWidth = 0.6
+            verBtn.layer.borderColor = (copiedVersion ? UIColor.systemGreen.withAlphaComponent(0.45) : UIColor.separator).cgColor
+            verBtn.layer.cornerRadius = 15
+        }
         verBtn.addTarget(self, action: #selector(copyVersionTapped), for: .touchUpInside)
 
         let tagsRow = UIStackView()

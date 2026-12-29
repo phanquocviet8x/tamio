@@ -1142,11 +1142,15 @@ final class MobileHomeOverviewDashboardUIView: UIView {
 
             let selected = (region.code == selectedRegionCode)
             let btn = UIButton(type: .system)
-            var config = UIButton.Configuration.filled()
+            var config = selected ? UIButton.Configuration.rxProminentGlass() : UIButton.Configuration.rxGlass()
             config.cornerStyle = .capsule
             config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 9)
             config.title = "\(region.flag) \(region.displayName) \(region.onlineCount)/\(region.totalCount)"
-            config.baseBackgroundColor = selected ? RXNativeColor.series2.withAlphaComponent(0.20) : .tertiarySystemGroupedBackground
+            if #available(iOS 26.0, *) {
+                config.baseBackgroundColor = selected ? RXNativeColor.series2.withAlphaComponent(0.26) : nil
+            } else {
+                config.baseBackgroundColor = selected ? RXNativeColor.series2.withAlphaComponent(0.20) : .tertiarySystemGroupedBackground
+            }
             config.baseForegroundColor = selected ? .label : .secondaryLabel
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming

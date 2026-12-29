@@ -668,13 +668,13 @@ final class EditMachineTableController: UITableViewController, UIAdaptivePresent
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.backgroundColor = .clear
         cell.selectionStyle = .none
-        var cfg = UIButton.Configuration.filled()
+        var cfg = UIButton.Configuration.rxProminentGlass()
         cfg.title = connecting ? String(localized: "Connecting…") : String(localized: "Save & Connect")
         cfg.image = connecting ? nil : UIImage(systemName: "terminal")
         cfg.imagePadding = 8
         cfg.baseBackgroundColor = RXNativeColor.accentSolid
         cfg.baseForegroundColor = RXNativeColor.onAccent
-        cfg.cornerStyle = .large
+        cfg.cornerStyle = .capsule
         cfg.buttonSize = .large
         let btn = UIButton(configuration: cfg)
         btn.isEnabled = canSave && !connecting

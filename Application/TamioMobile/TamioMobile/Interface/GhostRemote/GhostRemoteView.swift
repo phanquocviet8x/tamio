@@ -114,9 +114,10 @@ final class GhostRemoteViewController: UITableViewController, UIDocumentPickerDe
             let sub = "\(discovered.address):\(discovered.port)" + (discovered.appVersion.isEmpty ? "" : " · v\(discovered.appVersion)")
             let cell = makeHostCell(icon: "wifi", iconTint: .systemGreen, title: discovered.name, subtitle: sub, trailingIcon: nil)
             let pairBtn = UIButton(type: .system)
-            var cfg = UIButton.Configuration.bordered()
+            var cfg = UIButton.Configuration.rxGlass()
             cfg.title = String(localized: "Pair")
             cfg.buttonSize = .small
+            cfg.cornerStyle = .capsule
             pairBtn.configuration = cfg
             pairBtn.sizeToFit()
             pairBtn.addAction(UIAction { [weak self] _ in

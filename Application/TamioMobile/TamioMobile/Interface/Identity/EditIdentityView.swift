@@ -482,7 +482,7 @@ final class EditIdentityTableController: UITableViewController, UITextViewDelega
         lock.setContentCompressionResistancePriority(.required, for: .horizontal)
         let dots = UILabel(); dots.text = "••••••"; dots.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular); dots.textColor = RXNativeColor.inkSecondary
         let alg = UILabel(); alg.text = algorithm.map { $0 == "ed25519" ? "Ed25519" : $0.uppercased() } ?? String(localized: "Private key"); alg.font = RXNativeFont.body; alg.textColor = RXNativeColor.ink
-        var cfg = UIButton.Configuration.tinted(); cfg.title = String(localized: "Replace…"); cfg.buttonSize = .small
+        var cfg = UIButton.Configuration.rxGlass(); cfg.title = String(localized: "Replace…"); cfg.buttonSize = .small; cfg.cornerStyle = .capsule
         let btn = UIButton(configuration: cfg)
         btn.addTarget(self, action: #selector(replacePrivateKey), for: .touchUpInside)
         let row = UIStackView(arrangedSubviews: [lock, dots, alg, UIView(), btn])

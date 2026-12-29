@@ -236,8 +236,9 @@ final class DiagnosticLogViewController: UIViewController, UISearchResultsUpdati
                 ? String(localized: "Runtime events, SSH diagnostics, and sync logs will appear here.")
                 : String(localized: "Try clearing the active filter or search query.")
             if !model.entries.isEmpty, hasActiveToolbarState || !model.searchText.isEmpty {
-                var btnCfg = UIButton.Configuration.filled()
+                var btnCfg = UIButton.Configuration.rxProminentGlass()
                 btnCfg.title = String(localized: "Reset Filters")
+                btnCfg.cornerStyle = .capsule
                 cfg.button = btnCfg
                 cfg.buttonProperties.primaryAction = UIAction { [weak self] _ in
                     HapticsPreference.impact()
@@ -329,8 +330,8 @@ final class DiagnosticLogViewController: UIViewController, UISearchResultsUpdati
     }
 
     private func makeChipButton(title: String, symbol: String?, tint: UIColor, dotColor: UIColor?, removable: Bool, isDark: Bool) -> UIButton {
-        var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = tint.withAlphaComponent(isDark ? 0.22 : 0.13)
+        var cfg = UIButton.Configuration.rxProminentGlass()
+        cfg.baseBackgroundColor = tint.withAlphaComponent(isDark ? 0.28 : 0.16)
         cfg.baseForegroundColor = tint
         cfg.cornerStyle = .capsule
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: removable ? 11 : 13, bottom: 7, trailing: removable ? 11 : 13)

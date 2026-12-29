@@ -1031,11 +1031,11 @@ public enum WhatsNewStore {
             let linkBtn = UIButton(configuration: linkCfg)
             linkBtn.addAction(UIAction { [release] _ in UIApplication.shared.open(release.releaseNotesURL) }, for: .touchUpInside)
 
-            var ctaCfg = UIButton.Configuration.filled()
+            var ctaCfg = UIButton.Configuration.rxProminentGlass()
             ctaCfg.title = String(localized: "Continue")
             ctaCfg.baseBackgroundColor = RXNativeColor.accentSolid
             ctaCfg.baseForegroundColor = RXNativeColor.onAccent
-            ctaCfg.cornerStyle = .large
+            ctaCfg.cornerStyle = .capsule
             ctaCfg.buttonSize = .large
             let cta = UIButton(configuration: ctaCfg)
             cta.addTarget(self, action: #selector(continueTapped), for: .touchUpInside)

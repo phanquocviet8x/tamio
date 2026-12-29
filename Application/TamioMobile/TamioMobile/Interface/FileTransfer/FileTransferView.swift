@@ -784,14 +784,18 @@ final class MobileBrowserPaneUIView: UIView {
 
         if let remote = browser as? RemoteBrowser {
             sudoBtn.isHidden = false
-            var sCfg = UIButton.Configuration.filled()
+            var sCfg = remote.isSudoActive ? UIButton.Configuration.rxProminentGlass() : UIButton.Configuration.rxGlass()
             sCfg.title = "sudo"
             sCfg.image = UIImage(systemName: remote.isSudoActive ? "lock.open.fill" : "shield", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
             sCfg.imagePadding = 3
             sCfg.cornerStyle = .capsule
             sCfg.titleLineBreakMode = .byClipping
             sCfg.baseForegroundColor = remote.isSudoActive ? .systemOrange : .secondaryLabel
-            sCfg.baseBackgroundColor = remote.isSudoActive ? UIColor.systemOrange.withAlphaComponent(0.16) : UIColor.label.withAlphaComponent(0.06)
+            if #available(iOS 26.0, *) {
+                sCfg.baseBackgroundColor = remote.isSudoActive ? UIColor.systemOrange.withAlphaComponent(0.22) : nil
+            } else {
+                sCfg.baseBackgroundColor = remote.isSudoActive ? UIColor.systemOrange.withAlphaComponent(0.16) : UIColor.label.withAlphaComponent(0.06)
+            }
             sCfg.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 3, trailing: 7)
             sCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming
@@ -1062,8 +1066,9 @@ private final class MobileFileListTableController: UIViewController, UITableView
         stateMessage.textColor = RXNativeColor.inkSecondary
         stateMessage.textAlignment = .center
         stateMessage.numberOfLines = 0
-        var btnConfig = UIButton.Configuration.filled()
+        var btnConfig = UIButton.Configuration.rxProminentGlass()
         btnConfig.title = String(localized: "Retry")
+        btnConfig.cornerStyle = .capsule
         btnConfig.baseBackgroundColor = RXNativeColor.accentSolid
         btnConfig.baseForegroundColor = RXNativeColor.onAccent
         retryButton.configuration = btnConfig
@@ -1638,17 +1643,19 @@ private final class TransferJobUITableCell: UITableViewCell {
         }
 
         if job.state == .running || job.state == .queued {
-            var cfg = UIButton.Configuration.tinted()
+            var cfg = UIButton.Configuration.rxProminentGlass()
             cfg.title = String(localized: "Cancel")
             cfg.baseForegroundColor = RXNativeColor.danger
-            cfg.baseBackgroundColor = RXNativeColor.danger.withAlphaComponent(0.12)
+            cfg.baseBackgroundColor = RXNativeColor.danger.withAlphaComponent(0.16)
             cfg.buttonSize = .small
+            cfg.cornerStyle = .capsule
             actionButton.configuration = cfg
             actionButton.isHidden = false
         } else if job.state == .failed || job.state == .cancelled {
-            var cfg = UIButton.Configuration.tinted()
+            var cfg = UIButton.Configuration.rxGlass()
             cfg.title = String(localized: "Retry")
             cfg.buttonSize = .small
+            cfg.cornerStyle = .capsule
             actionButton.configuration = cfg
             actionButton.isHidden = false
         } else {

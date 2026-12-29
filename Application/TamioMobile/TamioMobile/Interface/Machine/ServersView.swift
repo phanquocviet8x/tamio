@@ -316,7 +316,7 @@ final class ServersListViewController: UIViewController, UICollectionViewDataSou
             config.image = UIImage(systemName: "server.rack")
             config.text = String(localized: "No Servers Yet")
             config.secondaryText = String(localized: "Add your first SSH server to monitor live metrics, browse SFTP files, and open Ghostty terminals.")
-            var btn = UIButton.Configuration.filled()
+            var btn = UIButton.Configuration.rxProminentGlass()
             btn.title = String(localized: "New Server")
             btn.cornerStyle = .capsule
             config.button = btn
@@ -738,11 +738,15 @@ private final class ServersHeroHeaderView: UICollectionReusableView {
         modeControl.setContentHuggingPriority(.required, for: .horizontal)
         modeControl.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        var btnCfg = UIButton.Configuration.filled()
+        var btnCfg = UIButton.Configuration.rxGlass()
         btnCfg.image = UIImage(systemName: "rectangle.stack.badge.plus")
         btnCfg.preferredSymbolConfigurationForImage = .init(pointSize: 12, weight: .semibold)
         btnCfg.cornerStyle = .capsule
-        btnCfg.baseBackgroundColor = .tertiarySystemFill
+        if #available(iOS 26.0, *) {
+            btnCfg.baseBackgroundColor = nil
+        } else {
+            btnCfg.baseBackgroundColor = .tertiarySystemFill
+        }
         btnCfg.baseForegroundColor = .label
         btnCfg.contentInsets = .zero
         multiBtn.configuration = btnCfg
@@ -1270,7 +1274,7 @@ private final class ServerRedactionBannerCell: UICollectionViewCell {
         lbl.text = String(localized: "Sensitive server details are hidden")
         lbl.font = .preferredFont(forTextStyle: .subheadline)
         lbl.numberOfLines = 0
-        var cfg = UIButton.Configuration.tinted()
+        var cfg = UIButton.Configuration.rxGlass()
         cfg.title = String(localized: "Show")
         cfg.cornerStyle = .capsule
         cfg.buttonSize = .small
@@ -1489,7 +1493,7 @@ private final class ServerBentoCardCell: UICollectionViewCell {
         divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
 
         func wireAction(_ btn: UIButton, title: String, symbol: String, action: @escaping () -> Void) {
-            var cfg = UIButton.Configuration.filled()
+            var cfg = UIButton.Configuration.rxGlass()
             cfg.title = title
             cfg.image = UIImage(systemName: symbol)
             cfg.imagePadding = 5
@@ -1573,14 +1577,25 @@ private final class ServerBentoCardCell: UICollectionViewCell {
         avatarBox.backgroundColor = .tertiarySystemGroupedBackground
         dotRing.backgroundColor = .secondarySystemGroupedBackground
 
-        var tCfg = termBtn.configuration
-        tCfg?.baseBackgroundColor = accent.withAlphaComponent(isDark ? 0.22 : 0.12)
-        tCfg?.baseForegroundColor = accent
+        var tCfg = UIButton.Configuration.rxProminentGlass()
+        tCfg.title = termBtn.configuration?.title
+        tCfg.image = termBtn.configuration?.image
+        tCfg.imagePadding = 5
+        tCfg.preferredSymbolConfigurationForImage = .init(pointSize: 11.5, weight: .semibold)
+        tCfg.cornerStyle = .capsule
+        tCfg.contentInsets = NSDirectionalEdgeInsets(top: 7.5, leading: 10, bottom: 7.5, trailing: 10)
+        tCfg.titleTextAttributesTransformer = termBtn.configuration?.titleTextAttributesTransformer
+        tCfg.baseBackgroundColor = accent.withAlphaComponent(isDark ? 0.30 : 0.14)
+        tCfg.baseForegroundColor = accent
         termBtn.configuration = tCfg
 
         for secBtn in [filesBtn, monitorBtn] {
             var cfg = secBtn.configuration
-            cfg?.baseBackgroundColor = .tertiarySystemFill
+            if #available(iOS 26.0, *) {
+                cfg?.baseBackgroundColor = nil
+            } else {
+                cfg?.baseBackgroundColor = .tertiarySystemFill
+            }
             cfg?.baseForegroundColor = .label
             secBtn.configuration = cfg
         }
@@ -1857,12 +1872,16 @@ private final class ServerCompactRowCell: UICollectionViewCell {
         cpuBadge.setContentHuggingPriority(.required, for: .horizontal)
         cpuBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        var cfg = UIButton.Configuration.filled()
+        var cfg = UIButton.Configuration.rxGlass()
         cfg.image = UIImage(systemName: "folder.fill")
         cfg.preferredSymbolConfigurationForImage = .init(pointSize: 11.5, weight: .semibold)
         cfg.cornerStyle = .capsule
         cfg.contentInsets = .zero
-        cfg.baseBackgroundColor = .tertiarySystemFill
+        if #available(iOS 26.0, *) {
+            cfg.baseBackgroundColor = nil
+        } else {
+            cfg.baseBackgroundColor = .tertiarySystemFill
+        }
         cfg.baseForegroundColor = .secondaryLabel
         filesBtn.configuration = cfg
         filesBtn.addAction(UIAction { [weak self] _ in self?.onFiles?() }, for: .touchUpInside)

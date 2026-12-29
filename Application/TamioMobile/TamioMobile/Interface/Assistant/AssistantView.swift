@@ -271,7 +271,10 @@ struct AssistantView: View {
                         }
                     }
                 } label: {
-                    Label("Conversation Actions", systemImage: "ellipsis.circle")
+                    Label("Conversation Actions", systemImage: {
+                        if #available(iOS 26.0, *) { return "ellipsis" }
+                        return "ellipsis.circle"
+                    }())
                 }
                 .accessibilityLabel("Conversation Actions")
             }
@@ -690,76 +693,75 @@ struct AssistantView: View {
         let totalCount = store.machineGroup.machines.count
 
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
+            targetScopePillsRow(scopedCount: scopedCount, totalCount: totalCount)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func targetScopePillsRow(scopedCount: Int, totalCount: Int) -> some View {
+        let pills = HStack(spacing: 7) {
+            Button {
+                showScopePicker = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "server.rack")
+                        .font(.caption2.weight(.semibold))
+                    Text(scopeLabel(scopedCount: scopedCount, totalCount: totalCount))
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(assistant.targetScope.isFiltered ? Color.accentColor : .primary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .appleGlassCapsule(
+                    tint: assistant.targetScope.isFiltered
+                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
+                        : nil
+                )
+            }
+            .buttonStyle(.plain)
+
+            if assistant.targetScope.isFiltered {
                 Button {
-                    showScopePicker = true
+                    withAnimation(.snappy(duration: 0.2)) { assistant.targetScope = .all }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "server.rack")
-                            .font(.caption2.weight(.semibold))
-                        Text(scopeLabel(scopedCount: scopedCount, totalCount: totalCount))
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .foregroundStyle(assistant.targetScope.isFiltered ? Color.accentColor : .primary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        assistant.targetScope.isFiltered
-                            ? Color.accentColor.opacity(0.14)
-                            : Color(uiColor: .secondarySystemGroupedBackground),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                assistant.targetScope.isFiltered
-                                    ? Color.accentColor.opacity(0.35)
-                                    : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
-                                lineWidth: 0.5
-                            )
-                    )
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-
-                if assistant.targetScope.isFiltered {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { assistant.targetScope = .all }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reset Target Scope")
-                }
-
-                ForEach(groups, id: \.self) { group in
-                    let isSelected = assistant.targetScope == .group(group)
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            assistant.targetScope = isSelected ? .all : .group(group)
-                        }
-                    } label: {
-                        Text(group)
-                            .font(.caption.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected
-                                    ? Color.accentColor.opacity(0.14)
-                                    : Color(uiColor: .secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
+                .accessibilityLabel("Reset Target Scope")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+
+            ForEach(groups, id: \.self) { group in
+                let isSelected = assistant.targetScope == .group(group)
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        assistant.targetScope = isSelected ? .all : .group(group)
+                    }
+                } label: {
+                    Text(group)
+                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .appleGlassCapsule(
+                            tint: isSelected
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
+                                : nil
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 7) { pills }
+        } else {
+            pills
         }
     }
 
@@ -840,9 +842,9 @@ struct AssistantView: View {
                                     .font(.system(size: 9, weight: .bold))
                             }
                             .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.accentColor.opacity(0.11), in: Capsule())
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .appleGlassCapsule(tint: Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14))
                         }
                         .buttonStyle(.plain)
                         .assistantZoomTransitionSource(id: "welcome-model-pill", in: zoomNamespace)
@@ -862,9 +864,9 @@ struct AssistantView: View {
                                     .font(.system(size: 9, weight: .bold))
                             }
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .appleGlassCapsule()
                         }
                         .buttonStyle(.plain)
                         .assistantZoomTransitionSource(id: "welcome-model-pill", in: zoomNamespace)

@@ -349,7 +349,7 @@ final class ServerDetailViewController: UIViewController {
         cfg.image = UIImage(systemName: "waveform.path.ecg")
         cfg.text = String(localized: "No Live Status")
         cfg.secondaryText = String(localized: "Enable Live Server Status in Settings and assign credentials to inspect real-time metrics.")
-        var btn = UIButton.Configuration.filled()
+        var btn = UIButton.Configuration.rxProminentGlass()
         btn.title = String(localized: "Open Terminal")
         btn.cornerStyle = .capsule
         cfg.button = btn
@@ -640,9 +640,10 @@ private final class DetailOverviewViewController: UIViewController {
             let row = UIStackView(arrangedSubviews: [icon, texts])
             row.axis = .horizontal; row.alignment = .center; row.spacing = 10
             if machine.renewalCycle != .custom {
-                var cfg = UIButton.Configuration.tinted()
+                var cfg = UIButton.Configuration.rxGlass()
                 cfg.title = String(localized: "Renewed")
                 cfg.buttonSize = .small
+                cfg.cornerStyle = .capsule
                 let btn = UIButton(configuration: cfg)
                 btn.addTarget(self, action: #selector(markRenewed), for: .touchUpInside)
                 row.addArrangedSubview(btn)
