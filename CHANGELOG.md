@@ -13,6 +13,12 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Added
+- **Added Quick Launch Home Screen and Lock Screen widgets (`TamioQuickLaunchWidget`).** Includes `systemSmall`, `systemMedium` (2×2 Bento grid for Overview, Servers, AI Assistant, and Sessions), `accessoryCircular`, and `accessoryRectangular` widgets rendered with a crisp adaptive vector Tamio mark and zero extra entitlements.
+
+### Changed
+- **Refined Dynamic Island and Lock Screen / Notification Banner Live Activity UI.** Matched Dynamic Island status dot rings to pure black, replaced crowded compact badges with clean icons and a circular CPU `Gauge` micro-ring, upgraded expanded SSH and AI sections with glass telemetry mini-cards and an amber **Review** approval cue, and switched Lock Screen / Notification banners to adaptive Light & Dark translucent surfaces with AOD dimming.
+
 ## [1.0.2] - 2026-12-29
 
 ### Fixed

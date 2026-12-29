@@ -2,8 +2,9 @@
 //  TamioMobileWidgets.swift
 //  TamioMobileWidgets
 //
-//  Refined Dynamic Island and Lock Screen Live Activity for active Tamio
-//  AI Assistant runs and SSH / Ghost Remote terminal sessions.
+//  Adaptive iOS 26 Liquid Glass Dynamic Island, Lock Screen / Notification
+//  Banner Live Activity, and Swiss-minimalist Quick Launch Home & Lock Screen
+//  widgets for Tamio (zero extra entitlements / App Groups required).
 //
 
 import ActivityKit
@@ -14,8 +15,83 @@ import WidgetKit
 struct TamioMobileWidgets: WidgetBundle {
     var body: some Widget {
         TamioSessionLiveActivity()
+        TamioQuickLaunchWidget()
     }
 }
+
+// MARK: - Adaptive Palette (Light / Dark / AOD / Urgent Approval)
+
+private struct TamioActivityPalette {
+    let isDark: Bool
+    let isApproval: Bool
+    let isAOD: Bool
+
+    var primaryText: Color {
+        isDark ? .white : Color(red: 0.067, green: 0.071, blue: 0.102)
+    }
+
+    var secondaryText: Color {
+        isDark ? .white.opacity(0.64) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.60)
+    }
+
+    var tertiaryText: Color {
+        isDark ? .white.opacity(0.42) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.38)
+    }
+
+    var surfaceTint: Color {
+        if isApproval {
+            return isDark
+                ? Color(red: 0.18, green: 0.12, blue: 0.05).opacity(0.92)
+                : Color(red: 1.0, green: 0.96, blue: 0.90).opacity(0.92)
+        }
+        return isDark
+            ? Color(red: 0.067, green: 0.075, blue: 0.110).opacity(0.88)
+            : Color(red: 0.975, green: 0.978, blue: 0.992).opacity(0.90)
+    }
+
+    var cardFill: Color {
+        isDark ? .white.opacity(0.075) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.045)
+    }
+
+    var pillFill: Color {
+        isDark ? .white.opacity(0.11) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.065)
+    }
+
+    var hairline: Color {
+        isDark ? .white.opacity(0.12) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.09)
+    }
+
+    var trackFill: Color {
+        isDark ? .white.opacity(0.13) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.10)
+    }
+
+    var dotRingColor: Color {
+        isDark ? Color(red: 0.067, green: 0.075, blue: 0.110) : Color(red: 0.975, green: 0.978, blue: 0.992)
+    }
+}
+
+private let adaptiveActivityBackground = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.067, green: 0.075, blue: 0.110, alpha: 0.88)
+    }
+    return UIColor(red: 0.975, green: 0.978, blue: 0.992, alpha: 0.90)
+})
+
+private let adaptiveApprovalBackground = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.18, green: 0.12, blue: 0.05, alpha: 0.92)
+    }
+    return UIColor(red: 1.0, green: 0.96, blue: 0.90, alpha: 0.94)
+})
+
+private let adaptiveBrandBackground = Color(uiColor: UIColor { traits in
+    if traits.userInterfaceStyle == .dark {
+        return UIColor(red: 0.067, green: 0.071, blue: 0.102, alpha: 1.0)
+    }
+    return UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+})
+
+// MARK: - Live Activity (Dynamic Island + Notification Banner / Lock Screen)
 
 struct TamioSessionLiveActivity: Widget {
     var body: some WidgetConfiguration {
@@ -23,7 +99,9 @@ struct TamioSessionLiveActivity: Widget {
             LockScreenLiveActivityView(context: context)
                 .widgetURL(deepLinkURL(for: context.state))
                 .activityBackgroundTint(backgroundTint(for: context.state))
-                .activitySystemActionForegroundColor(.white)
+                .activitySystemActionForegroundColor(
+                    Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .label })
+                )
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -68,16 +146,23 @@ struct TamioSessionLiveActivity: Widget {
                     sshMinimal(state: context.state)
                 }
             }
+            .keylineTint(islandKeylineTint(for: context.state))
             .widgetURL(deepLinkURL(for: context.state))
         }
     }
 
-    // MARK: - AI Assistant Dynamic Island Regions
+    // MARK: - AI Assistant Dynamic Island
 
     private func aiExpandedLeading(state: TamioSessionAttributes.ContentState) -> some View {
         let phase = state.aiPhase ?? .thinking
-        return HStack(spacing: 9) {
-            aiBadgeIcon(phase: phase, hasCommand: isShellPreview(state.aiCommandPreview), size: 32)
+        return HStack(spacing: 10) {
+            aiBadgeIcon(
+                phase: phase,
+                hasCommand: isShellPreview(state.aiCommandPreview),
+                size: 34,
+                dotRingColor: .black,
+                showsGlow: false
+            )
             VStack(alignment: .leading, spacing: 2) {
                 Text(state.primaryHost)
                     .font(.subheadline.weight(.semibold))
@@ -99,24 +184,25 @@ struct TamioSessionLiveActivity: Widget {
     private func aiExpandedTrailing(context: ActivityViewContext<TamioSessionAttributes>) -> some View {
         let state = context.state
         let phase = state.aiPhase ?? .thinking
-        let accent = aiPhaseAccentColor(phase)
+        let accent = aiPhaseAccentColor(phase, isDark: true)
         let startedAt = state.aiStartedAt ?? context.attributes.startedAt
 
-        return VStack(alignment: .trailing, spacing: 3) {
+        return VStack(alignment: .trailing, spacing: 4) {
             if isActiveAIPhase(phase) {
                 HStack(spacing: 4) {
                     Circle()
                         .fill(aiPhaseDotColor(phase))
-                        .frame(width: 6, height: 6)
+                        .frame(width: 5.5, height: 5.5)
 
                     Text(startedAt, style: .timer)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white)
+                        .contentTransition(.numericText())
                         .multilineTextAlignment(.trailing)
-                        .frame(minWidth: 40, alignment: .trailing)
+                        .frame(minWidth: 38, alignment: .trailing)
                 }
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 3.5) {
                     Image(systemName: phase == .failed ? "xmark.circle.fill" : "checkmark.circle.fill")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(accent)
@@ -127,28 +213,23 @@ struct TamioSessionLiveActivity: Widget {
             }
 
             HStack(spacing: 4) {
-                if isActiveAIPhase(phase) {
-                    Text(aiPhaseShortBadge(phase))
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.4)
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(accent.opacity(0.22), in: Capsule())
-                } else {
-                    Text("Tamio AI")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.4)
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(accent.opacity(0.22), in: Capsule())
-                }
+                Text(isActiveAIPhase(phase) ? aiPhaseShortBadge(phase) : "Tamio AI")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .tracking(0.3)
+                    .foregroundStyle(accent)
+                    .minimumScaleFactor(0.85)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(0.20), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 0.5)
+                    }
 
                 if state.activeCount > 1 {
                     Text("×\(state.activeCount)")
                         .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(0.88))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(.white.opacity(0.14), in: Capsule())
@@ -160,7 +241,7 @@ struct TamioSessionLiveActivity: Widget {
 
     private func aiExpandedBottom(state: TamioSessionAttributes.ContentState) -> some View {
         let phase = state.aiPhase ?? .thinking
-        let accent = aiPhaseAccentColor(phase)
+        let accent = aiPhaseAccentColor(phase, isDark: true)
         let statusLine = (state.aiCommandPreview?.isEmpty == false) ? state.aiCommandPreview! : state.detail
         let isCommand = isShellPreview(state.aiCommandPreview)
 
@@ -172,85 +253,92 @@ struct TamioSessionLiveActivity: Widget {
 
                 Text(statusLine)
                     .font(isCommand ? .caption.monospaced() : .caption)
-                    .foregroundStyle(.white.opacity(phase == .awaitingApproval ? 0.96 : 0.84))
+                    .foregroundStyle(.white.opacity(phase == .awaitingApproval ? 0.96 : 0.86))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let hosts = state.aiTargetHosts, !hosts.isEmpty {
+            if phase == .awaitingApproval {
                 HStack(spacing: 3) {
+                    Text(String(localized: "Review"))
+                        .font(.system(size: 10, weight: .bold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 3)
+                .background(accent, in: Capsule())
+            } else if let hosts = state.aiTargetHosts, !hosts.isEmpty {
+                HStack(spacing: 3.5) {
                     Image(systemName: "server.rack")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.60))
+                        .foregroundStyle(.white.opacity(0.58))
                     Text(hosts)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(0.88))
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 6.5)
                 .padding(.vertical, 3)
-                .background(.white.opacity(0.10), in: Capsule())
+                .background(.white.opacity(0.11), in: Capsule())
             } else if let steps = state.aiStepCount, steps > 0 {
                 Text(steps == 1 ? String(localized: "1 step") : String(localized: "\(steps) steps"))
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 6)
+                    .foregroundStyle(.white.opacity(0.80))
+                    .padding(.horizontal, 6.5)
                     .padding(.vertical, 3)
-                    .background(.white.opacity(0.10), in: Capsule())
+                    .background(.white.opacity(0.11), in: Capsule())
             }
 
-            if state.backgroundSessionCount > 0 {
+            if phase != .awaitingApproval, state.backgroundSessionCount > 0 {
                 Text(String(localized: "\(state.backgroundSessionCount) SSH"))
                     .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(Color(red: 0.45, green: 0.68, blue: 1.0))
-                    .padding(.horizontal, 5.5)
+                    .foregroundStyle(Color(red: 0.45, green: 0.72, blue: 1.0))
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
-                    .background(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.20), in: Capsule())
+                    .background(Color(red: 0.45, green: 0.72, blue: 1.0).opacity(0.18), in: Capsule())
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
         .background(
             phase == .awaitingApproval ? accent.opacity(0.18) : Color.white.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
         )
         .overlay {
-            if phase == .awaitingApproval {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(accent.opacity(0.45), lineWidth: 0.75)
-            }
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    phase == .awaitingApproval ? accent.opacity(0.48) : Color.white.opacity(0.10),
+                    lineWidth: 0.65
+                )
         }
         .padding(.top, 2)
     }
 
     private func aiCompactLeading(state: TamioSessionAttributes.ContentState) -> some View {
         let phase = state.aiPhase ?? .thinking
-        return HStack(spacing: 4) {
-            Image(systemName: aiPhaseSymbol(phase: phase, hasCommand: isShellPreview(state.aiCommandPreview)))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(aiPhaseAccentColor(phase))
-            Circle()
-                .fill(aiPhaseDotColor(phase))
-                .frame(width: 5, height: 5)
-        }
-        .padding(.leading, 2)
+        return Image(systemName: aiPhaseSymbol(phase: phase, hasCommand: isShellPreview(state.aiCommandPreview)))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(aiPhaseAccentColor(phase, isDark: true))
+            .padding(.leading, 2)
     }
 
     @ViewBuilder
     private func aiCompactTrailing(context: ActivityViewContext<TamioSessionAttributes>) -> some View {
         let state = context.state
         let phase = state.aiPhase ?? .thinking
-        let accent = aiPhaseAccentColor(phase)
+        let accent = aiPhaseAccentColor(phase, isDark: true)
         let startedAt = state.aiStartedAt ?? context.attributes.startedAt
 
         switch phase {
         case .awaitingApproval:
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(accent)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(accent.opacity(0.25), in: Capsule())
+                .background(accent.opacity(0.24), in: Capsule())
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
@@ -263,10 +351,11 @@ struct TamioSessionLiveActivity: Widget {
                 .padding(.trailing, 2)
         case .thinking, .runningTool, .responding:
             Text(startedAt, style: .timer)
-                .font(.caption2.weight(.bold).monospacedDigit())
+                .font(.system(size: 11, weight: .bold).monospacedDigit())
                 .foregroundStyle(accent)
+                .contentTransition(.numericText())
                 .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 44, alignment: .trailing)
+                .frame(minWidth: 32, maxWidth: 44, alignment: .trailing)
                 .padding(.trailing, 2)
         }
     }
@@ -276,19 +365,27 @@ struct TamioSessionLiveActivity: Widget {
         return ZStack(alignment: .bottomTrailing) {
             Image(systemName: aiPhaseSymbol(phase: phase, hasCommand: isShellPreview(state.aiCommandPreview)))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(aiPhaseAccentColor(phase))
+                .foregroundStyle(aiPhaseAccentColor(phase, isDark: true))
             Circle()
                 .fill(aiPhaseDotColor(phase))
-                .frame(width: 4.5, height: 4.5)
-                .offset(x: 2, y: 1)
+                .frame(width: 5, height: 5)
+                .overlay {
+                    Circle().stroke(.black, lineWidth: 1.2)
+                }
+                .offset(x: 2, y: 1.5)
         }
     }
 
-    // MARK: - SSH / Ghost Remote Dynamic Island Regions
+    // MARK: - SSH / Ghost Remote Dynamic Island
 
     private func sshExpandedLeading(state: TamioSessionAttributes.ContentState) -> some View {
-        HStack(spacing: 9) {
-            sessionBadgeIcon(isGhostRemote: state.isGhostRemote, size: 32)
+        HStack(spacing: 10) {
+            sessionBadgeIcon(
+                isGhostRemote: state.isGhostRemote,
+                size: 34,
+                dotRingColor: .black,
+                showsGlow: false
+            )
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     if !state.countryFlag.isEmpty {
@@ -303,7 +400,7 @@ struct TamioSessionLiveActivity: Widget {
                 if !state.endpoint.isEmpty {
                     Text(state.endpoint)
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.60))
                         .lineLimit(1)
                 }
             }
@@ -312,80 +409,118 @@ struct TamioSessionLiveActivity: Widget {
     }
 
     private func sshExpandedTrailing(context: ActivityViewContext<TamioSessionAttributes>) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
+        let accent = sessionAccentColor(for: context.state, isDark: true)
+        return VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 4) {
                 Circle()
-                    .fill(Color.green)
-                    .frame(width: 6, height: 6)
+                    .fill(Color(red: 0.24, green: 0.86, blue: 0.52))
+                    .frame(width: 5.5, height: 5.5)
                 Text(context.attributes.startedAt, style: .timer)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
+                    .contentTransition(.numericText())
                     .multilineTextAlignment(.trailing)
-                    .frame(minWidth: 40, alignment: .trailing)
+                    .frame(minWidth: 38, alignment: .trailing)
             }
 
             Text(context.state.activeCount == 1 ? String(localized: "SSH LIVE") : String(localized: "\(context.state.activeCount) TABS"))
                 .font(.system(size: 9.5, weight: .bold))
-                .tracking(0.4)
-                .foregroundStyle(sessionAccentColor(for: context.state))
-                .padding(.horizontal, 6)
+                .tracking(0.3)
+                .foregroundStyle(accent)
+                .minimumScaleFactor(0.85)
+                .lineLimit(1)
+                .padding(.horizontal, 6.5)
                 .padding(.vertical, 2)
-                .background(sessionAccentColor(for: context.state).opacity(0.22), in: Capsule())
+                .background(accent.opacity(0.20), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 0.5)
+                }
         }
         .padding(.trailing, 2)
     }
 
     private func sshExpandedBottom(state: TamioSessionAttributes.ContentState) -> some View {
-        HStack(spacing: 10) {
+        let accent = sessionAccentColor(for: state, isDark: true)
+        return Group {
             if let cpu = state.cpuPercent, let mem = state.memPercent {
-                compactMetricBar(label: "CPU", percent: cpu)
-                compactMetricBar(label: "MEM", percent: mem)
-            } else {
-                HStack(spacing: 6) {
-                    Image(systemName: state.isGhostRemote ? "bolt.horizontal.fill" : "chevron.right.square.fill")
-                        .font(.caption2)
-                        .foregroundStyle(sessionAccentColor(for: state))
-                    Text(state.detail)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(1)
+                HStack(spacing: 8) {
+                    telemetryMetricCard(
+                        icon: "cpu",
+                        label: "CPU",
+                        percent: cpu,
+                        palette: TamioActivityPalette(isDark: true, isApproval: false, isAOD: false),
+                        compact: true
+                    )
+                    telemetryMetricCard(
+                        icon: "memorychip",
+                        label: String(localized: "MEM"),
+                        percent: mem,
+                        palette: TamioActivityPalette(isDark: true, isApproval: false, isAOD: false),
+                        compact: true
+                    )
                 }
-                Spacer(minLength: 4)
-                Text("Tamio")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.45))
+            } else {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: state.isGhostRemote ? "bolt.horizontal.fill" : "chevron.right.square.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(accent)
+                        Text(state.detail)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Text("Tamio")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
+                }
             }
         }
-        .padding(.top, 4)
-        .padding(.horizontal, 4)
+        .padding(.top, 2)
     }
 
     private func sshCompactLeading(state: TamioSessionAttributes.ContentState) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: state.isGhostRemote ? "bolt.horizontal.fill" : "terminal.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(sessionAccentColor(for: state))
-            Circle()
-                .fill(Color.green)
-                .frame(width: 5, height: 5)
-        }
-        .padding(.leading, 2)
+        Image(systemName: state.isGhostRemote ? "bolt.horizontal.fill" : "terminal.fill")
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(sessionAccentColor(for: state, isDark: true))
+            .padding(.leading, 2)
     }
 
     @ViewBuilder
     private func sshCompactTrailing(state: TamioSessionAttributes.ContentState) -> some View {
         if let cpu = state.cpuPercent, state.activeCount == 1 {
-            Text("\(cpu)%")
-                .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(metricColor(for: cpu))
-                .padding(.trailing, 2)
+            let clamped = min(max(cpu, 0), 100)
+            let tint = metricColor(for: clamped, isDark: true)
+            Gauge(value: Double(clamped), in: 0 ... 100) {
+                EmptyView()
+            } currentValueLabel: {
+                Text("\(clamped)")
+                    .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+            .gaugeStyle(.accessoryCircularCapacity)
+            .tint(tint)
+            .scaleEffect(0.68)
+            .frame(width: 20, height: 20)
+            .padding(.trailing, 1)
         } else {
             Text("\(state.activeCount)")
                 .font(.caption2.weight(.bold).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 6.5)
                 .padding(.vertical, 1.5)
-                .background(sessionAccentColor(for: state).opacity(0.35), in: Capsule())
+                .background(sessionAccentColor(for: state, isDark: true).opacity(0.36), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(sessionAccentColor(for: state, isDark: true).opacity(0.45), lineWidth: 0.5)
+                }
         }
     }
 
@@ -393,11 +528,14 @@ struct TamioSessionLiveActivity: Widget {
         ZStack(alignment: .bottomTrailing) {
             Image(systemName: state.isGhostRemote ? "bolt.horizontal.fill" : "terminal.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(sessionAccentColor(for: state))
+                .foregroundStyle(sessionAccentColor(for: state, isDark: true))
             Circle()
-                .fill(Color.green)
-                .frame(width: 4.5, height: 4.5)
-                .offset(x: 2, y: 1)
+                .fill(Color(red: 0.24, green: 0.86, blue: 0.52))
+                .frame(width: 5, height: 5)
+                .overlay {
+                    Circle().stroke(.black, lineWidth: 1.2)
+                }
+                .offset(x: 2, y: 1.5)
         }
     }
 
@@ -414,9 +552,16 @@ struct TamioSessionLiveActivity: Widget {
 
     private func backgroundTint(for state: TamioSessionAttributes.ContentState) -> Color {
         if state.mode == .aiAssistant, state.aiPhase == .awaitingApproval {
-            return Color(red: 0.16, green: 0.11, blue: 0.06).opacity(0.92)
+            return adaptiveApprovalBackground
         }
-        return Color(red: 0.08, green: 0.09, blue: 0.13).opacity(0.88)
+        return adaptiveActivityBackground
+    }
+
+    private func islandKeylineTint(for state: TamioSessionAttributes.ContentState) -> Color {
+        if state.mode == .aiAssistant {
+            return aiPhaseAccentColor(state.aiPhase ?? .thinking, isDark: true).opacity(0.55)
+        }
+        return sessionAccentColor(for: state, isDark: true).opacity(0.45)
     }
 }
 
@@ -424,7 +569,16 @@ struct TamioSessionLiveActivity: Widget {
 
 private struct LockScreenLiveActivityView: View {
     let context: ActivityViewContext<TamioSessionAttributes>
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+    private var palette: TamioActivityPalette {
+        TamioActivityPalette(
+            isDark: colorScheme == .dark || isLuminanceReduced,
+            isApproval: context.state.mode == .aiAssistant && context.state.aiPhase == .awaitingApproval,
+            isAOD: isLuminanceReduced
+        )
+    }
 
     var body: some View {
         Group {
@@ -436,36 +590,45 @@ private struct LockScreenLiveActivityView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .opacity(isLuminanceReduced ? 0.85 : 1)
+        .opacity(isLuminanceReduced ? 0.82 : 1)
     }
 
     private var aiLockScreenBody: some View {
         let state = context.state
+        let p = palette
         let phase = state.aiPhase ?? .thinking
-        let accent = aiPhaseAccentColor(phase)
+        let accent = aiPhaseAccentColor(phase, isDark: p.isDark)
         let startedAt = state.aiStartedAt ?? context.attributes.startedAt
         let isCommand = isShellPreview(state.aiCommandPreview)
         let primaryStatus = (state.aiCommandPreview?.isEmpty == false) ? state.aiCommandPreview! : state.detail
 
         return VStack(alignment: .leading, spacing: 11) {
-            // Top header: AI badge + conversation title & model + live timer pill
             HStack(alignment: .center, spacing: 11) {
-                aiBadgeIcon(phase: phase, hasCommand: isCommand, size: 38)
+                aiBadgeIcon(
+                    phase: phase,
+                    hasCommand: isCommand,
+                    size: 40,
+                    dotRingColor: p.dotRingColor,
+                    showsGlow: !p.isAOD
+                )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
                         Text(state.primaryHost)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(p.primaryText)
                             .lineLimit(1)
 
                         Text(aiPhaseShortBadge(phase))
-                            .font(.system(size: 9, weight: .bold))
-                            .tracking(0.5)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .tracking(0.35)
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(accent.opacity(0.22), in: Capsule())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(p.isDark ? 0.20 : 0.13), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(accent.opacity(p.isDark ? 0.30 : 0.24), lineWidth: 0.5)
+                            }
                     }
 
                     HStack(spacing: 5) {
@@ -473,20 +636,20 @@ private struct LockScreenLiveActivityView: View {
                         if !modelText.isEmpty {
                             Text(modelText)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.62))
+                                .foregroundStyle(p.secondaryText)
                                 .lineLimit(1)
                         }
                         if let hosts = state.aiTargetHosts, !hosts.isEmpty {
                             Text("·")
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.35))
+                                .foregroundStyle(p.tertiaryText)
                             HStack(spacing: 3) {
                                 Image(systemName: "server.rack")
                                     .font(.system(size: 9))
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .foregroundStyle(p.secondaryText)
                                 Text(hosts)
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(p.primaryText.opacity(0.80))
                                     .lineLimit(1)
                             }
                         }
@@ -502,9 +665,10 @@ private struct LockScreenLiveActivityView: View {
                     if isActiveAIPhase(phase) {
                         Text(startedAt, style: .timer)
                             .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(p.primaryText)
+                            .contentTransition(.numericText())
                             .multilineTextAlignment(.trailing)
-                            .frame(minWidth: 42, alignment: .trailing)
+                            .frame(minWidth: 40, alignment: .trailing)
                     } else {
                         Text(phase == .failed ? String(localized: "Failed") : String(localized: "Done"))
                             .font(.caption.weight(.semibold))
@@ -513,93 +677,121 @@ private struct LockScreenLiveActivityView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(.white.opacity(0.10), in: Capsule())
+                .background(p.pillFill, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(p.hairline, lineWidth: 0.5)
+                }
             }
 
-            // Bottom live execution status bar
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Image(systemName: aiBottomStatusIcon(phase: phase, isCommand: isCommand))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(accent)
                     Text(primaryStatus)
                         .font(isCommand ? .caption.monospaced() : .caption)
-                        .foregroundStyle(.white.opacity(phase == .awaitingApproval ? 0.96 : 0.84))
+                        .foregroundStyle(p.primaryText.opacity(phase == .awaitingApproval ? 0.96 : 0.85))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let steps = state.aiStepCount, steps > 0 {
-                    Text(steps == 1 ? String(localized: "1 step") : String(localized: "\(steps) steps"))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.78))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(.white.opacity(0.09), in: Capsule())
-                }
+                if phase == .awaitingApproval {
+                    HStack(spacing: 3) {
+                        Text(String(localized: "Review"))
+                            .font(.caption2.weight(.bold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                    }
+                    .foregroundStyle(p.isDark ? .black : .white)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 4)
+                    .background(accent, in: Capsule())
+                } else {
+                    if let steps = state.aiStepCount, steps > 0 {
+                        Text(steps == 1 ? String(localized: "1 step") : String(localized: "\(steps) steps"))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(p.secondaryText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(p.pillFill, in: Capsule())
+                    }
 
-                if state.activeCount > 1 {
-                    Text(String(localized: "\(state.activeCount) tasks"))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(accent.opacity(0.18), in: Capsule())
-                } else if state.backgroundSessionCount > 0 {
-                    Text(String(localized: "\(state.backgroundSessionCount) SSH"))
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Color(red: 0.45, green: 0.68, blue: 1.0))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.18), in: Capsule())
+                    if state.activeCount > 1 {
+                        Text(String(localized: "\(state.activeCount) tasks"))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(accent.opacity(p.isDark ? 0.20 : 0.12), in: Capsule())
+                    } else if state.backgroundSessionCount > 0 {
+                        let sshTint = Color(red: 0.26, green: 0.48, blue: 0.96)
+                        Text(String(localized: "\(state.backgroundSessionCount) SSH"))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(p.isDark ? Color(red: 0.48, green: 0.72, blue: 1.0) : sshTint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(sshTint.opacity(p.isDark ? 0.20 : 0.12), in: Capsule())
+                    }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
             .background(
-                phase == .awaitingApproval ? accent.opacity(0.18) : Color.white.opacity(0.07),
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                phase == .awaitingApproval ? accent.opacity(p.isDark ? 0.16 : 0.12) : p.cardFill,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay {
-                if phase == .awaitingApproval {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(accent.opacity(0.45), lineWidth: 0.8)
-                }
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        phase == .awaitingApproval ? accent.opacity(0.45) : p.hairline,
+                        lineWidth: phase == .awaitingApproval ? 0.8 : 0.55
+                    )
             }
         }
     }
 
     private var sshLockScreenBody: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            // Top header: glowing icon + server identity + live timer pill
-            HStack(alignment: .center, spacing: 11) {
-                sessionBadgeIcon(isGhostRemote: context.state.isGhostRemote, size: 38)
+        let state = context.state
+        let p = palette
+        let accent = sessionAccentColor(for: state, isDark: p.isDark)
 
-                VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 11) {
+                sessionBadgeIcon(
+                    isGhostRemote: state.isGhostRemote,
+                    size: 40,
+                    dotRingColor: p.dotRingColor,
+                    showsGlow: !p.isAOD
+                )
+
+                VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 5) {
-                        if !context.state.countryFlag.isEmpty {
-                            Text(context.state.countryFlag)
+                        if !state.countryFlag.isEmpty {
+                            Text(state.countryFlag)
                                 .font(.footnote)
                         }
-                        Text(context.state.primaryHost)
+                        Text(state.primaryHost)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(p.primaryText)
                             .lineLimit(1)
 
-                        Text(context.state.isGhostRemote ? String(localized: "REMOTE") : String(localized: "SSH"))
+                        Text(state.isGhostRemote ? String(localized: "REMOTE") : String(localized: "SSH"))
                             .font(.system(size: 9, weight: .bold))
-                            .tracking(0.5)
-                            .foregroundStyle(sessionAccentColor(for: context.state))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(sessionAccentColor(for: context.state).opacity(0.22), in: Capsule())
+                            .tracking(0.4)
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(p.isDark ? 0.20 : 0.12), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(accent.opacity(p.isDark ? 0.28 : 0.20), lineWidth: 0.5)
+                            }
                     }
 
-                    if !context.state.endpoint.isEmpty {
-                        Text(context.state.endpoint)
+                    if !state.endpoint.isEmpty {
+                        Text(state.endpoint)
                             .font(.caption.monospaced())
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(p.secondaryText)
                             .lineLimit(1)
                     }
                 }
@@ -608,54 +800,366 @@ private struct LockScreenLiveActivityView: View {
 
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(Color.green)
+                        .fill(Color(red: 0.20, green: 0.82, blue: 0.48))
                         .frame(width: 6, height: 6)
                     Text(context.attributes.startedAt, style: .timer)
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(p.primaryText)
+                        .contentTransition(.numericText())
                         .multilineTextAlignment(.trailing)
-                        .frame(minWidth: 42, alignment: .trailing)
+                        .frame(minWidth: 40, alignment: .trailing)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(.white.opacity(0.10), in: Capsule())
+                .background(p.pillFill, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(p.hairline, lineWidth: 0.5)
+                }
             }
 
-            // Bottom telemetry / session status bar
-            HStack(spacing: 10) {
-                if let cpu = context.state.cpuPercent, let mem = context.state.memPercent {
-                    compactMetricBar(label: "CPU", percent: cpu)
-                    compactMetricBar(label: "MEM", percent: mem)
+            HStack(spacing: 8) {
+                if let cpu = state.cpuPercent, let mem = state.memPercent {
+                    telemetryMetricCard(
+                        icon: "cpu",
+                        label: "CPU",
+                        percent: cpu,
+                        palette: p,
+                        compact: false
+                    )
+                    telemetryMetricCard(
+                        icon: "memorychip",
+                        label: String(localized: "MEM"),
+                        percent: mem,
+                        palette: p,
+                        compact: false
+                    )
                 } else {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Image(systemName: "waveform.path.ecg")
-                            .font(.caption2)
-                            .foregroundStyle(sessionAccentColor(for: context.state))
-                        Text(context.state.detail)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(accent)
+                        Text(state.detail)
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(p.primaryText.opacity(0.82))
                             .lineLimit(1)
+                        Spacer(minLength: 4)
                     }
-                    Spacer(minLength: 4)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(p.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(p.hairline, lineWidth: 0.55)
+                    }
                 }
 
-                HStack(spacing: 4) {
-                    Text("\(context.state.activeCount)")
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                    Text(context.state.activeCount == 1 ? String(localized: "session") : String(localized: "sessions"))
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.60))
+                if state.activeCount > 1 || state.cpuPercent == nil {
+                    VStack(spacing: 1) {
+                        Text("\(state.activeCount)")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(p.primaryText)
+                        Text(state.activeCount == 1 ? String(localized: "session") : String(localized: "sessions"))
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(p.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(p.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(p.hairline, lineWidth: 0.55)
+                    }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.white.opacity(0.08), in: Capsule())
             }
         }
     }
 }
 
-// MARK: - AI Assistant Styling Helpers
+// MARK: - Home Screen & Lock Screen Quick Launch Widget (Zero Entitlements)
+
+struct TamioQuickLaunchEntry: TimelineEntry {
+    let date: Date
+}
+
+struct TamioQuickLaunchProvider: TimelineProvider {
+    func placeholder(in _: Context) -> TamioQuickLaunchEntry {
+        TamioQuickLaunchEntry(date: .now)
+    }
+
+    func getSnapshot(in _: Context, completion: @escaping (TamioQuickLaunchEntry) -> Void) {
+        completion(TamioQuickLaunchEntry(date: .now))
+    }
+
+    func getTimeline(in _: Context, completion: @escaping (Timeline<TamioQuickLaunchEntry>) -> Void) {
+        completion(Timeline(entries: [TamioQuickLaunchEntry(date: .now)], policy: .never))
+    }
+}
+
+struct TamioQuickLaunchWidget: Widget {
+    static let kind = "sb.moe.tamio.quicklaunch"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: Self.kind, provider: TamioQuickLaunchProvider()) { _ in
+            TamioQuickLaunchWidgetView()
+        }
+        .configurationDisplayName(String(localized: "Tamio Quick Launch"))
+        .description(String(localized: "Jump straight into your servers, sessions, overview, or AI assistant."))
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
+    }
+}
+
+private struct TamioQuickLaunchWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var ink: Color { isDark ? .white : Color(red: 0.067, green: 0.071, blue: 0.102) }
+    private var secondaryInk: Color { ink.opacity(0.55) }
+    private var tileFill: Color { isDark ? .white.opacity(0.08) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.045) }
+    private var tileBorder: Color { isDark ? .white.opacity(0.11) : Color(red: 0.067, green: 0.071, blue: 0.102).opacity(0.08) }
+
+    var body: some View {
+        switch family {
+        case .systemSmall:
+            smallBody
+                .containerBackground(for: .widget) {
+                    adaptiveBrandBackground
+                }
+        case .systemMedium:
+            mediumBody
+                .containerBackground(for: .widget) {
+                    adaptiveBrandBackground
+                }
+        case .accessoryCircular:
+            ZStack {
+                AccessoryWidgetBackground()
+                TamioBrandMarkView(isDark: true, monochrome: true)
+                    .frame(width: 28, height: 28)
+                    .widgetAccentable()
+            }
+            .widgetURL(URL(string: "tamio://servers"))
+            .containerBackground(for: .widget) { Color.clear }
+        case .accessoryRectangular:
+            HStack(spacing: 8) {
+                TamioBrandMarkView(isDark: true, monochrome: true)
+                    .frame(width: 26, height: 26)
+                    .widgetAccentable()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Tamio")
+                        .font(.headline.weight(.semibold))
+                    Text(String(localized: "SSH · SFTP · AI"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .widgetURL(URL(string: "tamio://servers"))
+            .containerBackground(for: .widget) { Color.clear }
+        default:
+            smallBody
+                .containerBackground(for: .widget) {
+                    adaptiveBrandBackground
+                }
+        }
+    }
+
+    private var smallBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 8) {
+                TamioBrandMarkView(isDark: isDark, monochrome: false)
+                    .frame(width: 30, height: 30)
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text("Tamio")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(ink)
+                    Text("SSH · SFTP · AI")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(secondaryInk)
+                }
+            }
+
+            Spacer(minLength: 10)
+
+            VStack(spacing: 6) {
+                Link(destination: URL(string: "tamio://servers")!) {
+                    compactActionPill(
+                        title: String(localized: "Servers"),
+                        symbol: "server.rack",
+                        tint: Color(red: 0.24, green: 0.42, blue: 0.96)
+                    )
+                }
+                Link(destination: URL(string: "tamio://assistant")!) {
+                    compactActionPill(
+                        title: String(localized: "AI Assistant"),
+                        symbol: "sparkles",
+                        tint: Color(red: 0.48, green: 0.34, blue: 0.96)
+                    )
+                }
+            }
+        }
+        .padding(2)
+    }
+
+    private var mediumBody: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                TamioBrandMarkView(isDark: isDark, monochrome: false)
+                    .frame(width: 38, height: 38)
+                Spacer(minLength: 4)
+                Text("Tamio")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(ink)
+                Text(String(localized: "Quick Launch"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(1)
+            }
+            .frame(width: 82, alignment: .leading)
+
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    widgetTile(
+                        title: String(localized: "Overview"),
+                        symbol: "square.grid.2x2.fill",
+                        tint: Color(red: 0.14, green: 0.56, blue: 0.98),
+                        url: "tamio://home"
+                    )
+                    widgetTile(
+                        title: String(localized: "Servers"),
+                        symbol: "server.rack",
+                        tint: Color(red: 0.24, green: 0.38, blue: 0.94),
+                        url: "tamio://servers"
+                    )
+                }
+                HStack(spacing: 8) {
+                    widgetTile(
+                        title: String(localized: "AI Assistant"),
+                        symbol: "sparkles",
+                        tint: Color(red: 0.50, green: 0.32, blue: 0.96),
+                        url: "tamio://assistant"
+                    )
+                    widgetTile(
+                        title: String(localized: "Sessions"),
+                        symbol: "terminal.fill",
+                        tint: Color(red: 0.08, green: 0.72, blue: 0.44),
+                        url: "tamio://sessions"
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(2)
+    }
+
+    private func compactActionPill(title: String, symbol: String, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 16)
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(secondaryInk)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .background(tileFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(tileBorder, lineWidth: 0.6)
+        }
+    }
+
+    private func widgetTile(title: String, symbol: String, tint: Color, url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(tint.opacity(isDark ? 0.22 : 0.13))
+                            .frame(width: 24, height: 24)
+                        Image(systemName: symbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(tint)
+                    }
+                    Spacer(minLength: 2)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(secondaryInk)
+                }
+                Spacer(minLength: 4)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(tileFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(tileBorder, lineWidth: 0.6)
+            }
+        }
+    }
+}
+
+/// Swiss geometric Tamio mark mirroring `Resources/Tamio.icon` (Light/Dark/Monochrome).
+private struct TamioBrandMarkView: View {
+    let isDark: Bool
+    let monochrome: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let s = min(size.width, size.height)
+            let strokeW = s * 0.175
+
+            let chevronColor: Color = monochrome ? .primary : (isDark ? .white : Color(red: 0.067, green: 0.071, blue: 0.102))
+            let linkColor: Color = monochrome ? .primary.opacity(0.65) : (isDark ? Color(red: 0.36, green: 0.44, blue: 0.98) : Color(red: 0.22, green: 0.28, blue: 0.80))
+            let blueDot: Color = monochrome ? .primary : Color(red: 0.10, green: 0.60, blue: 0.98)
+            let greenDot: Color = monochrome ? .primary.opacity(0.8) : Color(red: 0.09, green: 0.72, blue: 0.42)
+
+            // Smooth curved bridge from bottom chevron tip up to the primary blue node.
+            var link = Path()
+            link.move(to: CGPoint(x: s * 0.22, y: s * 0.78))
+            link.addQuadCurve(
+                to: CGPoint(x: s * 0.66, y: s * 0.43),
+                control: CGPoint(x: s * 0.52, y: s * 0.79)
+            )
+            ctx.stroke(link, with: .color(linkColor), style: StrokeStyle(lineWidth: strokeW * 0.82, lineCap: .round, lineJoin: .round))
+
+            // Primary prompt chevron (`>`).
+            var chevron = Path()
+            chevron.move(to: CGPoint(x: s * 0.22, y: s * 0.22))
+            chevron.addLine(to: CGPoint(x: s * 0.47, y: s * 0.49))
+            chevron.addLine(to: CGPoint(x: s * 0.22, y: s * 0.78))
+            ctx.stroke(chevron, with: .color(chevronColor), style: StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round))
+
+            // Primary endpoint dot.
+            let blueR = s * 0.135
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: s * 0.69 - blueR, y: s * 0.40 - blueR, width: blueR * 2, height: blueR * 2)),
+                with: .color(blueDot)
+            )
+
+            // Live status green dot.
+            let greenR = s * 0.095
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: s * 0.75 - greenR, y: s * 0.72 - greenR, width: greenR * 2, height: greenR * 2)),
+                with: .color(greenDot)
+            )
+        }
+    }
+}
+
+// MARK: - Shared Styling Helpers
 
 private func isActiveAIPhase(_ phase: TamioSessionAttributes.AIPhase) -> Bool {
     switch phase {
@@ -671,20 +1175,20 @@ private func isShellPreview(_ text: String?) -> Bool {
     return text.hasPrefix("$ ")
 }
 
-private func aiPhaseAccentColor(_ phase: TamioSessionAttributes.AIPhase) -> Color {
+private func aiPhaseAccentColor(_ phase: TamioSessionAttributes.AIPhase, isDark: Bool) -> Color {
     switch phase {
     case .thinking:
-        Color(red: 0.68, green: 0.54, blue: 1.0)
+        isDark ? Color(red: 0.70, green: 0.56, blue: 1.0) : Color(red: 0.42, green: 0.26, blue: 0.88)
     case .runningTool:
-        Color(red: 0.34, green: 0.80, blue: 0.98)
+        isDark ? Color(red: 0.34, green: 0.82, blue: 0.98) : Color(red: 0.06, green: 0.48, blue: 0.78)
     case .awaitingApproval:
-        Color(red: 1.0, green: 0.67, blue: 0.24)
+        isDark ? Color(red: 1.0, green: 0.68, blue: 0.24) : Color(red: 0.82, green: 0.42, blue: 0.02)
     case .responding:
-        Color(red: 0.44, green: 0.82, blue: 0.96)
+        isDark ? Color(red: 0.44, green: 0.84, blue: 0.94) : Color(red: 0.06, green: 0.50, blue: 0.70)
     case .completed:
-        Color(red: 0.32, green: 0.86, blue: 0.56)
+        isDark ? Color(red: 0.30, green: 0.88, blue: 0.56) : Color(red: 0.06, green: 0.56, blue: 0.32)
     case .failed:
-        Color(red: 1.0, green: 0.42, blue: 0.44)
+        isDark ? Color(red: 1.0, green: 0.44, blue: 0.46) : Color(red: 0.82, green: 0.16, blue: 0.18)
     }
 }
 
@@ -693,11 +1197,11 @@ private func aiPhaseDotColor(_ phase: TamioSessionAttributes.AIPhase) -> Color {
     case .thinking:
         Color(red: 0.72, green: 0.56, blue: 1.0)
     case .runningTool:
-        Color(red: 0.28, green: 0.82, blue: 1.0)
+        Color(red: 0.24, green: 0.80, blue: 1.0)
     case .awaitingApproval:
         Color.orange
     case .responding, .completed:
-        Color.green
+        Color(red: 0.20, green: 0.82, blue: 0.48)
     case .failed:
         Color.red
     }
@@ -769,11 +1273,19 @@ private func aiPhaseShortBadge(_ phase: TamioSessionAttributes.AIPhase) -> Strin
     }
 }
 
-private func aiBadgeIcon(phase: TamioSessionAttributes.AIPhase, hasCommand: Bool, size: CGFloat) -> some View {
-    ZStack(alignment: .bottomTrailing) {
+private func aiBadgeIcon(
+    phase: TamioSessionAttributes.AIPhase,
+    hasCommand: Bool,
+    size: CGFloat,
+    dotRingColor: Color,
+    showsGlow: Bool
+) -> some View {
+    let gradient = aiPhaseGradient(phase)
+    return ZStack(alignment: .bottomTrailing) {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(LinearGradient(colors: aiPhaseGradient(phase), startPoint: .topLeading, endPoint: .bottomTrailing))
+            .fill(LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: size, height: size)
+            .shadow(color: showsGlow ? gradient[0].opacity(0.32) : .clear, radius: 6, y: 2)
             .overlay {
                 Image(systemName: aiPhaseSymbol(phase: phase, hasCommand: hasCommand))
                     .font(.system(size: size * 0.44, weight: .semibold))
@@ -781,42 +1293,51 @@ private func aiBadgeIcon(phase: TamioSessionAttributes.AIPhase, hasCommand: Bool
             }
             .overlay {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .strokeBorder(.white.opacity(0.20), lineWidth: 0.75)
+                    .strokeBorder(.white.opacity(0.24), lineWidth: 0.7)
             }
 
         Circle()
             .fill(aiPhaseDotColor(phase))
             .frame(width: size * 0.24, height: size * 0.24)
             .overlay {
-                Circle().stroke(Color(red: 0.08, green: 0.09, blue: 0.13), lineWidth: 1.5)
+                Circle().stroke(dotRingColor, lineWidth: 1.5)
             }
             .offset(x: 2, y: 2)
     }
 }
 
-// MARK: - SSH Styling Helpers
-
-private func sessionAccentColor(for state: TamioSessionAttributes.ContentState) -> Color {
-    state.isGhostRemote
-        ? Color(red: 0.72, green: 0.56, blue: 1.0)
-        : Color(red: 0.45, green: 0.68, blue: 1.0)
+private func sessionAccentColor(for state: TamioSessionAttributes.ContentState, isDark: Bool) -> Color {
+    if state.isGhostRemote {
+        return isDark ? Color(red: 0.72, green: 0.56, blue: 1.0) : Color(red: 0.44, green: 0.24, blue: 0.88)
+    }
+    return isDark ? Color(red: 0.45, green: 0.70, blue: 1.0) : Color(red: 0.16, green: 0.38, blue: 0.90)
 }
 
-private func metricColor(for percent: Int) -> Color {
-    if percent >= 85 { return Color(red: 1.0, green: 0.38, blue: 0.38) }
-    if percent >= 65 { return Color(red: 1.0, green: 0.68, blue: 0.25) }
-    return Color(red: 0.35, green: 0.85, blue: 0.55)
+private func metricColor(for percent: Int, isDark: Bool) -> Color {
+    if percent >= 85 {
+        return isDark ? Color(red: 1.0, green: 0.40, blue: 0.40) : Color(red: 0.84, green: 0.18, blue: 0.20)
+    }
+    if percent >= 65 {
+        return isDark ? Color(red: 1.0, green: 0.68, blue: 0.24) : Color(red: 0.84, green: 0.44, blue: 0.04)
+    }
+    return isDark ? Color(red: 0.30, green: 0.86, blue: 0.54) : Color(red: 0.06, green: 0.58, blue: 0.32)
 }
 
-private func sessionBadgeIcon(isGhostRemote: Bool, size: CGFloat) -> some View {
+private func sessionBadgeIcon(
+    isGhostRemote: Bool,
+    size: CGFloat,
+    dotRingColor: Color,
+    showsGlow: Bool
+) -> some View {
     let colors: [Color] = isGhostRemote
         ? [Color(red: 0.55, green: 0.32, blue: 0.96), Color(red: 0.36, green: 0.44, blue: 0.98)]
-        : [Color(red: 0.26, green: 0.46, blue: 0.98), Color(red: 0.16, green: 0.72, blue: 0.88)]
+        : [Color(red: 0.24, green: 0.44, blue: 0.96), Color(red: 0.12, green: 0.70, blue: 0.86)]
 
     return ZStack(alignment: .bottomTrailing) {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: size, height: size)
+            .shadow(color: showsGlow ? colors[0].opacity(0.32) : .clear, radius: 6, y: 2)
             .overlay {
                 Image(systemName: isGhostRemote ? "bolt.horizontal.fill" : "terminal.fill")
                     .font(.system(size: size * 0.44, weight: .semibold))
@@ -824,42 +1345,68 @@ private func sessionBadgeIcon(isGhostRemote: Bool, size: CGFloat) -> some View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                    .strokeBorder(.white.opacity(0.24), lineWidth: 0.7)
             }
 
         Circle()
-            .fill(Color.green)
+            .fill(Color(red: 0.20, green: 0.82, blue: 0.48))
             .frame(width: size * 0.24, height: size * 0.24)
             .overlay {
-                Circle().stroke(Color(red: 0.08, green: 0.09, blue: 0.13), lineWidth: 1.5)
+                Circle().stroke(dotRingColor, lineWidth: 1.5)
             }
             .offset(x: 2, y: 2)
     }
 }
 
-private func compactMetricBar(label: String, percent: Int) -> some View {
+private func telemetryMetricCard(
+    icon: String,
+    label: String,
+    percent: Int,
+    palette: TamioActivityPalette,
+    compact: Bool
+) -> some View {
     let clamped = min(max(percent, 0), 100)
-    let tint = metricColor(for: clamped)
-    return VStack(alignment: .leading, spacing: 3) {
+    let tint = metricColor(for: clamped, isDark: palette.isDark)
+
+    return VStack(alignment: .leading, spacing: compact ? 4 : 5) {
         HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: compact ? 9 : 9.5, weight: .semibold))
+                .foregroundStyle(tint)
             Text(label)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
+                .font(.system(size: compact ? 9.5 : 10, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
+                .lineLimit(1)
             Spacer(minLength: 2)
             Text("\(clamped)%")
-                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
+                .font(.system(size: compact ? 10.5 : 11, weight: .bold).monospacedDigit())
+                .foregroundStyle(palette.primaryText)
+                .contentTransition(.numericText())
         }
+
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(.white.opacity(0.12))
+                    .fill(palette.trackFill)
                 Capsule()
-                    .fill(tint)
-                    .frame(width: max(4, geo.size.width * CGFloat(clamped) / 100))
+                    .fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.82), tint],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: max(5, geo.size.width * CGFloat(clamped) / 100))
             }
         }
-        .frame(height: 4)
+        .frame(height: compact ? 4.5 : 5)
     }
+    .padding(.horizontal, compact ? 9 : 10)
+    .padding(.vertical, compact ? 6.5 : 7.5)
     .frame(maxWidth: .infinity)
+    .background(palette.cardFill, in: RoundedRectangle(cornerRadius: compact ? 11 : 12, style: .continuous))
+    .overlay {
+        RoundedRectangle(cornerRadius: compact ? 11 : 12, style: .continuous)
+            .strokeBorder(palette.hairline, lineWidth: 0.55)
+    }
 }

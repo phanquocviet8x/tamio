@@ -20,6 +20,7 @@ import UIKit
 
 extension Notification.Name {
     static let tamioOpenAssistant = Notification.Name("sb.moe.tamio.openAssistant")
+    static let tamioOpenRoute = Notification.Name("sb.moe.tamio.openRoute")
 }
 
 private struct HomeTabActiveKey: EnvironmentKey {
@@ -104,6 +105,19 @@ struct ContentView: View {
         .tint(.rxAccent)
         .onReceive(NotificationCenter.default.publisher(for: .tamioOpenAssistant)) { _ in
             selection = .assistant
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .tamioOpenRoute)) { note in
+            guard let raw = note.object as? String else { return }
+            switch raw {
+            case "home": selection = .home
+            case "servers": selection = .servers
+            case "assistant": selection = .assistant
+            case "sessions": selection = .sessions
+            case "snippets": selection = .snippets
+            case "more": selection = .more
+            case "settings": selection = .settings
+            default: break
+            }
         }
     }
 

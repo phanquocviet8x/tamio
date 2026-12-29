@@ -216,6 +216,18 @@ struct TamioMobileApp: App {
     }
 
     private func handleIncomingURL(_ url: URL) {
+        if url.scheme == "tamio",
+           let host = url.host,
+           ["home", "servers", "sessions", "snippets", "more", "settings"].contains(host)
+        {
+            if let root = UIWindow.shutUpKeyWindow?.rootViewController,
+               root.presentedViewController != nil
+            {
+                root.dismiss(animated: true)
+            }
+            NotificationCenter.default.post(name: .tamioOpenRoute, object: host)
+            return
+        }
         if url.scheme == "tamio", url.host == "assistant" {
             if let rawID = url.pathComponents.dropFirst().first,
                let uuid = UUID(uuidString: rawID)
