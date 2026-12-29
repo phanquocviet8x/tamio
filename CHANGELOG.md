@@ -13,12 +13,10 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
-### Fixed
-- **Fixed iOS SSH AI Copilot header bar stretching vertically on short or empty conversations.** Replaced the outer vertical `UIStackView` in `TerminalAICopilotViewController` with direct Auto Layout constraints and low-priority hugging constraints on the header bar, live SSH strip, and composer so the header always stays compact at the top and the transcript/empty state fills all remaining space.
-
 ## [1.0.2] - 2026-12-29
 
 ### Fixed
+- **Fixed iOS SSH AI Copilot header bar stretching vertically on short or empty conversations.** Replaced the outer vertical `UIStackView` in `TerminalAICopilotViewController` with direct Auto Layout constraints and low-priority hugging constraints on the header bar, live SSH strip, and composer so the header always stays compact at the top and the transcript/empty state fills all remaining space.
 - **Isolated SSH AI Copilot conversations per terminal on macOS and iOS.** Opening AI Copilot no longer rewrites the global active conversation's server scope to the current host; each terminal keeps its own `copilotConversationID` across reopening, server switching, and macOS pop-out/dock-back. Fixed iOS `TerminalAICopilotSheet` failing to remount its hosted transcript and composer after creating a new or templated conversation, cleared drafts on session switches, and scoped `setTargetScope`'s on-device context reset to the target conversation.
 
 ## [1.0.1] - 2026-12-29
