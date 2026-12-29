@@ -13,6 +13,8 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-29
+
 ### Changed
 - **Upgraded iOS buttons, AI Assistant skills capsules, composer controls, and headers to iOS 26 Liquid Glass.** Added shared `.rxProminentGlass()` / `.rxGlass()` UIKit helpers and `.appleGlassButton()` / `.appleGlassCapsule(tint:)` SwiftUI helpers (falling back cleanly to `.filled()` / `.tinted()` / `.bordered()` on iOS 17–25) and migrated all action, filter, card, empty-state, backup, lock-screen, and What's New buttons. Refined the SSH AI Copilot header with a live status dot for connected hosts and soft tinted glass toggles complementing Done, upgraded the standalone AI Assistant toolbar, top pinned skills strip, browse/history capsules, and tab bar accessory buttons with `ellipsis`, `GlassEffectContainer`, and Liquid Glass, and upgraded `QuickSettingBarView` / `AssistantSendStopButton` (`+`, `Tools`, skills, context, voice, dismiss keyboard, send/stop) inside `AssistantUI` to interactive Liquid Glass on iOS 26+.
 

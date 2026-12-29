@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.4"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,28 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "1.0.4",
+                releaseNotesURL: releaseNotesURL(for: "1.0.4"),
+                features: [
+                    WhatsNewFeature(
+                        id: "ios26-liquid-glass-buttons-and-ai",
+                        symbol: "sparkles",
+                        tint: .indigo,
+                        title: String(localized: "iOS 26 Liquid Glass Buttons & AI Controls"),
+                        description: String(localized: "On iOS and iPadOS, upgraded action, filter, card, lock-screen, and What’s New buttons plus AI Assistant skills capsules, composer toolbar controls, send/stop button, and floating tab bar accessory buttons to interactive iOS 26 Liquid Glass, with graceful fallbacks on iOS 17–25."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "copilot-header-layout-and-surface",
+                        symbol: "rectangle.topthird.inset.filled",
+                        tint: .blue,
+                        title: String(localized: "Refined SSH AI Copilot Header & Layout"),
+                        description: String(localized: "Fixed the SSH AI Copilot header bar stretching vertically on short or empty conversations, unified the navigation bar, host capsule, and body into one seamless surface, added a live status dot for connected hosts, and used soft tinted glass toggles that complement the Done button."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "1.0.3",
                 releaseNotesURL: releaseNotesURL(for: "1.0.3"),

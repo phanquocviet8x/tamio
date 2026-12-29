@@ -82645,6 +82645,142 @@
           }
         }
       }
+    },
+    "iOS 26 Liquid Glass Buttons & AI Controls": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 26 Liquid Glass Buttons & AI Controls"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 26 Liquid Glass ボタンと AI コントロール"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 26 Liquid Glass 버튼 및 AI 컨트롤"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 26 Liquid Glass 按钮与 AI 控件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 26 Liquid Glass 按鈕與 AI 控制項"
+          }
+        }
+      }
+    },
+    "On iOS and iPadOS, upgraded action, filter, card, lock-screen, and What’s New buttons plus AI Assistant skills capsules, composer toolbar controls, send/stop button, and floating tab bar accessory buttons to interactive iOS 26 Liquid Glass, with graceful fallbacks on iOS 17–25.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On iOS and iPadOS, upgraded action, filter, card, lock-screen, and What’s New buttons plus AI Assistant skills capsules, composer toolbar controls, send/stop button, and floating tab bar accessory buttons to interactive iOS 26 Liquid Glass, with graceful fallbacks on iOS 17–25."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS・iPadOS の各アクション・フィルター・カード・ロック解除・新機能ボタンに加え、AI アシスタントの Skills カプセル、入力バーの操作ボタン、送信/停止ボタン、フローティングタブバーの補助ボタンをインタラクティブな iOS 26 Liquid Glass に刷新しました（iOS 17–25 では従来スタイルへ自動フォールバック）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 및 iPadOS의 액션, 필터, 카드, 잠금 화면, 새 기능 버튼과 AI 어시스턴트 Skills 캡슐, 입력창 도구 버튼, 전송/중지 버튼, 플로팅 탭 바 보조 버튼을 대화형 iOS 26 Liquid Glass로 업그레이드했습니다(iOS 17–25에서는 기존 스타일로 자동 대체)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 与 iPadOS 上将操作、筛选、卡片、锁屏与新功能按钮，以及 AI 助手的 Skills 胶囊、输入框工具条按钮、发送/停止按钮和底部悬浮条按钮升级为交互式 iOS 26 Liquid Glass（iOS 17–25 自动回退原生样式）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 與 iPadOS 上將操作、篩選、卡片、鎖定畫面與新功能按鈕，以及 AI 助手的 Skills 膠囊、輸入框工具列按鈕、傳送/停止按鈕與底部懸浮列按鈕升級為互動式 iOS 26 Liquid Glass（iOS 17–25 自動回退原生樣式）。"
+          }
+        }
+      }
+    },
+    "Refined SSH AI Copilot Header & Layout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refined SSH AI Copilot Header & Layout"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH AI コパイロットのヘッダーとレイアウトを改善"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH AI 코파일럿 상단 헤더 및 레이아웃 개선"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优化 SSH AI 助手顶部栏与布局"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最佳化 SSH AI 助手頂部列與版面"
+          }
+        }
+      }
+    },
+    "Fixed the SSH AI Copilot header bar stretching vertically on short or empty conversations, unified the navigation bar, host capsule, and body into one seamless surface, added a live status dot for connected hosts, and used soft tinted glass toggles that complement the Done button.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixed the SSH AI Copilot header bar stretching vertically on short or empty conversations, unified the navigation bar, host capsule, and body into one seamless surface, added a live status dot for connected hosts, and used soft tinted glass toggles that complement the Done button."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短い会話や空状態で SSH AI コパイロットのヘッダーが縦に伸びる不具合を修正し、ナビゲーションバー・ホストカプセル・本文をシームレスな背景に統一しました。接続済みホストのライブドットと、「完了」ボタンに調和する淡いティントガラスのトグルを採用しています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "짧거나 비어 있는 대화에서 SSH AI 코파일럿 상단 바가 세로로 늘어나던 문제를 수정하고 내비게이션 바·호스트 캡슐·본문을 하나의 매끄러운 배경으로 통합했습니다. 연결된 호스트의 실시간 상태 점과 완료 버튼과 조화를 이루는 은은한 틴트 글래스 토글을 적용했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复了短对话或空状态下 SSH AI 助手顶部栏被纵向拉伸的问题，将导航栏、主机胶囊与主体统一为同一层无缝背景，为已连接主机增加实时绿色状态点，并使用与“完成”按钮层次协调的柔色玻璃开关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修復了短對話或空狀態下 SSH AI 助手頂部列被縱向拉伸的問題，將導覽列、主機膠囊與主體統一為同一層無縫背景，為已連線主機加上即時綠色狀態點，並使用與「完成」按鈕層次協調的柔色玻璃開關。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
