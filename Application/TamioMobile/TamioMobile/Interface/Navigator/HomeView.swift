@@ -2486,13 +2486,23 @@ private class HomeCardCellBase: UICollectionViewCell {
 
     func makeTerminalButton(size: CGFloat, cornerRadius: CGFloat, iconSize: CGFloat, target: Any, action: Selector) -> UIButton {
         let btn = UIButton(type: .system)
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        btn.setImage(UIImage(systemName: "terminal"), for: .normal)
-        btn.tintColor = RXNativeColor.accent
-        btn.setPreferredSymbolConfiguration(.init(pointSize: iconSize, weight: .semibold), forImageIn: .normal)
-        btn.backgroundColor = RXNativeColor.accent.withAlphaComponent(isDark ? 0.18 : 0.10)
-        btn.layer.cornerRadius = cornerRadius
-        btn.layer.cornerCurve = .continuous
+        func makeConfig(for traits: UITraitCollection) -> UIButton.Configuration {
+            let isDark = traits.userInterfaceStyle == .dark
+            let accent = RXNativeColor.accent.resolvedColor(with: traits)
+            var cfg = UIButton.Configuration.rxProminentGlass()
+            cfg.image = UIImage(systemName: "terminal")
+            cfg.preferredSymbolConfigurationForImage = .init(pointSize: iconSize, weight: .semibold)
+            cfg.contentInsets = .zero
+            cfg.cornerStyle = .fixed
+            cfg.background.cornerRadius = cornerRadius
+            cfg.baseBackgroundColor = accent.withAlphaComponent(isDark ? 0.34 : 0.14)
+            cfg.baseForegroundColor = isDark ? .white : accent
+            return cfg
+        }
+        btn.configuration = makeConfig(for: traitCollection)
+        btn.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (button: UIButton, _) in
+            button.configuration = makeConfig(for: button.traitCollection)
+        }
         btn.accessibilityLabel = String(localized: "Open Terminal")
         btn.addTarget(target, action: action, for: .touchUpInside)
         btn.translatesAutoresizingMaskIntoConstraints = false

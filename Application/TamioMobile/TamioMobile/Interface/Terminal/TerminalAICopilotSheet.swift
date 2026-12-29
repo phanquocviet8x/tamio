@@ -568,58 +568,81 @@ final class TerminalAICopilotViewController: UIViewController {
         let lead = UILabel()
         lead.text = String(localized: "Ask AI to diagnose terminal output or generate SSH commands to inject directly.")
         lead.font = .preferredFont(forTextStyle: .subheadline)
-        lead.textColor = .secondaryLabel
+        lead.textColor = UIColor.label.withAlphaComponent(0.76)
         lead.numberOfLines = 0
         stack.addArrangedSubview(lead)
 
-        stack.addArrangedSubview(makeQuickChip(
+        let chipsContainer = RXGlassContainerView(spacing: 10)
+        chipsContainer.translatesAutoresizingMaskIntoConstraints = false
+        let chipsStack = UIStackView()
+        chipsStack.axis = .vertical
+        chipsStack.spacing = 10
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        chipsContainer.contentView.addSubview(chipsStack)
+        NSLayoutConstraint.activate([
+            chipsStack.leadingAnchor.constraint(equalTo: chipsContainer.contentView.leadingAnchor),
+            chipsStack.trailingAnchor.constraint(equalTo: chipsContainer.contentView.trailingAnchor),
+            chipsStack.topAnchor.constraint(equalTo: chipsContainer.contentView.topAnchor),
+            chipsStack.bottomAnchor.constraint(equalTo: chipsContainer.contentView.bottomAnchor),
+        ])
+
+        chipsStack.addArrangedSubview(makeQuickChip(
             title: String(localized: "Explain Current Screen & Errors"),
             icon: "stethoscope",
             prompt: String(localized: "Analyze the current SSH terminal screen output, explain any errors or warnings, and give me the exact fix commands.")
         ))
-        stack.addArrangedSubview(makeQuickChip(
+        chipsStack.addArrangedSubview(makeQuickChip(
             title: String(localized: "Inspect Running Services & Ports"),
             icon: "network",
             prompt: String(localized: "Give me a concise shell command to inspect listening ports and failed systemd services on this server.")
         ))
-        stack.addArrangedSubview(makeQuickChip(
+        chipsStack.addArrangedSubview(makeQuickChip(
             title: String(localized: "Check Disk & Memory Pressure"),
             icon: "internaldrive",
             prompt: String(localized: "Help me inspect disk usage, large log directories, and top memory processes on this server.")
         ))
+        stack.addArrangedSubview(chipsContainer)
     }
 
     private func makeQuickChip(title: String, icon: String, prompt: String) -> UIControl {
-        let control = UIControl()
-        control.backgroundColor = .secondarySystemGroupedBackground
-        control.layer.cornerRadius = 12
-        control.layer.cornerCurve = .continuous
-        let img = UIImageView(image: UIImage(systemName: icon))
-        img.tintColor = .tintColor
+        let control = CopilotSuggestionCard()
+        let glass = RXGlassSurfaceView(style: .regular, cornerRadius: 16, interactive: true)
+        glass.isUserInteractionEnabled = false
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        control.addSubview(glass)
+
+        let img = UIImageView(image: UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
+        img.tintColor = RXNativeColor.accent
         img.contentMode = .scaleAspectFit
         img.widthAnchor.constraint(equalToConstant: 22).isActive = true
         let lbl = UILabel()
         lbl.text = title
-        lbl.font = .preferredFont(forTextStyle: .subheadline)
+        lbl.font = .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .medium)
         lbl.textColor = .label
         lbl.numberOfLines = 0
-        let arrow = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12)))
-        arrow.tintColor = .tertiaryLabel
+        let arrow = UIImageView(image: UIImage(systemName: "arrow.up.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        arrow.tintColor = .secondaryLabel
         arrow.contentMode = .scaleAspectFit
         arrow.setContentHuggingPriority(.required, for: .horizontal)
         arrow.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [img, lbl, arrow])
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 10
+        row.spacing = 12
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
-        control.addSubview(row)
+        glass.contentView.addSubview(row)
+
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: control.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: control.trailingAnchor, constant: -12),
-            row.topAnchor.constraint(equalTo: control.topAnchor, constant: 12),
-            row.bottomAnchor.constraint(equalTo: control.bottomAnchor, constant: -12),
+            glass.leadingAnchor.constraint(equalTo: control.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: control.trailingAnchor),
+            glass.topAnchor.constraint(equalTo: control.topAnchor),
+            glass.bottomAnchor.constraint(equalTo: control.bottomAnchor),
+
+            row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 13),
+            row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -13),
         ])
         control.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -985,6 +1008,23 @@ private final class MobileLiveSSHOperationStripUIView: UIView {
             commandLabel.isHidden = false
         } else {
             commandLabel.isHidden = true
+        }
+    }
+}
+
+private final class CopilotSuggestionCard: UIControl {
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(
+                withDuration: isHighlighted ? 0.10 : 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.78,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction]
+            ) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.982, y: 0.982) : .identity
+                self.alpha = self.isHighlighted ? 0.86 : 1.0
+            }
         }
     }
 }

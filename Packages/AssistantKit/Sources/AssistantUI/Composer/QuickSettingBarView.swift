@@ -21,6 +21,7 @@ public struct AssistantSendStopButton: View {
     public let onSend: () -> Void
     public let onStop: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.assistantTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -98,7 +99,7 @@ public struct AssistantSendStopButton: View {
         } else {
             Image(systemName: "arrow.up")
                 .font(.system(size: compact ? 12 : 13.5, weight: .bold))
-                .foregroundStyle(canSend ? Color.white : Color.secondary)
+                .foregroundStyle(canSend ? Color.white : Color.primary.opacity(colorScheme == .dark ? 0.78 : 0.65))
                 .transition(.scale.combined(with: .opacity))
         }
     }
@@ -184,6 +185,18 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
         Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.055)
     }
 
+    private var iconInk: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.86 : 0.72)
+    }
+
+    private var activeTintInk: Color {
+        colorScheme == .dark ? .white : theme.accentColor
+    }
+
+    private var activeTintFill: Color {
+        theme.accentColor.opacity(colorScheme == .dark ? 0.38 : 0.16)
+    }
+
     public var body: some View {
         let conv = assistant.conversation(id: conversationID)
         let mode = conv?.effectiveMode ?? .agent
@@ -212,7 +225,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 Button(action: onDismissKeyboard) {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(iconInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .composerGlassCapsule(fallback: pillBackground)
@@ -227,7 +240,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 Button(action: onToggleVoice) {
                     Image(systemName: isVoiceRecording ? "waveform.circle.fill" : "mic")
                         .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
-                        .foregroundStyle(isVoiceRecording ? Color.red : Color.secondary)
+                        .foregroundStyle(isVoiceRecording ? Color.red : iconInk)
                         .frame(width: compact ? 26 : 30, height: compact ? 26 : 30)
                         .composerGlassCircle(
                             tint: isVoiceRecording ? Color.red.opacity(colorScheme == .dark ? 0.30 : 0.18) : nil,
@@ -276,7 +289,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
             Button(action: onAttachFiles) {
                 Image(systemName: "plus")
                     .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(iconInk)
                     .frame(width: compact ? 25 : 28, height: compact ? 25 : 28)
                     .composerGlassCircle(fallback: pillBackground)
             }
@@ -297,7 +310,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(iconInk)
                     .frame(width: compact ? 25 : 28, height: compact ? 25 : 28)
                     .composerGlassCircle(fallback: pillBackground)
             }
@@ -415,11 +428,11 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 )
                 .font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(activeTools ? theme.accentColor : .secondary)
+            .foregroundStyle(activeTools ? activeTintInk : iconInk)
             .padding(.horizontal, compact ? 8 : 9)
             .padding(.vertical, compact ? 5 : 6)
             .composerGlassCapsule(
-                tint: activeTools ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                tint: activeTools ? activeTintFill : nil,
                 fallback: activeTools ? theme.accentFill : pillBackground
             )
         }
@@ -442,11 +455,11 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                             .font(.caption2.weight(.semibold).monospacedDigit())
                     }
                 }
-                .foregroundStyle(pinnedCount > 0 ? theme.accentColor : .secondary)
+                .foregroundStyle(pinnedCount > 0 ? activeTintInk : iconInk)
                 .padding(.horizontal, compact ? 8 : 9)
                 .padding(.vertical, compact ? 5 : 6)
                 .composerGlassCapsule(
-                    tint: pinnedCount > 0 ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                    tint: pinnedCount > 0 ? activeTintFill : nil,
                     fallback: pinnedCount > 0 ? theme.accentFill : pillBackground
                 )
             }
@@ -474,11 +487,11 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                             .font(.caption2.weight(.semibold).monospacedDigit())
                     }
                 }
-                .foregroundStyle(pinnedCount > 0 ? theme.accentColor : .secondary)
+                .foregroundStyle(pinnedCount > 0 ? activeTintInk : iconInk)
                 .padding(.horizontal, compact ? 8 : 9)
                 .padding(.vertical, compact ? 5 : 6)
                 .composerGlassCapsule(
-                    tint: pinnedCount > 0 ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                    tint: pinnedCount > 0 ? activeTintFill : nil,
                     fallback: pinnedCount > 0 ? theme.accentFill : pillBackground
                 )
             }
@@ -513,7 +526,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
 
                 Text("\(pct)%")
                     .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(ratio >= 0.75 ? ringColor : .secondary)
+                    .foregroundStyle(ratio >= 0.75 ? ringColor : iconInk)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, compact ? 5 : 6)

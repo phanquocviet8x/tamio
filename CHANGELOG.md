@@ -13,6 +13,9 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Changed
+- **Improved AI composer legibility and upgraded Copilot suggestion cards and Home card terminal buttons to iOS 26 Liquid Glass.** Brightened placeholder and toolbar icon/label contrast in `IOSComposerTextView` and `QuickSettingBarView` so controls stay clear over translucent Liquid Glass sheets, wrapped SSH AI Copilot empty-state suggestions inside `RXGlassContainerView` with interactive `RXGlassSurfaceView` cards, and switched all four Home server card `>_` terminal buttons (`makeTerminalButton`) to tinted `.rxProminentGlass()` squircles.
+
 ## [1.0.4] - 2026-12-29
 
 ### Changed
