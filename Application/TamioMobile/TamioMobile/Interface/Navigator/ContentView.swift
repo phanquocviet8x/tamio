@@ -9,12 +9,14 @@
 //  - iOS 17: Clean fallback to TabView (iPhone) and NavigationSplitView (iPad).
 //
 
+import Combine
 import MachineStatusView
 import SwiftUI
 import TamioAssistant
 import TamioAssistantUI
 import TamioDesign
 import TamioModule
+import UIKit
 
 extension Notification.Name {
     static let tamioOpenAssistant = Notification.Name("sb.moe.tamio.openAssistant")
@@ -298,170 +300,316 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Sessions Hub
+// MARK: - Sessions Hub (Pure UIKit UITableViewController)
 
 struct SessionsView: View {
-    @ObservedObject var terminals = TerminalManager.shared
-    @ObservedObject var remoteSessions = GhostRemoteSessionManager.shared
-    @ObservedObject var monitors = MonitorCenter.shared
-    @ObservedObject var transfers = FileTransferManager.shared
+    private enum Target: Identifiable, Hashable {
+        case terminal(UUID)
+        case ghost(UUID)
+        case monitor(UUID)
+        case transfer(UUID)
 
-    private var isEmpty: Bool {
-        terminals.terminals.isEmpty && remoteSessions.sessions.isEmpty && monitors.sessions.isEmpty && transfers.transfers.isEmpty
-    }
-
-    var body: some View {
-        Group {
-            if isEmpty {
-                ContentUnavailableView {
-                    Label("No Active Sessions", systemImage: "terminal")
-                } description: {
-                    Text("Open a server terminal, Ghost Remote session, SFTP transfer, or live monitor to manage it here.")
-                }
-                .appleGroupedBackground()
-            } else {
-                List {
-                    if !terminals.terminals.isEmpty {
-                        Section("Terminals") {
-                            ForEach(terminals.terminals) { context in
-                                NavigationLink {
-                                    TerminalView(context: context)
-                                } label: {
-                                    SessionListRow(
-                                        title: context.machine.isNotPlaceholder() ? context.machine.name : context.navigationTitle,
-                                        subtitle: context.closed ? String(localized: "Disconnected") : String(localized: "Connected"),
-                                        systemImage: "terminal",
-                                        tint: .indigo,
-                                        dotState: context.closed ? .offline : .online
-                                    )
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button("Close", role: .destructive) {
-                                        TerminalManager.shared.end(for: context.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !remoteSessions.sessions.isEmpty {
-                        Section("Ghost Remote") {
-                            ForEach(remoteSessions.sessions) { session in
-                                NavigationLink {
-                                    GhostRemoteTerminalView(session: session)
-                                } label: {
-                                    SessionListRow(
-                                        title: session.hostName,
-                                        subtitle: session.state == .connected ? String(localized: "Connected") : String(localized: "Connecting…"),
-                                        systemImage: "bolt.horizontal",
-                                        tint: .teal,
-                                        dotState: session.state == .connected ? .online : .connecting
-                                    )
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button("Close", role: .destructive) {
-                                        GhostRemoteSessionManager.shared.closeSession(session.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !monitors.sessions.isEmpty {
-                        Section("Monitors") {
-                            ForEach(monitors.sessions) { session in
-                                NavigationLink {
-                                    MonitorView(session: session)
-                                } label: {
-                                    SessionListRow(
-                                        title: session.machine.name,
-                                        subtitle: String(localized: "Live metrics"),
-                                        systemImage: "waveform.path.ecg",
-                                        tint: .green,
-                                        dotState: .online
-                                    )
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button("Close", role: .destructive) {
-                                        MonitorCenter.shared.end(session.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !transfers.transfers.isEmpty {
-                        Section("File Transfers") {
-                            ForEach(transfers.transfers) { context in
-                                NavigationLink {
-                                    FileTransferView(context: context)
-                                } label: {
-                                    SessionListRow(
-                                        title: context.machine.name,
-                                        subtitle: String(localized: "SFTP Browser"),
-                                        systemImage: "folder",
-                                        tint: .blue,
-                                        dotState: .online
-                                    )
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button("Close", role: .destructive) {
-                                        FileTransferManager.shared.end(for: context.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .listStyle(.insetGrouped)
+        var id: String {
+            switch self {
+            case let .terminal(id): "t:\(id)"
+            case let .ghost(id): "g:\(id)"
+            case let .monitor(id): "m:\(id)"
+            case let .transfer(id): "f:\(id)"
             }
         }
+    }
+
+    @State private var pushed: Target?
+    @ObservedObject private var terminals = TerminalManager.shared
+    @ObservedObject private var remoteSessions = GhostRemoteSessionManager.shared
+    @ObservedObject private var monitors = MonitorCenter.shared
+    @ObservedObject private var transfers = FileTransferManager.shared
+
+    var body: some View {
+        SessionsTableBridge { kind, id in
+            switch kind {
+            case .terminal: pushed = .terminal(id)
+            case .ghost: pushed = .ghost(id)
+            case .monitor: pushed = .monitor(id)
+            case .transfer: pushed = .transfer(id)
+            }
+        }
+        .ignoresSafeArea()
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.large)
-    }
-}
-
-private struct SessionListRow: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let tint: Color
-    let dotState: MobileStatusDot.State
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.body)
-                .foregroundStyle(tint)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        .navigationDestination(item: $pushed) { target in
+            switch target {
+            case let .terminal(id):
+                if let ctx = terminals.terminals.first(where: { $0.id == id }) {
+                    TerminalView(context: ctx)
+                }
+            case let .ghost(id):
+                if let sess = remoteSessions.sessions.first(where: { $0.id == id }) {
+                    GhostRemoteTerminalView(session: sess)
+                }
+            case let .monitor(id):
+                if let sess = monitors.session(withID: id) {
+                    MonitorView(session: sess)
+                }
+            case let .transfer(id):
+                if let ctx = transfers.transfers.first(where: { $0.id == id }) {
+                    FileTransferView(context: ctx)
+                }
             }
-            Spacer()
-            MobileStatusDot(state: dotState)
         }
-        .padding(.vertical, 2)
     }
 }
 
-// MARK: - More Hub (iPhone)
+private enum SessionRowKind {
+    case terminal, ghost, monitor, transfer
+}
+
+private struct SessionsTableBridge: UIViewControllerRepresentable {
+    let onSelect: (SessionRowKind, UUID) -> Void
+
+    func makeUIViewController(context _: Context) -> SessionsTableController {
+        SessionsTableController(onSelect: onSelect)
+    }
+
+    func updateUIViewController(_ uiViewController: SessionsTableController, context _: Context) {
+        uiViewController.onSelect = onSelect
+    }
+}
+
+@MainActor
+private final class SessionsTableController: UITableViewController {
+    var onSelect: (SessionRowKind, UUID) -> Void
+
+    private let terminals = TerminalManager.shared
+    private let remoteSessions = GhostRemoteSessionManager.shared
+    private let monitors = MonitorCenter.shared
+    private let transfers = FileTransferManager.shared
+    private var cancellables = Set<AnyCancellable>()
+    private var reloadScheduled = false
+
+    private enum SectionKind { case terminals, ghost, monitors, transfers }
+    private var sections: [SectionKind] = []
+
+    init(onSelect: @escaping (SessionRowKind, UUID) -> Void) {
+        self.onSelect = onSelect
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.applySoftTopEdgeEffect()
+        title = String(localized: "Sessions")
+        view.backgroundColor = .systemGroupedBackground
+        tableView.backgroundColor = .systemGroupedBackground
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 56
+        tableView.register(SessionRowCell.self, forCellReuseIdentifier: SessionRowCell.reuseID)
+
+        let publishers: [AnyPublisher<Void, Never>] = [
+            terminals.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            remoteSessions.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            monitors.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            transfers.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(publishers)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.scheduleReload() }
+            .store(in: &cancellables)
+        rebuild()
+    }
+
+    private func scheduleReload() {
+        guard !reloadScheduled else { return }
+        reloadScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reloadScheduled = false
+            self.rebuild()
+        }
+    }
+
+    private func rebuild() {
+        var next: [SectionKind] = []
+        if !terminals.terminals.isEmpty { next.append(.terminals) }
+        if !remoteSessions.sessions.isEmpty { next.append(.ghost) }
+        if !monitors.sessions.isEmpty { next.append(.monitors) }
+        if !transfers.transfers.isEmpty { next.append(.transfers) }
+        sections = next
+
+        if sections.isEmpty {
+            var cfg = UIContentUnavailableConfiguration.empty()
+            cfg.image = UIImage(systemName: "terminal")
+            cfg.text = String(localized: "No Active Sessions")
+            cfg.secondaryText = String(localized: "Open a server terminal, Ghost Remote session, SFTP transfer, or live monitor to manage it here.")
+            contentUnavailableConfiguration = cfg
+        } else {
+            contentUnavailableConfiguration = nil
+        }
+        tableView.reloadData()
+    }
+
+    override func numberOfSections(in _: UITableView) -> Int { sections.count }
+
+    override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch sections[section] {
+        case .terminals: return terminals.terminals.count
+        case .ghost: return remoteSessions.sessions.count
+        case .monitors: return monitors.sessions.count
+        case .transfers: return transfers.transfers.count
+        }
+    }
+
+    override func tableView(_: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch sections[section] {
+        case .terminals: return String(localized: "Terminals")
+        case .ghost: return String(localized: "Ghost Remote")
+        case .monitors: return String(localized: "Monitors")
+        case .transfers: return String(localized: "File Transfers")
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: SessionRowCell.reuseID, for: indexPath) as! SessionRowCell
+
+        let title: String
+        let subtitle: String
+        let iconName: String
+        let tint: UIColor
+        let dotColor: UIColor
+
+        switch sections[indexPath.section] {
+        case .terminals:
+            let ctx = terminals.terminals[indexPath.row]
+            title = ctx.machine.isNotPlaceholder() ? ctx.machine.name : ctx.navigationTitle
+            subtitle = ctx.closed ? String(localized: "Disconnected") : String(localized: "Connected")
+            iconName = "terminal"
+            tint = .systemIndigo
+            dotColor = ctx.closed ? RXNativeColor.danger : RXNativeColor.success
+        case .ghost:
+            let sess = remoteSessions.sessions[indexPath.row]
+            title = sess.hostName
+            subtitle = sess.state == .connected ? String(localized: "Connected") : String(localized: "Connecting…")
+            iconName = "bolt.horizontal"
+            tint = .systemTeal
+            dotColor = sess.state == .connected ? RXNativeColor.success : .systemOrange
+        case .monitors:
+            let sess = monitors.sessions[indexPath.row]
+            title = sess.machine.name
+            subtitle = String(localized: "Live metrics")
+            iconName = "waveform.path.ecg"
+            tint = .systemGreen
+            dotColor = RXNativeColor.success
+        case .transfers:
+            let ctx = transfers.transfers[indexPath.row]
+            title = ctx.machine.name
+            subtitle = String(localized: "SFTP Browser")
+            iconName = "folder"
+            tint = .systemBlue
+            dotColor = RXNativeColor.success
+        }
+
+        cell.configure(title: title, subtitle: subtitle, iconName: iconName, tint: tint, dotColor: dotColor)
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        switch sections[indexPath.section] {
+        case .terminals: onSelect(.terminal, terminals.terminals[indexPath.row].id)
+        case .ghost: onSelect(.ghost, remoteSessions.sessions[indexPath.row].id)
+        case .monitors: onSelect(.monitor, monitors.sessions[indexPath.row].id)
+        case .transfers: onSelect(.transfer, transfers.transfers[indexPath.row].id)
+        }
+    }
+
+    override func tableView(_: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let close = UIContextualAction(style: .destructive, title: String(localized: "Close")) { [weak self] _, _, done in
+            guard let self else { done(false); return }
+            switch self.sections[indexPath.section] {
+            case .terminals: TerminalManager.shared.end(for: self.terminals.terminals[indexPath.row].id)
+            case .ghost: GhostRemoteSessionManager.shared.closeSession(self.remoteSessions.sessions[indexPath.row].id)
+            case .monitors: MonitorCenter.shared.end(self.monitors.sessions[indexPath.row].id)
+            case .transfers: FileTransferManager.shared.end(for: self.transfers.transfers[indexPath.row].id)
+            }
+            done(true)
+        }
+        return UISwipeActionsConfiguration(actions: [close])
+    }
+}
+
+@MainActor
+private final class SessionRowCell: UITableViewCell {
+    static let reuseID = "SessionRowCell"
+
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let dotView = UIView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .secondarySystemGroupedBackground
+        accessoryType = .disclosureIndicator
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 24),
+            iconView.heightAnchor.constraint(equalToConstant: 24),
+        ])
+
+        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.textColor = .label
+        titleLabel.numberOfLines = 0
+
+        subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
+        subtitleLabel.textColor = .secondaryLabel
+        subtitleLabel.numberOfLines = 0
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+
+        dotView.layer.cornerRadius = 4
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dotView.widthAnchor.constraint(equalToConstant: 8),
+            dotView.heightAnchor.constraint(equalToConstant: 8),
+        ])
+
+        let row = UIStackView(arrangedSubviews: [iconView, textStack, dotView])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        row.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(title: String, subtitle: String, iconName: String, tint: UIColor, dotColor: UIColor) {
+        iconView.image = UIImage(systemName: iconName)
+        iconView.tintColor = tint
+        titleLabel.text = title
+        subtitleLabel.text = subtitle
+        dotView.backgroundColor = dotColor
+    }
+}
+
+// MARK: - More Hub (Pure UIKit UIScrollView)
 
 struct MoreView: View {
-    @EnvironmentObject var store: TamioStore
-    @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var live = LiveStatusCenter.shared
-    @ObservedObject private var sync = CloudSync.shared
-    @ObservedObject private var remoteStore = GhostRemoteStore.shared
-    @ObservedObject private var forwardBackend = PortForwardBackend.shared
-    @ObservedObject private var terminalManager = TerminalManager.shared
-    @ObservedObject private var updateBadge = MobileUpdateBadgeStore.shared
     @State private var pushed: Destination?
-    @Namespace private var zoomNamespace
 
     enum Destination: String, Hashable, Identifiable {
         case snippets
@@ -471,190 +619,23 @@ struct MoreView: View {
         case aiProviders
         case opsSkills
         case settings
+        case cloudSync
         case about
         case diagnostics
 
         var id: String { rawValue }
-
-        var isCardTile: Bool {
-            switch self {
-            case .snippets, .identities, .portForward, .ghostRemote:
-                true
-            case .aiProviders, .opsSkills, .settings, .about, .diagnostics:
-                false
-            }
-        }
-    }
-
-    private var activeTunnelCount: Int {
-        forwardBackend.container.count
-    }
-
-    private var onlineServerCount: Int {
-        store.machineGroup.machines.filter { machine in
-            guard let session = live.session(for: machine.id) else { return false }
-            return session.phase == .connected && session.status.hasData
-        }.count
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                MobileUpdateNoticeCard()
-
-                // Hero Fleet & Sync Summary Card
-                fleetSummaryCard
-
-                // 2x2 Quick Tool Tiles with native iOS 18+ Zoom transition
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("Workspace")
-
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 12),
-                            GridItem(.flexible(), spacing: 12),
-                        ],
-                        spacing: 12
-                    ) {
-                        moreTile(
-                            destination: .snippets,
-                            title: String(localized: "Snippets"),
-                            subtitle: String(localized: "Reusable commands"),
-                            systemImage: "chevron.left.forwardslash.chevron.right",
-                            tint: .green,
-                            badge: store.snippetGroup.count > 0 ? "\(store.snippetGroup.count)" : nil
-                        )
-
-                        moreTile(
-                            destination: .identities,
-                            title: String(localized: "Identities"),
-                            subtitle: String(localized: "SSH keys & auth"),
-                            systemImage: "key.fill",
-                            tint: .orange,
-                            badge: store.identityGroup.shared.count > 0 ? "\(store.identityGroup.shared.count)" : nil
-                        )
-
-                        moreTile(
-                            destination: .portForward,
-                            title: String(localized: "Port Forward"),
-                            subtitle: activeTunnelCount > 0
-                                ? String(localized: "\(activeTunnelCount) active")
-                                : String(localized: "Local & remote tunnels"),
-                            systemImage: "arrow.left.arrow.right",
-                            tint: .blue,
-                            badge: store.portForwardGroup.count > 0 ? "\(store.portForwardGroup.count)" : nil,
-                            badgeAccent: activeTunnelCount > 0 ? .green : nil,
-                            isActive: activeTunnelCount > 0
-                        )
-
-                        moreTile(
-                            destination: .ghostRemote,
-                            title: String(localized: "Ghost Remote"),
-                            subtitle: remoteStore.pairedHosts.isEmpty
-                                ? String(localized: "LAN & relay sessions")
-                                : String(localized: "\(remoteStore.pairedHosts.count) paired"),
-                            systemImage: "wifi",
-                            tint: .teal,
-                            badge: remoteStore.pairedHosts.count > 0 ? "\(remoteStore.pairedHosts.count)" : nil
-                        )
-                    }
-                }
-
-                // Intelligence & Ops
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("Intelligence")
-
-                    let appleReady = AppleIntelligenceStatus.current == .available
-                    let selection = AIProviderStore.shared.effectiveSelection(appleIntelligenceAvailable: appleReady)
-
-                    groupedCard {
-                        moreCardRow(
-                            destination: .aiProviders,
-                            title: String(localized: "AI Providers"),
-                            detail: AIProviderStore.shared.activeDisplayName(appleIntelligenceAvailable: appleReady)
-                        ) {
-                            AIProviderInlineIcon(
-                                source: AIProviderIconSource.from(selection: selection, store: AIProviderStore.shared),
-                                length: 18
-                            )
-                            .frame(width: 30, height: 30)
-                            .background(Color.purple.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-
-                        rowDivider
-
-                        moreCardRow(
-                            destination: .opsSkills,
-                            title: String(localized: "Ops Skills"),
-                            detail: String(localized: "\(ServerOpsSkillStore.shared.enabledSkills.count) enabled")
-                        ) {
-                            AppleFeatureBadge(systemImage: "wand.and.stars", tint: .purple, size: 30)
-                        }
-                    }
-                }
-
-                // System & Support
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("System")
-
-                    groupedCard {
-                        moreCardRow(
-                            destination: .settings,
-                            title: String(localized: "Settings"),
-                            detail: nil
-                        ) {
-                            AppleFeatureBadge(systemImage: "gearshape.fill", tint: .gray, size: 30)
-                        }
-
-                        rowDivider
-
-                        moreCardRow(
-                            destination: .diagnostics,
-                            title: String(localized: "Diagnostic Logs"),
-                            detail: nil
-                        ) {
-                            AppleFeatureBadge(systemImage: "doc.text.magnifyingglass", tint: .indigo, size: 30)
-                        }
-
-                        rowDivider
-
-                        moreCardRow(
-                            destination: .about,
-                            title: String(localized: "About Tamio"),
-                            detail: updateBadge.available.map { "v\($0)" }
-                                ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String),
-                            detailTint: updateBadge.available != nil ? .rxAccent : nil
-                        ) {
-                            Image("TamioLogo")
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 30, height: 30)
-                                .clipShape(.rect(cornerRadius: 7.5, style: .continuous))
-                        }
-                    }
-                }
-
-                Text(appVersion)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 2)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 28)
+        MoreViewBridge { destination in
+            pushed = destination
         }
-        .appleGroupedBackground()
+        .ignoresSafeArea()
         .navigationTitle("More")
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(item: $pushed) { destination in
             destinationView(for: destination)
                 .appleGroupedBackground()
-                .appleZoomDestination(
-                    sourceID: destination.id,
-                    in: zoomNamespace,
-                    isEnabled: destination.isCardTile
-                )
         }
         .onAppear {
             #if DEBUG
@@ -667,133 +648,6 @@ struct MoreView: View {
                 default: break
                 }
             #endif
-        }
-    }
-
-    private var fleetSummaryCard: some View {
-        let totalServers = store.machineGroup.machines.count
-        let activeTerms = terminalManager.terminals.count
-        let syncInfo = syncStatusPresentation
-
-        return VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                Image("TamioLogo")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 40, height: 40)
-                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(localized: "Tamio Workspace"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(
-                        totalServers == 0
-                            ? String(localized: "No servers configured yet")
-                            : String(localized: "\(onlineServerCount) of \(totalServers) servers online")
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 5) {
-                    Image(systemName: syncInfo.icon)
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(syncInfo.label)
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(syncInfo.tint)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(syncInfo.tint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
-            }
-
-            Divider()
-                .opacity(colorScheme == .dark ? 0.5 : 0.4)
-
-            HStack(spacing: 0) {
-                summaryStat(
-                    value: "\(totalServers)",
-                    label: String(localized: "Servers"),
-                    icon: "server.rack",
-                    tint: .blue
-                )
-                summaryStatDivider
-                summaryStat(
-                    value: "\(activeTerms)",
-                    label: String(localized: "Sessions"),
-                    icon: "terminal",
-                    tint: activeTerms > 0 ? .green : .secondary
-                )
-                summaryStatDivider
-                summaryStat(
-                    value: "\(activeTunnelCount)",
-                    label: String(localized: "Tunnels"),
-                    icon: "arrow.left.arrow.right",
-                    tint: activeTunnelCount > 0 ? .teal : .secondary
-                )
-            }
-        }
-        .padding(14)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
-        .shadow(
-            color: colorScheme == .dark ? .clear : Color.black.opacity(0.03),
-            radius: 10,
-            x: 0,
-            y: 3
-        )
-    }
-
-    private func summaryStat(value: String, label: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 24, height: 24)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 0) {
-                Text(value)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                Text(label)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    private var summaryStatDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07))
-            .frame(width: 0.5, height: 24)
-    }
-
-    private var syncStatusPresentation: (label: String, icon: String, tint: Color) {
-        switch sync.status {
-        case .synced:
-            (String(localized: "iCloud Synced"), "checkmark.icloud.fill", .green)
-        case .syncing:
-            (String(localized: "Syncing…"), "arrow.triangle.2.circlepath.icloud.fill", .blue)
-        case .off:
-            (String(localized: "Sync Off"), "icloud.slash.fill", .secondary)
-        case .locked:
-            (String(localized: "Sync Locked"), "lock.icloud.fill", .orange)
-        case .unavailable, .unreadable, .failed:
-            (String(localized: "Sync Issue"), "exclamationmark.icloud.fill", .red)
         }
     }
 
@@ -812,148 +666,638 @@ struct MoreView: View {
                 showsDoneButton: false
             )
         case .settings: SettingView()
+        case .cloudSync: CloudSyncSettingsPage()
         case .about: AboutView()
         case .diagnostics: LogView()
         }
     }
+}
 
-    private func groupedCard(@ViewBuilder content: () -> some View) -> some View {
-        VStack(spacing: 0) {
-            content()
+private struct MoreViewBridge: UIViewControllerRepresentable {
+    let onOpen: (MoreView.Destination) -> Void
+
+    func makeUIViewController(context _: Context) -> MoreViewController {
+        MoreViewController(onOpen: onOpen)
+    }
+
+    func updateUIViewController(_ uiViewController: MoreViewController, context _: Context) {
+        uiViewController.onOpen = onOpen
+    }
+}
+
+@MainActor
+private final class MoreViewController: UIViewController {
+    var onOpen: (MoreView.Destination) -> Void
+
+    private let store = TamioStore.shared
+    private let live = LiveStatusCenter.shared
+    private let sync = CloudSync.shared
+    private let remoteStore = GhostRemoteStore.shared
+    private let forwardBackend = PortForwardBackend.shared
+    private let terminalManager = TerminalManager.shared
+    private let updateBadge = MobileUpdateBadgeStore.shared
+    private let updateCenter = MobileUpdateCenter.shared
+    private let aiStore = AIProviderStore.shared
+    private let skillStore = ServerOpsSkillStore.shared
+
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+    private var cancellables = Set<AnyCancellable>()
+    private var rebuildScheduled = false
+
+    init(onOpen: @escaping (MoreView.Destination) -> Void) {
+        self.onOpen = onOpen
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        scrollView.applySoftTopEdgeEffect()
+        title = String(localized: "More")
+        view.backgroundColor = .systemGroupedBackground
+        scrollView.backgroundColor = .systemGroupedBackground
+        scrollView.alwaysBounceVertical = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        stack.axis = .vertical
+        stack.spacing = 20
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(scrollView)
+        scrollView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
+        ])
+
+        bindObservers()
+        rebuild()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.rebuild()
         }
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
     }
 
-    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .textCase(.uppercase)
-            .padding(.horizontal, 4)
+    private func bindObservers() {
+        let publishers: [AnyPublisher<Void, Never>] = [
+            store.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            live.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            sync.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            remoteStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            forwardBackend.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            terminalManager.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            updateBadge.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            updateCenter.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(publishers)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.scheduleRebuild() }
+            .store(in: &cancellables)
+        observeAI()
     }
 
-    private var rowDivider: some View {
-        Divider()
-            .padding(.leading, 56)
-            .opacity(colorScheme == .dark ? 0.5 : 0.45)
+    private func observeAI() {
+        withObservationTracking {
+            let appleReady = AppleIntelligenceStatus.current == .available
+            _ = aiStore.effectiveSelection(appleIntelligenceAvailable: appleReady)
+            _ = aiStore.activeDisplayName(appleIntelligenceAvailable: appleReady)
+            _ = skillStore.enabledSkills.count
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.scheduleRebuild()
+                self.observeAI()
+            }
+        }
     }
 
-    private func moreTile(
-        destination: Destination,
+    private func scheduleRebuild() {
+        guard !rebuildScheduled else { return }
+        rebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.rebuildScheduled = false
+            self.rebuild()
+        }
+    }
+
+    private func rebuild() {
+        for sub in stack.arrangedSubviews {
+            stack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        if let version = updateCenter.available {
+            stack.addArrangedSubview(makeUpdateBanner(version: version))
+        }
+        stack.addArrangedSubview(makeFleetSummaryCard())
+
+        // Workspace 2x2 tiles
+        let activeTunnels = forwardBackend.container.count
+        let workspaceSection = UIStackView()
+        workspaceSection.axis = .vertical
+        workspaceSection.spacing = 10
+        workspaceSection.addArrangedSubview(makeSectionHeader(String(localized: "Workspace")))
+
+        let row1 = UIStackView(arrangedSubviews: [
+            makeTile(
+                destination: .snippets,
+                title: String(localized: "Snippets"),
+                subtitle: String(localized: "Reusable commands"),
+                icon: "chevron.left.forwardslash.chevron.right",
+                tint: .systemGreen,
+                badge: store.snippetGroup.count > 0 ? "\(store.snippetGroup.count)" : nil
+            ),
+            makeTile(
+                destination: .identities,
+                title: String(localized: "Identities"),
+                subtitle: String(localized: "SSH keys & auth"),
+                icon: "key.fill",
+                tint: .systemOrange,
+                badge: store.identityGroup.shared.count > 0 ? "\(store.identityGroup.shared.count)" : nil
+            ),
+        ])
+        row1.axis = .horizontal; row1.distribution = .fillEqually; row1.spacing = 12
+
+        let row2 = UIStackView(arrangedSubviews: [
+            makeTile(
+                destination: .portForward,
+                title: String(localized: "Port Forward"),
+                subtitle: activeTunnels > 0 ? String(localized: "\(activeTunnels) active") : String(localized: "Local & remote tunnels"),
+                icon: "arrow.left.arrow.right",
+                tint: .systemBlue,
+                badge: store.portForwardGroup.count > 0 ? "\(store.portForwardGroup.count)" : nil,
+                badgeTint: activeTunnels > 0 ? .systemGreen : nil,
+                activeDot: activeTunnels > 0
+            ),
+            makeTile(
+                destination: .ghostRemote,
+                title: String(localized: "Ghost Remote"),
+                subtitle: remoteStore.pairedHosts.isEmpty ? String(localized: "LAN & relay sessions") : String(localized: "\(remoteStore.pairedHosts.count) paired"),
+                icon: "wifi",
+                tint: .systemTeal,
+                badge: remoteStore.pairedHosts.count > 0 ? "\(remoteStore.pairedHosts.count)" : nil
+            ),
+        ])
+        row2.axis = .horizontal; row2.distribution = .fillEqually; row2.spacing = 12
+        workspaceSection.addArrangedSubview(row1)
+        workspaceSection.addArrangedSubview(row2)
+        stack.addArrangedSubview(workspaceSection)
+
+        // Intelligence
+        let intelSection = UIStackView()
+        intelSection.axis = .vertical
+        intelSection.spacing = 10
+        intelSection.addArrangedSubview(makeSectionHeader(String(localized: "Intelligence")))
+        let appleReady = AppleIntelligenceStatus.current == .available
+        let selection = aiStore.effectiveSelection(appleIntelligenceAvailable: appleReady)
+        let aiIconBox = UIView()
+        aiIconBox.backgroundColor = UIColor.systemPurple.withAlphaComponent(0.11)
+        aiIconBox.layer.cornerRadius = 8
+        aiIconBox.layer.cornerCurve = .continuous
+        aiIconBox.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([aiIconBox.widthAnchor.constraint(equalToConstant: 30), aiIconBox.heightAnchor.constraint(equalToConstant: 30)])
+        let iconView = AIProviderInlineIconUIView(source: AIProviderIconSource.from(selection: selection, store: aiStore), size: 18)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        aiIconBox.addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: aiIconBox.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: aiIconBox.centerYAnchor),
+        ])
+        intelSection.addArrangedSubview(makeGroupedCard(rows: [
+            makeCardRow(destination: .aiProviders, iconView: aiIconBox, title: String(localized: "AI Providers"), detail: aiStore.activeDisplayName(appleIntelligenceAvailable: appleReady)),
+            makeCardRow(destination: .opsSkills, iconView: makeBadge("wand.and.stars", tint: .systemPurple, size: 30), title: String(localized: "Ops Skills"), detail: String(localized: "\(skillStore.enabledSkills.count) enabled")),
+        ]))
+        stack.addArrangedSubview(intelSection)
+
+        // System
+        let sysSection = UIStackView()
+        sysSection.axis = .vertical
+        sysSection.spacing = 10
+        sysSection.addArrangedSubview(makeSectionHeader(String(localized: "System")))
+        let logo = UIImageView(image: UIImage(named: "TamioLogo"))
+        logo.contentMode = .scaleAspectFit
+        logo.layer.cornerRadius = 7.5
+        logo.layer.cornerCurve = .continuous
+        logo.layer.masksToBounds = true
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([logo.widthAnchor.constraint(equalToConstant: 30), logo.heightAnchor.constraint(equalToConstant: 30)])
+        let aboutDetail = updateBadge.available.map { "v\($0)" } ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        sysSection.addArrangedSubview(makeGroupedCard(rows: [
+            makeCardRow(destination: .settings, iconView: makeBadge("gearshape.fill", tint: .systemGray, size: 30), title: String(localized: "Settings"), detail: nil),
+            makeCardRow(destination: .diagnostics, iconView: makeBadge("doc.text.magnifyingglass", tint: .systemIndigo, size: 30), title: String(localized: "Diagnostic Logs"), detail: nil),
+            makeCardRow(destination: .about, iconView: logo, title: String(localized: "About Tamio"), detail: aboutDetail, detailTint: updateBadge.available != nil ? RXNativeColor.accent : nil),
+        ]))
+        stack.addArrangedSubview(sysSection)
+
+        let versionLabel = UILabel()
+        versionLabel.text = appVersion
+        versionLabel.font = .preferredFont(forTextStyle: .caption1)
+        versionLabel.textColor = .tertiaryLabel
+        versionLabel.textAlignment = .center
+        stack.addArrangedSubview(versionLabel)
+    }
+
+    private func makeBadge(_ icon: String, tint: UIColor, size: CGFloat) -> UIView {
+        let box = UIView()
+        box.backgroundColor = tint.withAlphaComponent(0.14)
+        box.layer.cornerRadius = size * 0.28
+        box.layer.cornerCurve = .continuous
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let iv = UIImageView(image: UIImage(systemName: icon))
+        iv.tintColor = tint
+        iv.preferredSymbolConfiguration = .init(pointSize: size * 0.48, weight: .semibold)
+        iv.contentMode = .scaleAspectFit
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(iv)
+        NSLayoutConstraint.activate([
+            box.widthAnchor.constraint(equalToConstant: size),
+            box.heightAnchor.constraint(equalToConstant: size),
+            iv.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+            iv.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
+        return box
+    }
+
+    private func makeSectionHeader(_ text: String) -> UILabel {
+        let lbl = UILabel()
+        lbl.text = text.uppercased()
+        lbl.font = .preferredFont(forTextStyle: .footnote).boldedFont()
+        lbl.textColor = .secondaryLabel
+        return lbl
+    }
+
+    private func makeUpdateBanner(version: String) -> UIControl {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let (icon, tint, headline, subtitle): (String, UIColor, String, String) = {
+            switch updateCenter.state {
+            case .downloading(_, let progress, _, _, _):
+                return ("arrow.down.circle.fill", RXNativeColor.accent, String(localized: "Downloading IPA…"), "Tamio \(version) · \(Int((progress * 100).rounded()))%")
+            case .verifying:
+                return ("arrow.down.circle.fill", RXNativeColor.accent, String(localized: "Verifying IPA…"), "Tamio \(version)")
+            case .readyToSave:
+                return ("checkmark.circle.fill", .systemGreen, String(localized: "IPA Ready to Save"), String(localized: "Tamio \(version) · Tap to save or self-sign"))
+            default:
+                return ("arrow.down.circle.fill", RXNativeColor.accent, String(localized: "New Version Available"), String(localized: "Tamio \(version) · Tap to view & download IPA"))
+            }
+        }()
+
+        let control = UIControl()
+        control.backgroundColor = tint.withAlphaComponent(isDark ? 0.16 : 0.09)
+        control.layer.cornerRadius = 18
+        control.layer.cornerCurve = .continuous
+        control.layer.borderWidth = 0.5
+        control.layer.borderColor = tint.withAlphaComponent(0.28).cgColor
+        control.addAction(UIAction { [weak self] _ in
+            HapticsPreference.impact()
+            self?.updateCenter.checkNow()
+        }, for: .touchUpInside)
+
+        let badge = makeBadge(icon, tint: tint, size: 36)
+        let hLbl = UILabel(); hLbl.text = headline; hLbl.font = .preferredFont(forTextStyle: .subheadline).boldedFont(); hLbl.textColor = .label
+        let sLbl = UILabel(); sLbl.text = subtitle; sLbl.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular); sLbl.textColor = .secondaryLabel; sLbl.numberOfLines = 0
+        let ts = UIStackView(arrangedSubviews: [hLbl, sLbl]); ts.axis = .vertical; ts.spacing = 2
+        let chev = UIImageView(image: UIImage(systemName: "chevron.right")); chev.tintColor = .tertiaryLabel; chev.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        chev.contentMode = .scaleAspectFit
+        chev.setContentHuggingPriority(.required, for: .horizontal)
+        chev.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [badge, ts, chev]); row.axis = .horizontal; row.alignment = .center; row.spacing = 12; row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        control.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: control.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: control.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: control.topAnchor, constant: 14),
+            row.bottomAnchor.constraint(equalTo: control.bottomAnchor, constant: -14),
+        ])
+        return control
+    }
+
+    private func makeFleetSummaryCard() -> UIView {
+        let card = RXGlassSurfaceView(style: .regular, cornerRadius: 22)
+
+        let total = store.machineGroup.machines.count
+        let online = store.machineGroup.machines.filter { machine in
+            guard let s = live.session(for: machine.id) else { return false }
+            return s.phase == .connected && s.status.hasData
+        }.count
+        let activeTerms = terminalManager.terminals.count
+        let activeTunnels = forwardBackend.container.count
+
+        let logo = UIImageView(image: UIImage(named: "TamioLogo"))
+        logo.contentMode = .scaleAspectFit
+        logo.layer.cornerRadius = 10
+        logo.layer.cornerCurve = .continuous
+        logo.layer.masksToBounds = true
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([logo.widthAnchor.constraint(equalToConstant: 40), logo.heightAnchor.constraint(equalToConstant: 40)])
+
+        let tLbl = UILabel()
+        tLbl.text = String(localized: "Tamio Workspace")
+        tLbl.font = .preferredFont(forTextStyle: .subheadline).boldedFont()
+        tLbl.numberOfLines = 0
+        tLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let sLbl = UILabel()
+        sLbl.text = total == 0 ? String(localized: "No servers configured yet") : String(localized: "\(online) of \(total) servers online")
+        sLbl.font = .preferredFont(forTextStyle: .caption1)
+        sLbl.textColor = .secondaryLabel
+        sLbl.numberOfLines = 0
+        sLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let ts = UIStackView(arrangedSubviews: [tLbl, sLbl])
+        ts.axis = .vertical
+        ts.spacing = 2
+        ts.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        ts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let (syncText, syncIcon, syncTint): (String, String, UIColor) = {
+            switch sync.status {
+            case .synced: return (String(localized: "iCloud Synced"), "checkmark.icloud.fill", .systemGreen)
+            case .syncing: return (String(localized: "Syncing…"), "arrow.triangle.2.circlepath.icloud.fill", .systemBlue)
+            case .off: return (String(localized: "Sync Off"), "icloud.slash.fill", .secondaryLabel)
+            case .locked: return (String(localized: "Sync Locked"), "lock.icloud.fill", .systemOrange)
+            case .unavailable, .unreadable, .failed: return (String(localized: "Sync Issue"), "exclamationmark.icloud.fill", .systemRed)
+            }
+        }()
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let pill = UIControl()
+        pill.backgroundColor = syncTint.withAlphaComponent(isDark ? 0.18 : 0.11)
+        pill.layer.cornerRadius = 12
+        pill.layer.cornerCurve = .continuous
+        pill.layer.borderWidth = 0.5
+        pill.layer.borderColor = syncTint.withAlphaComponent(isDark ? 0.32 : 0.20).cgColor
+        pill.accessibilityLabel = syncText
+        pill.accessibilityHint = String(localized: "Opens iCloud Sync settings")
+        pill.addAction(UIAction { [weak self] _ in
+            HapticsPreference.impact()
+            self?.onOpen(.cloudSync)
+        }, for: .touchUpInside)
+        pill.addAction(UIAction { [weak pill] _ in
+            UIView.animate(withDuration: 0.12, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                pill?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            }
+        }, for: [.touchDown, .touchDragEnter])
+        pill.addAction(UIAction { [weak pill] _ in
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.65, initialSpringVelocity: 0.6, options: [.allowUserInteraction]) {
+                pill?.transform = .identity
+            }
+        }, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+
+        let pIcon = UIImageView(image: UIImage(systemName: syncIcon))
+        pIcon.tintColor = syncTint
+        pIcon.preferredSymbolConfiguration = .init(pointSize: 11.5, weight: .semibold)
+        pIcon.contentMode = .scaleAspectFit
+        pIcon.translatesAutoresizingMaskIntoConstraints = false
+        pIcon.setContentHuggingPriority(.required, for: .horizontal)
+        pIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            pIcon.widthAnchor.constraint(equalToConstant: 14),
+            pIcon.heightAnchor.constraint(equalToConstant: 14),
+        ])
+        if case .syncing = sync.status {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0
+            pulse.toValue = 0.4
+            pulse.duration = 0.75
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pIcon.layer.add(pulse, forKey: "syncPulse")
+        }
+
+        let pLbl = UILabel()
+        pLbl.text = syncText
+        pLbl.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        pLbl.textColor = syncTint
+        pLbl.numberOfLines = 1
+        pLbl.lineBreakMode = .byClipping
+        pLbl.setContentHuggingPriority(.required, for: .horizontal)
+        pLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let pRow = UIStackView(arrangedSubviews: [pIcon, pLbl])
+        pRow.axis = .horizontal
+        pRow.alignment = .center
+        pRow.spacing = 4
+        pRow.isUserInteractionEnabled = false
+        pRow.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(pRow)
+        pill.setContentHuggingPriority(.required, for: .horizontal)
+        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            pRow.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 9),
+            pRow.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -9),
+            pRow.topAnchor.constraint(equalTo: pill.topAnchor, constant: 5),
+            pRow.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -5),
+        ])
+
+        let top = UIStackView(arrangedSubviews: [logo, ts, pill])
+        top.axis = .horizontal
+        top.alignment = .center
+        top.spacing = 10
+
+        let div = UIView(); div.backgroundColor = .separator.withAlphaComponent(0.45)
+        div.translatesAutoresizingMaskIntoConstraints = false; div.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+
+        func stat(_ value: String, _ label: String, icon: String, tint: UIColor) -> UIView {
+            let b = makeBadge(icon, tint: tint, size: 24)
+            let v = UILabel(); v.text = value; v.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+            let l = UILabel(); l.text = label; l.font = .systemFont(ofSize: 10.5); l.textColor = .secondaryLabel
+            let s = UIStackView(arrangedSubviews: [v, l]); s.axis = .vertical; s.spacing = 0
+            let h = UIStackView(arrangedSubviews: [b, s]); h.axis = .horizontal; h.alignment = .center; h.spacing = 7
+            let wrap = UIView()
+            h.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(h)
+            NSLayoutConstraint.activate([
+                h.centerXAnchor.constraint(equalTo: wrap.centerXAnchor),
+                h.topAnchor.constraint(equalTo: wrap.topAnchor),
+                h.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+            ])
+            return wrap
+        }
+
+        let stats = UIStackView(arrangedSubviews: [
+            stat("\(total)", String(localized: "Servers"), icon: "server.rack", tint: .systemBlue),
+            stat("\(activeTerms)", String(localized: "Sessions"), icon: "terminal", tint: activeTerms > 0 ? .systemGreen : .secondaryLabel),
+            stat("\(activeTunnels)", String(localized: "Tunnels"), icon: "arrow.left.arrow.right", tint: activeTunnels > 0 ? .systemTeal : .secondaryLabel),
+        ])
+        stats.axis = .horizontal
+        stats.distribution = .fillEqually
+
+        let body = UIStackView(arrangedSubviews: [top, div, stats])
+        body.axis = .vertical; body.spacing = 14
+        body.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 14),
+            body.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -14),
+            body.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 14),
+            body.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private func makeTile(
+        destination: MoreView.Destination,
         title: String,
         subtitle: String,
-        systemImage: String,
-        tint: Color,
+        icon: String,
+        tint: UIColor,
         badge: String?,
-        badgeAccent: Color? = nil,
-        isActive: Bool = false
-    ) -> some View {
-        Button {
-            HapticsPreference.impact()
-            pushed = destination
-        } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center) {
-                    AppleFeatureBadge(systemImage: systemImage, tint: tint, size: 36)
-                    Spacer(minLength: 4)
-                    if let badge {
-                        HStack(spacing: 4) {
-                            if isActive {
-                                Circle()
-                                    .fill(Color.green)
-                                    .frame(width: 6, height: 6)
-                            }
-                            Text(badge)
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                        }
-                        .foregroundStyle(badgeAccent ?? .secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            (badgeAccent ?? Color.primary).opacity(badgeAccent == nil ? 0.06 : 0.14),
-                            in: Capsule()
-                        )
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        badgeTint: UIColor? = nil,
+        activeDot: Bool = false
+    ) -> UIControl {
+        let tile = UIControl()
+        let glass = RXGlassSurfaceView(style: .regular, cornerRadius: 20, tint: nil, interactive: true)
+        glass.isUserInteractionEnabled = false
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        tile.addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: tile.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: tile.trailingAnchor),
+            glass.topAnchor.constraint(equalTo: tile.topAnchor),
+            glass.bottomAnchor.constraint(equalTo: tile.bottomAnchor),
+        ])
+        tile.addAction(UIAction { [weak tile, weak glass] _ in
+            glass?.playGlintSweep(duration: 0.45)
+            UIView.animate(withDuration: 0.10, delay: 0, options: [.allowUserInteraction]) {
+                tile?.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-            )
-            .shadow(
-                color: colorScheme == .dark ? .clear : Color.black.opacity(0.03),
-                radius: 8,
-                x: 0,
-                y: 2
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }, for: [.touchDown, .touchDragEnter])
+        tile.addAction(UIAction { [weak tile] _ in
+            UIView.animate(withDuration: 0.30, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.5, options: [.allowUserInteraction]) {
+                tile?.transform = .identity
+            }
+        }, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        tile.addAction(UIAction { [weak self] _ in
+            HapticsPreference.impact()
+            self?.onOpen(destination)
+        }, for: .touchUpInside)
+
+        let top = UIStackView(arrangedSubviews: [makeBadge(icon, tint: tint, size: 36), UIView()])
+        top.axis = .horizontal; top.alignment = .center; top.isUserInteractionEnabled = false
+        if let badge {
+            let pill = UILabel()
+            pill.text = activeDot ? "  ● \(badge)  " : "  \(badge)  "
+            pill.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            pill.textColor = badgeTint ?? .secondaryLabel
+            pill.backgroundColor = (badgeTint ?? .label).withAlphaComponent(badgeTint == nil ? 0.06 : 0.14)
+            pill.layer.cornerRadius = 10
+            pill.layer.masksToBounds = true
+            top.addArrangedSubview(pill)
         }
-        .buttonStyle(.plain)
-        .appleZoomSource(id: destination.id, in: zoomNamespace, cornerRadius: 18)
+
+        let tLbl = UILabel(); tLbl.text = title; tLbl.font = .preferredFont(forTextStyle: .subheadline).boldedFont(); tLbl.numberOfLines = 0
+        let sLbl = UILabel(); sLbl.text = subtitle; sLbl.font = .preferredFont(forTextStyle: .caption1); sLbl.textColor = .secondaryLabel; sLbl.numberOfLines = 0
+        let textStack = UIStackView(arrangedSubviews: [tLbl, sLbl]); textStack.axis = .vertical; textStack.spacing = 3; textStack.isUserInteractionEnabled = false
+
+        let body = UIStackView(arrangedSubviews: [top, textStack]); body.axis = .vertical; body.spacing = 14; body.isUserInteractionEnabled = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        tile.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: tile.leadingAnchor, constant: 14),
+            body.trailingAnchor.constraint(equalTo: tile.trailingAnchor, constant: -14),
+            body.topAnchor.constraint(equalTo: tile.topAnchor, constant: 14),
+            body.bottomAnchor.constraint(lessThanOrEqualTo: tile.bottomAnchor, constant: -14),
+        ])
+        return tile
     }
 
-    private func moreCardRow(
-        destination: Destination,
+    private func makeGroupedCard(rows: [UIView]) -> UIView {
+        let card = RXGlassSurfaceView(style: .regular, cornerRadius: 20)
+
+        let s = UIStackView()
+        s.axis = .vertical; s.spacing = 0
+        for (i, row) in rows.enumerated() {
+            s.addArrangedSubview(row)
+            if i < rows.count - 1 {
+                let wrap = UIView()
+                let div = UIView(); div.backgroundColor = .separator.withAlphaComponent(0.35); div.translatesAutoresizingMaskIntoConstraints = false
+                wrap.addSubview(div)
+                NSLayoutConstraint.activate([
+                    div.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 56),
+                    div.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+                    div.topAnchor.constraint(equalTo: wrap.topAnchor),
+                    div.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+                    div.heightAnchor.constraint(equalToConstant: 0.5),
+                ])
+                s.addArrangedSubview(wrap)
+            }
+        }
+        s.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(s)
+        NSLayoutConstraint.activate([
+            s.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
+            s.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor),
+            s.topAnchor.constraint(equalTo: card.contentView.topAnchor),
+            s.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
+        ])
+        return card
+    }
+
+    private func makeCardRow(
+        destination: MoreView.Destination,
+        iconView: UIView,
         title: String,
         detail: String?,
-        detailTint: Color? = nil,
-        @ViewBuilder icon: () -> some View
-    ) -> some View {
-        Button {
+        detailTint: UIColor? = nil
+    ) -> UIView {
+        let control = UIControl()
+        control.addAction(UIAction { [weak self] _ in
             HapticsPreference.impact()
-            pushed = destination
-        } label: {
-            HStack(spacing: 12) {
-                icon()
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(detailTint != nil ? .caption.weight(.semibold).monospacedDigit() : .subheadline)
-                        .foregroundStyle(detailTint ?? .secondary)
-                        .padding(.horizontal, detailTint != nil ? 8 : 0)
-                        .padding(.vertical, detailTint != nil ? 3 : 0)
-                        .background {
-                            if let detailTint {
-                                Capsule().fill(detailTint.opacity(0.14))
-                            }
-                        }
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+            self?.onOpen(destination)
+        }, for: .touchUpInside)
+
+        let tLbl = UILabel(); tLbl.text = title; tLbl.font = .preferredFont(forTextStyle: .body)
+        var views: [UIView] = [iconView, tLbl]
+        if let detail, !detail.isEmpty {
+            let dLbl = UILabel()
+            dLbl.text = detailTint != nil ? "  \(detail)  " : detail
+            dLbl.font = detailTint != nil ? .monospacedDigitSystemFont(ofSize: 12, weight: .semibold) : .preferredFont(forTextStyle: .subheadline)
+            dLbl.textColor = detailTint ?? .secondaryLabel
+            if let detailTint {
+                dLbl.backgroundColor = detailTint.withAlphaComponent(0.14)
+                dLbl.layer.cornerRadius = 9
+                dLbl.layer.masksToBounds = true
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            dLbl.setContentHuggingPriority(.required, for: .horizontal)
+            dLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+            views.append(dLbl)
         }
-        .buttonStyle(.plain)
+        let chev = UIImageView(image: UIImage(systemName: "chevron.right")); chev.tintColor = .tertiaryLabel
+        chev.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        chev.contentMode = .scaleAspectFit
+        chev.setContentHuggingPriority(.required, for: .horizontal)
+        chev.setContentCompressionResistancePriority(.required, for: .horizontal)
+        views.append(chev)
+
+        let row = UIStackView(arrangedSubviews: views)
+        row.axis = .horizontal; row.alignment = .center; row.spacing = 12; row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        control.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: control.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: control.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: control.topAnchor, constant: 12),
+            row.bottomAnchor.constraint(equalTo: control.bottomAnchor, constant: -12),
+        ])
+        return control
+    }
+}
+
+private extension UIFont {
+    func boldedFont() -> UIFont {
+        guard let desc = fontDescriptor.withSymbolicTraits(.traitBold) else { return self }
+        return UIFont(descriptor: desc, size: pointSize)
     }
 }
 

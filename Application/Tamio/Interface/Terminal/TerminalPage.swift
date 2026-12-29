@@ -8,6 +8,8 @@
 //  endpoint, then live figures while monitored.
 //
 
+import AppKit
+import Combine
 import MachineStatusView
 import SwiftUI
 import TamioAssistant
@@ -193,6 +195,22 @@ struct TerminalPage: View {
                 .keyboardShortcut("+", modifiers: .command)
                 .help(String(localized: "Larger Text (\(store.terminalFontSize) pt)"))
             }
+            if context.remoteType != .local {
+                Toggle(isOn: Binding(
+                    get: { context.isLoggingSession },
+                    set: { _ in TerminalSessionActions.toggleLogging(context) }
+                )) {
+                    Label(
+                        context.isLoggingSession ? String(localized: "Stop Logging") : String(localized: "Start Logging"),
+                        systemImage: context.isLoggingSession ? "record.circle.fill" : "record.circle"
+                    )
+                }
+                .tint(context.isLoggingSession ? .red : nil)
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .help(context.isLoggingSession
+                    ? String(localized: "Stop session logging (⌥⌘L)")
+                    : String(localized: "Start session logging (⌥⌘L)"))
+            }
             Toggle(isOn: Binding(
                 get: { findState.isPresented },
                 set: { next in
@@ -252,12 +270,111 @@ struct TerminalPage: View {
         .onAppear {
             context.interfaceToken = interfaceToken
             context.termInterface.setActive(isActive)
+            wireTerminalEnhancements()
         }
         .onChange(of: isActive) { active in
             context.termInterface.setActive(active)
+            if !active { context.termInterface.dismissCommandSuggestions() }
         }
         .onDisappear {
             context.termInterface.setActive(false)
+            context.termInterface.dismissCommandSuggestions()
+        }
+        .sheet(item: $context.passwordPrompt) { prompt in
+            TerminalPasswordPromptSheet(
+                prompt: prompt,
+                onCancel: { context.dismissPasswordPrompt() },
+                onSubmit: { password, save in
+                    context.submitManualPassword(password, saveToServer: save)
+                }
+            )
+        }
+    }
+
+    private func wireTerminalEnhancements() {
+        let menuActions = TerminalContextMenuActions()
+        menuActions.isConnected = { [weak context] in
+            guard let context else { return false }
+            return context.remoteType == .local ? !context.closed : !context.closed
+        }
+        menuActions.canReconnect = { [weak context] in
+            guard let context else { return false }
+            return context.closed
+        }
+        menuActions.allowsEncodingSwitch = { [weak context] in
+            guard let context else { return false }
+            return context.remoteType != .local
+        }
+        menuActions.currentEncoding = { [weak context] in
+            guard let context else { return .utf8 }
+            return TerminalTextEncoding.from(context.textEncoding)
+        }
+        menuActions.onSelectEncoding = { [weak context] encoding in
+            context?.updateTextEncoding(encoding.stringEncoding)
+        }
+        menuActions.onReconnect = { [weak context] in
+            context?.reconnect()
+        }
+        menuActions.onSearch = { [weak context, weak findState] in
+            guard let context, let findState else { return }
+            withAnimation(.snappy(duration: 0.18)) {
+                findState.present(on: context.termInterface)
+            }
+        }
+        menuActions.allowsSessionLogging = { [weak context] in
+            guard let context else { return false }
+            return context.remoteType != .local
+        }
+        menuActions.isLoggingSession = { [weak context] in
+            context?.isLoggingSession ?? false
+        }
+        menuActions.currentLogPath = { [weak context] in
+            context?.currentLogURL?.path ?? context?.lastSessionLogURL?.path
+        }
+        menuActions.onToggleSessionLog = { [weak context] in
+            guard let context else { return }
+            TerminalSessionActions.toggleLogging(context)
+        }
+        menuActions.onRevealLogFolder = { [weak context] in
+            guard let context else { return }
+            TerminalSessionActions.revealLog(context)
+        }
+        menuActions.onCopyLogPath = { [weak context] in
+            guard let path = context?.currentLogURL?.path ?? context?.lastSessionLogURL?.path else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        }
+        context.termInterface.configureContextMenu(menuActions)
+
+        if context.remoteType != .local {
+            context.onCommandInputChanged = { [weak context] query in
+                guard let context else { return }
+                guard CommandHistoryStore.isEnabled, !context.closed, !query.isEmpty else {
+                    context.termInterface.dismissCommandSuggestions()
+                    return
+                }
+                let matches = CommandHistoryStore.shared.suggestions(for: query, in: context.historyScopeKey)
+                    .map {
+                        TerminalCommandSuggestion(
+                            command: $0.command,
+                            count: $0.count,
+                            isPrefix: $0.isPrefix,
+                            matchedIndices: $0.matchedIndices
+                        )
+                    }
+                context.termInterface.updateCommandSuggestions(query: query, items: matches) { [weak context] picked, typed in
+                    guard let context, !context.closed else { return }
+                    if picked.isPrefix, picked.command.lowercased().hasPrefix(typed.lowercased()) {
+                        let suffix = String(picked.command.dropFirst(typed.count))
+                        context.insertBuffer(suffix)
+                    } else {
+                        context.insertBuffer("\u{15}" + picked.command)
+                    }
+                    context.replaceTrackedCommandLine(picked.command)
+                }
+            }
+        } else {
+            context.onCommandInputChanged = nil
         }
     }
 
@@ -336,118 +453,383 @@ private struct TerminalLiveAIBannerHost: View {
     }
 }
 
-/// Non-intrusive live banner above the SSH terminal while AI executes a remote command.
+/// Non-intrusive live banner above the SSH terminal while AI executes a remote command (Pure AppKit).
 private struct TerminalLiveAIBanner: View {
     let operation: AssistantActivitySummary.SSHOperation
     let onInspect: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var pulse = false
 
     var body: some View {
-        let bannerBackground = Color.accentColor.opacity(0.12)
-        return HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                if !reduceMotion, scenePhase == .active {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.32))
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(pulse ? 1.35 : 0.85)
-                        .opacity(pulse ? 0.15 : 0.85)
-                        .onAppear {
-                            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                                pulse = true
-                            }
-                        }
-                        .onDisappear { pulse = false }
-                }
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 7, height: 7)
-            }
-            .frame(width: 14, height: 14)
-            .padding(.top, 2)
-
-            Image(systemName: "sparkles")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .padding(.top, 2)
-
-            Text(String(localized: "AI running on SSH:"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.rxInk)
-                .fixedSize()
-                .padding(.top, 1)
-
-            if let cmd = operation.command, !cmd.isEmpty {
-                AssistantBoundedScrollView(maxHeight: 36, showsIndicators: false) {
-                    Text("$ \(cmd)")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.rxInkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .help("$ \(cmd)")
-            } else if let reason = operation.reason, !reason.isEmpty {
-                AssistantBoundedScrollView(maxHeight: 36, showsIndicators: false) {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(.rxInkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .help(reason)
-            } else {
-                Spacer(minLength: 8)
-            }
-
-            Button(String(localized: "Inspect"), action: onInspect)
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .fixedSize()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.accentColor.opacity(0.14), in: Capsule())
-        }
-        .padding(.horizontal, RX.Space.s3)
-        .padding(.vertical, 7)
-        .background(bannerBackground)
+        TerminalLiveAIBannerBridge(
+            command: operation.command,
+            reason: operation.reason,
+            onInspect: onInspect
+        )
     }
 }
 
-/// Live CPU, memory and traffic while a monitor is open on the server. The
-/// address is not repeated here: the sidebar and the window title name the
-/// server already.
-private struct TerminalStatusBar: View {
-    @ObservedObject var context: TerminalManager.Context
-    @ObservedObject var monitors = MonitorCenter.shared
+private struct TerminalLiveAIBannerBridge: NSViewRepresentable {
+    let command: String?
+    let reason: String?
+    let onInspect: () -> Void
 
-    var body: some View {
-        HStack(spacing: RX.Space.s4) {
-            Spacer(minLength: RX.Space.s2)
-            if let session = monitors.session(for: context.machine.id) {
-                LiveFigures(session: session)
-            }
-        }
-        .font(.system(size: 11).monospacedDigit())
-        .foregroundStyle(.rxInkSecondary)
-        .padding(.horizontal, RX.Space.s1)
+    func makeNSView(context _: Context) -> TerminalLiveAIBannerNSView {
+        TerminalLiveAIBannerNSView()
     }
 
-    private struct LiveFigures: View {
-        @ObservedObject var session: MonitorSession
-        var body: some View {
-            if session.status.hasData {
-                Text("CPU \(RXFormat.percent(Double(session.status.processor.summary.sumUsed)))%")
-                Text("Mem \(RXFormat.percent(session.status.memoryUsedPercent))%")
-                Text("↓ \(RXFormat.rateString(Double(session.status.totalReceivePerSecond))) ↑ \(RXFormat.rateString(Double(session.status.totalTransmitPerSecond)))")
-            }
+    func updateNSView(_ nsView: TerminalLiveAIBannerNSView, context _: Context) {
+        nsView.configure(command: command, reason: reason, onInspect: onInspect)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TerminalLiveAIBannerNSView, context _: Context) -> CGSize? {
+        let raw = proposal.width ?? 600
+        guard raw.isFinite, raw > 0 else { return nil }
+        let w = max(240, raw)
+        nsView.frame = NSRect(x: 0, y: 0, width: w, height: 60)
+        return CGSize(width: w, height: min(56, max(30, nsView.fittingSize.height)))
+    }
+}
+
+@MainActor
+private final class TerminalLiveAIBannerNSView: NSView {
+    private let pulseRing = NSView()
+    private let dot = NSView()
+    private let textLabel = NSTextField(wrappingLabelWithString: "")
+    private let textScroll = NSScrollView()
+    private let inspectBtn = NSButton(title: String(localized: "Inspect"), target: nil, action: nil)
+    private var onInspect: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.12).cgColor
+        setupUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        let dotWrap = NSView()
+        dotWrap.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotWrap.widthAnchor.constraint(equalToConstant: 14), dotWrap.heightAnchor.constraint(equalToConstant: 14)])
+        pulseRing.wantsLayer = true
+        pulseRing.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.32).cgColor
+        pulseRing.layer?.cornerRadius = 7
+        pulseRing.frame = NSRect(x: 0, y: 0, width: 14, height: 14)
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = RXNativeColor.accent.cgColor
+        dot.layer?.cornerRadius = 3.5
+        dot.frame = NSRect(x: 3.5, y: 3.5, width: 7, height: 7)
+        dotWrap.addSubview(pulseRing)
+        dotWrap.addSubview(dot)
+
+        let spark = NSImageView(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)!)
+        spark.contentTintColor = RXNativeColor.accent
+        spark.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        spark.setContentHuggingPriority(.required, for: .horizontal)
+
+        let title = NSTextField(labelWithString: String(localized: "AI running on SSH:"))
+        title.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        title.textColor = RXNativeColor.ink
+        title.setContentHuggingPriority(.required, for: .horizontal)
+
+        textLabel.textColor = RXNativeColor.inkSecondary
+        textLabel.isSelectable = true
+        textLabel.translatesAutoresizingMaskIntoConstraints = false
+        textScroll.drawsBackground = false
+        textScroll.borderType = .noBorder
+        textScroll.hasVerticalScroller = false
+        textScroll.documentView = textLabel
+        textScroll.translatesAutoresizingMaskIntoConstraints = false
+        textScroll.heightAnchor.constraint(lessThanOrEqualToConstant: 36).isActive = true
+
+        inspectBtn.isBordered = false
+        inspectBtn.font = .systemFont(ofSize: 11, weight: .semibold)
+        inspectBtn.contentTintColor = RXNativeColor.accent
+        inspectBtn.wantsLayer = true
+        inspectBtn.layer?.cornerRadius = 9
+        inspectBtn.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.14).cgColor
+        inspectBtn.target = self
+        inspectBtn.action = #selector(onInspectTapped)
+        inspectBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [dotWrap, spark, title, textScroll, NSView(), inspectBtn])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s3),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s3),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pulseRing.layer?.removeAnimation(forKey: "pulse")
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 0.85
+        anim.toValue = 0.15
+        anim.duration = 0.95
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        pulseRing.layer?.add(anim, forKey: "pulse")
+    }
+
+    func configure(command: String?, reason: String?, onInspect: @escaping () -> Void) {
+        self.onInspect = onInspect
+        if let command, !command.isEmpty {
+            textScroll.isHidden = false
+            textLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+            textLabel.stringValue = "$ \(command)"
+            toolTip = "$ \(command)"
+        } else if let reason, !reason.isEmpty {
+            textScroll.isHidden = false
+            textLabel.font = .systemFont(ofSize: 11.5)
+            textLabel.stringValue = reason
+            toolTip = reason
+        } else {
+            textScroll.isHidden = true
+            toolTip = nil
         }
+    }
+
+    @objc private func onInspectTapped() { onInspect?() }
+}
+
+/// Live session recording status plus CPU, memory and traffic while monitored (Pure AppKit).
+private struct TerminalStatusBar: View {
+    @ObservedObject var context: TerminalManager.Context
+
+    var body: some View {
+        TerminalStatusBarBridge(
+            machineID: context.machine.id,
+            isLogging: context.isLoggingSession,
+            logURL: context.currentLogURL,
+            onRevealLog: { TerminalSessionActions.revealLog(context) },
+            onStopLog: { context.stopSessionLog() }
+        )
+        .frame(height: 18)
+    }
+}
+
+private struct TerminalStatusBarBridge: NSViewRepresentable {
+    let machineID: RDMachine.ID
+    let isLogging: Bool
+    let logURL: URL?
+    let onRevealLog: () -> Void
+    let onStopLog: () -> Void
+
+    func makeNSView(context _: Context) -> TerminalStatusBarNSView {
+        TerminalStatusBarNSView(machineID: machineID)
+    }
+
+    func updateNSView(_ nsView: TerminalStatusBarNSView, context _: Context) {
+        nsView.update(
+            machineID: machineID,
+            isLogging: isLogging,
+            logURL: logURL,
+            onRevealLog: onRevealLog,
+            onStopLog: onStopLog
+        )
+    }
+}
+
+@MainActor
+private final class TerminalStatusBarNSView: NSView {
+    private var machineID: RDMachine.ID
+    private var sessionsCancellable: AnyCancellable?
+    private var updateCancellable: AnyCancellable?
+    private let recPill = NSView()
+    private let recDot = NSView()
+    private let recButton = NSButton(title: "", target: nil, action: nil)
+    private let stopButton = NSButton(title: "", target: nil, action: nil)
+    private let label = NSTextField(labelWithString: "")
+    private var onRevealLog: (() -> Void)?
+    private var onStopLog: (() -> Void)?
+    private var isLogging = false
+
+    init(machineID: RDMachine.ID) {
+        self.machineID = machineID
+        super.init(frame: .zero)
+
+        recPill.wantsLayer = true
+        recPill.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.14).cgColor
+        recPill.layer?.cornerRadius = 8
+        recPill.translatesAutoresizingMaskIntoConstraints = false
+        recPill.isHidden = true
+
+        recDot.wantsLayer = true
+        recDot.layer?.backgroundColor = NSColor.systemRed.cgColor
+        recDot.layer?.cornerRadius = 3
+        recDot.translatesAutoresizingMaskIntoConstraints = false
+
+        recButton.isBordered = false
+        recButton.font = .monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+        recButton.contentTintColor = .systemRed
+        recButton.target = self
+        recButton.action = #selector(revealLogTapped)
+        recButton.translatesAutoresizingMaskIntoConstraints = false
+        recButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        stopButton.isBordered = false
+        stopButton.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: String(localized: "Stop Logging"))
+        stopButton.symbolConfiguration = .init(pointSize: 8.5, weight: .bold)
+        stopButton.contentTintColor = .systemRed
+        stopButton.toolTip = String(localized: "Stop Logging")
+        stopButton.target = self
+        stopButton.action = #selector(stopLogTapped)
+        stopButton.translatesAutoresizingMaskIntoConstraints = false
+
+        recPill.addSubview(recDot)
+        recPill.addSubview(recButton)
+        recPill.addSubview(stopButton)
+        addSubview(recPill)
+
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        label.textColor = RXNativeColor.inkSecondary
+        label.alignment = .right
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            recPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s1),
+            recPill.centerYAnchor.constraint(equalTo: centerYAnchor),
+            recPill.heightAnchor.constraint(equalToConstant: 16),
+
+            recDot.leadingAnchor.constraint(equalTo: recPill.leadingAnchor, constant: 6),
+            recDot.centerYAnchor.constraint(equalTo: recPill.centerYAnchor),
+            recDot.widthAnchor.constraint(equalToConstant: 6),
+            recDot.heightAnchor.constraint(equalToConstant: 6),
+
+            recButton.leadingAnchor.constraint(equalTo: recDot.trailingAnchor, constant: 5),
+            recButton.centerYAnchor.constraint(equalTo: recPill.centerYAnchor),
+
+            stopButton.leadingAnchor.constraint(equalTo: recButton.trailingAnchor, constant: 4),
+            stopButton.trailingAnchor.constraint(equalTo: recPill.trailingAnchor, constant: -5),
+            stopButton.centerYAnchor.constraint(equalTo: recPill.centerYAnchor),
+            stopButton.widthAnchor.constraint(equalToConstant: 12),
+            stopButton.heightAnchor.constraint(equalToConstant: 12),
+
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s1),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: recPill.trailingAnchor, constant: RX.Space.s2),
+        ])
+        sessionsCancellable = MonitorCenter.shared.$sessions
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.bindSession() }
+        bindSession()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updatePulseAnimation()
+    }
+
+    func update(
+        machineID next: RDMachine.ID,
+        isLogging: Bool,
+        logURL: URL?,
+        onRevealLog: @escaping () -> Void,
+        onStopLog: @escaping () -> Void
+    ) {
+        self.onRevealLog = onRevealLog
+        self.onStopLog = onStopLog
+        let loggingChanged = self.isLogging != isLogging
+        self.isLogging = isLogging
+
+        recPill.isHidden = !isLogging
+        if isLogging {
+            let name = logURL?.lastPathComponent ?? ""
+            recButton.title = name.isEmpty ? "REC" : "REC · \(name)"
+            recButton.toolTip = logURL?.path
+        } else {
+            recButton.title = ""
+            recButton.toolTip = nil
+        }
+        if loggingChanged {
+            updatePulseAnimation()
+        }
+
+        if next != machineID {
+            machineID = next
+            bindSession()
+        }
+    }
+
+    private func updatePulseAnimation() {
+        recDot.layer?.removeAnimation(forKey: "recPulse")
+        guard isLogging, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            recDot.layer?.opacity = 1
+            return
+        }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.25
+        anim.duration = 0.85
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        recDot.layer?.add(anim, forKey: "recPulse")
+    }
+
+    @objc private func revealLogTapped() { onRevealLog?() }
+    @objc private func stopLogTapped() { onStopLog?() }
+
+    private func bindSession() {
+        updateCancellable = nil
+        guard let session = MonitorCenter.shared.session(for: machineID) else {
+            label.stringValue = ""
+            return
+        }
+        updateCancellable = session.$lastUpdate
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.render(session) }
+        render(session)
+    }
+
+    private func render(_ session: MonitorSession) {
+        guard session.status.hasData else {
+            label.stringValue = ""
+            return
+        }
+        let cpu = RXFormat.percent(Double(session.status.processor.summary.sumUsed))
+        let mem = RXFormat.percent(session.status.memoryUsedPercent)
+        let rx = RXFormat.rateString(Double(session.status.totalReceivePerSecond))
+        let tx = RXFormat.rateString(Double(session.status.totalTransmitPerSecond))
+        label.stringValue = "CPU \(cpu)%    Mem \(mem)%    ↓ \(rx) ↑ \(tx)"
     }
 }
 
 enum TerminalSessionActions {
+    @MainActor
+    static func toggleLogging(_ context: TerminalManager.Context) {
+        do {
+            _ = try context.toggleSessionLog()
+        } catch {
+            Dialogs.presentError(with: error.localizedDescription)
+        }
+    }
+
+    @MainActor
+    static func revealLog(_ context: TerminalManager.Context) {
+        if let url = context.currentLogURL ?? context.lastSessionLogURL,
+           FileManager.default.fileExists(atPath: url.path)
+        {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        let dir = SessionLogSettings.resolvedDirectoryURL()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
     @MainActor
     static func close(_ context: TerminalManager.Context) {
         let manager = TerminalManager.shared
@@ -511,5 +893,69 @@ extension TerminalManager.Context {
             self.putInformation(String(localized: "    If the server was edited, open a new terminal instead."))
             self.processBootstrap()
         }
+    }
+}
+
+private struct TerminalPasswordPromptSheet: View {
+    let prompt: TerminalPasswordPrompt
+    let onCancel: () -> Void
+    let onSubmit: (String, Bool) -> Void
+
+    @State private var password = ""
+    @State private var saveToServer = false
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Enter SSH Password")
+                        .font(.headline)
+                    Text("\(prompt.username)@\(prompt.host):\(prompt.port)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let detail = prompt.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SecureField("Password", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .focused($fieldFocused)
+                .onSubmit(submit)
+
+            if prompt.canSaveToServer {
+                Toggle("Save password to this server", isOn: $saveToServer)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Connect", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(password.isEmpty)
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear { fieldFocused = true }
+    }
+
+    private func submit() {
+        guard !password.isEmpty else { return }
+        onSubmit(password, prompt.canSaveToServer && saveToServer)
     }
 }

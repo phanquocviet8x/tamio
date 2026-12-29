@@ -9,6 +9,8 @@
 //  goes on meanwhile.
 //
 
+import AppKit
+import Combine
 import SwiftUI
 import TamioDesign
 import TamioModule
@@ -19,59 +21,29 @@ struct FileTransferPage: View {
     @ObservedObject var context: FileTransferContext
     /// False while another page is shown in its place.
     var active = true
-    @StateObject private var left: PaneModel
-    @StateObject private var right: PaneModel
-    @ObservedObject private var directories = TerminalDirectories.shared
-    /// The terminal's report Files last went to: a folder the terminal has
-    /// not left since is not gone to again, so browsing elsewhere stays put.
-    @State private var followed: Int?
-
-    init(context: FileTransferContext, active: Bool = true) {
-        self.context = context
-        self.active = active
-        _left = StateObject(wrappedValue: PaneModel(browser: LocalBrowser()))
-        _right = StateObject(wrappedValue: PaneModel(browser: RemoteBrowser(machine: context.machine)))
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                FilePane(model: left, peer: right, context: context)
-                Rectangle().fill(Color.rxHairline).frame(width: 1)
-                FilePane(model: right, peer: left, context: context)
-            }
-            TransferBar()
-        }
-        .background(Color.rxSurface.opacity(0.4))
-        .pageChrome()
-        // The toolbar carries the Terminal · Files · Monitor switcher.
-        .pageToolbar(leading: { EmptyView() }, trailing: { EmptyView() })
-        .serverToolSwitcher(machine: context.machine.id, current: .files)
-        .onAppear { arrive() }
-        .onChange(of: active) { _, shown in
-            if shown { arrive() }
-        }
-        .onChange(of: directories.latest[context.machine.id]) {
-            if active { follow() }
-        }
+        FileTransferPageBridge(context: context, active: active)
+            .pageChrome()
+            .pageToolbar(leading: { EmptyView() }, trailing: { EmptyView() })
+            .serverToolSwitcher(machine: context.machine.id, current: .files)
+    }
+}
+
+private struct FileTransferPageBridge: NSViewRepresentable {
+    let context: FileTransferContext
+    let active: Bool
+
+    func makeNSView(context _: Context) -> FileTransferPageNSView {
+        FileTransferPageNSView(context: context, active: active)
     }
 
-    /// The server's pane takes the keyboard, so ⌘V lands there and not in a
-    /// terminal kept behind this page, and goes to the terminal's folder.
-    private func arrive() {
-        guard active else { return }
-        serverPane?.focusRequest += 1
-        follow()
+    func updateNSView(_ nsView: FileTransferPageNSView, context _: Context) {
+        nsView.setActive(active)
     }
 
-    private func follow() {
-        guard let report = directories.latest[context.machine.id], report.serial != followed else { return }
-        followed = report.serial
-        serverPane?.browser?.open(report.path, syncTerminal: false)
-    }
-
-    private var serverPane: PaneModel? {
-        [right, left].first { $0.browser?.machine?.id == context.machine.id }
+    static func dismantleNSView(_ nsView: FileTransferPageNSView, coordinator _: ()) {
+        nsView.teardown()
     }
 }
 
@@ -174,550 +146,740 @@ extension Notification.Name {
     static let transferFinished = Notification.Name("sb.moe.tamio.transferFinished")
 }
 
-// MARK: - Pane
+// MARK: - Pure AppKit Dual-Pane SFTP Page
 
-private struct FilePane: View {
-    @ObservedObject var model: PaneModel
-    @ObservedObject var peer: PaneModel
-    let context: FileTransferContext
+@MainActor
+final class FileTransferPageNSView: NSView {
+    private let context: FileTransferContext
+    private var active: Bool
+    private let leftModel = PaneModel(browser: LocalBrowser())
+    private let rightModel: PaneModel
+    private let leftPane: FilePaneNSView
+    private let rightPane: FilePaneNSView
+    private let hairline = NSView()
+    private let transferBar = TransferBarNSView()
+    private var transferBarHeight: NSLayoutConstraint?
+    private var directoriesCancellable: AnyCancellable?
+    private var followed: Int?
 
-    var body: some View {
-        VStack(spacing: 0) {
-            if let browser = model.browser {
-                BrowserPane(model: model, peer: peer, browser: browser, context: context)
-                    .id(browser.id)
-            } else {
-                header(title: String(localized: "No server"), systemImage: "server.rack")
-                Hairline()
-                EmptyStateView(
-                    "Connect to host",
-                    systemImage: "folder.fill",
-                    message: "Start by connecting to a saved host to manage your files with SFTP.",
-                    actionTitle: "Select host"
-                ) { selectHost() }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    init(context: FileTransferContext, active: Bool) {
+        self.context = context
+        self.active = active
+        rightModel = PaneModel(browser: RemoteBrowser(machine: context.machine))
+        leftPane = FilePaneNSView(model: leftModel, peer: rightModel, context: context)
+        rightPane = FilePaneNSView(model: rightModel, peer: leftModel, context: context)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = RXNativeColor.surface.withAlphaComponent(0.4).cgColor
+
+        hairline.wantsLayer = true
+        hairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+
+        let split = NSStackView(views: [leftPane, hairline, rightPane])
+        split.orientation = .horizontal
+        split.alignment = .top
+        split.spacing = 0
+        split.translatesAutoresizingMaskIntoConstraints = false
+        leftPane.translatesAutoresizingMaskIntoConstraints = false
+        rightPane.translatesAutoresizingMaskIntoConstraints = false
+
+        transferBar.translatesAutoresizingMaskIntoConstraints = false
+        let barH = transferBar.heightAnchor.constraint(equalToConstant: transferBar.preferredHeight)
+        barH.isActive = true
+        transferBarHeight = barH
+        transferBar.isHidden = transferBar.preferredHeight == 0
+        transferBar.onHeightChange = { [weak self] in
+            guard let self else { return }
+            let h = self.transferBar.preferredHeight
+            self.transferBar.isHidden = (h == 0)
+            self.transferBarHeight?.constant = h
+        }
+
+        addSubview(split)
+        addSubview(transferBar)
+
+        NSLayoutConstraint.activate([
+            split.leadingAnchor.constraint(equalTo: leadingAnchor),
+            split.trailingAnchor.constraint(equalTo: trailingAnchor),
+            split.topAnchor.constraint(equalTo: topAnchor),
+            split.bottomAnchor.constraint(equalTo: transferBar.topAnchor),
+
+            leftPane.heightAnchor.constraint(equalTo: split.heightAnchor),
+            rightPane.heightAnchor.constraint(equalTo: split.heightAnchor),
+            leftPane.widthAnchor.constraint(equalTo: rightPane.widthAnchor),
+            hairline.widthAnchor.constraint(equalToConstant: 1),
+            hairline.heightAnchor.constraint(equalTo: split.heightAnchor),
+
+            transferBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            transferBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            transferBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        directoriesCancellable = TerminalDirectories.shared.$latest
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.active else { return }
+                self.followTerminalDirectory()
             }
+
+        if active {
+            arrive()
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    func header(title: String, systemImage: String) -> some View {
-        HStack {
-            sourceMenu(title: title, systemImage: systemImage)
-            Spacer()
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = RXNativeColor.surface.withAlphaComponent(0.4).cgColor
+            hairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
         }
-        .padding(.horizontal, RX.Space.s3)
-        .frame(height: 44)
     }
 
-    func sourceMenu(title: String, systemImage: String) -> some View {
-        SourceMenu(model: model, title: title, systemImage: systemImage)
+    func setActive(_ next: Bool) {
+        guard next != active else { return }
+        active = next
+        if next { arrive() }
     }
 
-    func selectHost() {
-        ServerPickerPanel.present(title: "Select Host", confirmTitle: "Connect", allowsMany: false) { picked in
-            guard let id = picked.first else { return }
-            model.show(RemoteBrowser(machine: TamioStore.shared.machineGroup[id]))
+    func teardown() {
+        directoriesCancellable?.cancel()
+        directoriesCancellable = nil
+        leftPane.teardown()
+        rightPane.teardown()
+    }
+
+    private func arrive() {
+        guard active else { return }
+        if let serverPane = [rightPane, leftPane].first(where: { $0.model.browser?.machine?.id == context.machine.id }) {
+            serverPane.focusTable()
+        }
+        followTerminalDirectory()
+    }
+
+    private func followTerminalDirectory() {
+        guard let report = TerminalDirectories.shared.latest[context.machine.id],
+              report.serial != followed else { return }
+        followed = report.serial
+        if let serverPane = [rightPane, leftPane].first(where: { $0.model.browser?.machine?.id == context.machine.id }) {
+            serverPane.model.browser?.open(report.path, syncTerminal: false)
         }
     }
 }
 
-/// The pane's source: Local, a server, or nothing.
-private struct SourceMenu: View {
-    @ObservedObject var model: PaneModel
-    let title: String
-    let systemImage: String
-    @EnvironmentObject var store: TamioStore
+@MainActor
+private final class FilePaneNSView: NSView, NSSearchFieldDelegate {
+    let model: PaneModel
+    private let peer: PaneModel
+    private let context: FileTransferContext
+    private let tableVC = FilePaneTableViewController()
 
-    var body: some View {
-        Menu {
-            Button {
-                model.show(LocalBrowser())
-            } label: {
-                Label("Local", rx: "laptopcomputer")
-            }
-            if !store.machineGroup.machines.isEmpty {
-                Divider()
-                ForEach(store.machineGroup.machines) { machine in
-                    Button {
-                        model.show(RemoteBrowser(machine: machine))
-                    } label: {
-                        Label([machine.countryFlag, machine.name].compactMap(\.self).joined(separator: " "), rx: "server.rack")
-                    }
-                }
-            }
-            if model.browser != nil {
-                Divider()
-                Button("Disconnect") { model.show(nil) }
-            }
-        } label: {
-            HStack(spacing: RX.Space.s2) {
-                Image(rx: systemImage)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.rxOnAccent)
-                    .frame(width: 26, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.rxAccentSolid))
-                Text(verbatim: title)
-                    .font(.rxBodyStrong)
-                    .lineLimit(1)
-                Image(rx: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.rxInkSecondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Show this Mac or another server")
-    }
-}
+    private var cancellables = Set<AnyCancellable>()
+    private var browserCancellable: AnyCancellable?
+    private var observedBrowserID: UUID?
+    private var noteObserver: NSObjectProtocol?
+    private var renderScheduled = false
+    private var problem: String?
+    private var lastCrumbsKey = ""
 
-private struct BrowserPane: View {
-    @ObservedObject var model: PaneModel
-    @ObservedObject var peer: PaneModel
-    @ObservedObject var browser: FileBrowser
-    let context: FileTransferContext
+    private let headerRow = NSStackView()
+    private let sourceBtn = NSButton()
+    private let sudoBtn = NSButton()
+    private let connectSpinner = NSProgressIndicator()
+    private let searchField = NSSearchField()
+    private let actionsBtn = NSButton()
 
-    @State private var prompt: Prompt?
-    @State private var hoveredFolder: String?
-    @AppStorage(FilesPreference.showsHiddenKey) private var showsHidden = false
-    @AppStorage(ExternalRemoteEditor.preferenceKey) private var externalEditorRaw = ExternalRemoteEditor.none.rawValue
-    @State private var problem: String?
-    @State private var showsSudoPrompt = false
-    @State private var sudoPasswordInput = ""
-    @State private var elevatingSudo = false
-    /// Holds the keyboard for ⌘V.
-    @FocusState private var focused: Bool
-    @ObservedObject private var directories = TerminalDirectories.shared
+    private let navRow = NSStackView()
+    private let backBtn = NSButton()
+    private let forwardBtn = NSButton()
+    private let crumbsScroll = NSScrollView()
+    private let crumbsStack = NSStackView()
+    private let navHairline = NSView()
 
-    enum Prompt: Identifiable {
-        case newFolder
-        case goTo
-        case rename(FileEntry)
-        var id: String {
-            switch self {
-            case .newFolder: "new"
-            case .goTo: "goto"
-            case let .rename(entry): "rename" + entry.path
-            }
+    private let emptyBox = NSView()
+    private let problemBox = NSView()
+    private let problemLabel = NSTextField(wrappingLabelWithString: "")
+
+    private var isLocal: Bool { model.browser?.machine == nil }
+    private var showsHidden: Bool {
+        get { UserDefaults.standard.bool(forKey: FilesPreference.showsHiddenKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: FilesPreference.showsHiddenKey)
+            scheduleRender()
         }
     }
 
-    var isLocal: Bool { browser.machine == nil }
-    var shown: [FileEntry] { model.entries(for: browser, showsHidden: showsHidden) }
+    private var externalEditorRaw: String {
+        UserDefaults.standard.string(forKey: ExternalRemoteEditor.preferenceKey) ?? ExternalRemoteEditor.none.rawValue
+    }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            navigation
-            columns
-            Hairline()
-            list
+    init(model: PaneModel, peer: PaneModel, context: FileTransferContext) {
+        self.model = model
+        self.peer = peer
+        self.context = context
+        super.init(frame: .zero)
+        buildUI()
+        wireTable()
+        bind()
+        render()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func teardown() {
+        cancellables.removeAll()
+        browserCancellable?.cancel()
+        browserCancellable = nil
+        if let noteObserver {
+            NotificationCenter.default.removeObserver(noteObserver)
+            self.noteObserver = nil
         }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        // Files copied in Finder (or anywhere) arrive as if dropped here.
-        .onPasteCommand(of: [.fileURL]) { providers in
-            _ = receive(providers, into: browser.path)
+    }
+
+    func focusTable() {
+        window?.makeFirstResponder(tableVC.view)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            navHairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+            problemBox.layer?.backgroundColor = RXNativeColor.surface.cgColor
         }
-        .onAppear { if model.focusRequest > 0 { focused = true } }
-        .onChange(of: model.focusRequest) { focused = true }
-        .onReceive(NotificationCenter.default.publisher(for: .transferFinished)) { note in
+    }
+
+    private func bind() {
+        model.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.scheduleRender()
+        }.store(in: &cancellables)
+        peer.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.scheduleRender()
+        }.store(in: &cancellables)
+        TerminalDirectories.shared.$latest.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.scheduleRender()
+        }.store(in: &cancellables)
+        noteObserver = NotificationCenter.default.addObserver(forName: .transferFinished, object: nil, queue: .main) { [weak self] note in
             guard let job = note.object as? TransferJob else { return }
-            let machine = job.direction == .download ? nil : job.to
-            if machine?.id == browser.machine?.id, job.destination == browser.path { browser.reload() }
-            if job.direction == .download, isLocal, job.destination == browser.path { browser.reload() }
-        }
-        .alert(item: $prompt) { prompt in
-            // Text input goes through the bridge's alert below; this only
-            // keeps SwiftUI's alert machinery out of the way.
-            Alert(title: Text(verbatim: prompt.id))
-        }
-        .sheet(isPresented: $showsSudoPrompt) {
-            SudoElevationSheet(
-                serverName: browser.title,
-                password: $sudoPasswordInput,
-                busy: elevatingSudo,
-                onConfirm: {
-                    guard let remote = browser as? RemoteBrowser else { return }
-                    let pw = sudoPasswordInput
-                    sudoPasswordInput = ""
-                    elevatingSudo = true
-                    Task {
-                        let err = await remote.enableSudo(password: pw.isEmpty ? nil : pw)
-                        elevatingSudo = false
-                        showsSudoPrompt = false
-                        if let err { problem = err.message }
-                    }
-                },
-                onCancel: {
-                    sudoPasswordInput = ""
-                    showsSudoPrompt = false
-                }
-            )
-        }
-        .overlay(alignment: .bottom) {
-            if let problem {
-                HStack {
-                    Image(rx: "exclamationmark.triangle.fill").foregroundStyle(.rxWarning)
-                    Text(verbatim: problem).font(.rxBody).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("OK") { self.problem = nil }.buttonStyle(.rx(size: .small))
-                }
-                .padding(RX.Space.s3)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.rxSurface).shadow(radius: 8, y: 2))
-                .padding(RX.Space.s3)
+            MainActor.assumeIsolated {
+                guard let self, let browser = self.model.browser else { return }
+                let machine = job.direction == .download ? nil : job.to
+                if machine?.id == browser.machine?.id, job.destination == browser.path { browser.reload() }
+                if job.direction == .download, self.isLocal, job.destination == browser.path { browser.reload() }
             }
         }
     }
 
-    // MARK: Header
-
-    var header: some View {
-        HStack(spacing: RX.Space.s3) {
-            SourceMenu(model: model, title: browser.title, systemImage: isLocal ? "laptopcomputer" : "server.rack")
-            if let remote = browser as? RemoteBrowser {
-                Button {
-                    if remote.isSudoActive {
-                        Task { await remote.disableSudo() }
-                    } else {
-                        sudoPasswordInput = ""
-                        showsSudoPrompt = true
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: remote.isSudoActive ? "lock.open.fill" : "shield")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("sudo")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    }
-                    .foregroundStyle(remote.isSudoActive ? Color.orange : .rxInkSecondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(remote.isSudoActive ? Color.orange.opacity(0.16) : Color.rxSurfaceSunken)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(remote.isSudoActive
-                    ? String(localized: "Privileged SFTP active (click to return to normal mode)")
-                    : String(localized: "Use sudo for remote files (session-only, never saved)"))
-                if remote.connecting {
-                    ProgressView().controlSize(.small)
-                }
-            }
-            Spacer(minLength: RX.Space.s2)
-            RXSearchField("Filter", text: $model.filter, width: 140)
-            actions
-        }
-        .padding(.horizontal, RX.Space.s3)
-        .frame(height: 44)
-    }
-
-    var actions: some View {
-        Menu {
-            Button("New Folder…") { ask(String(localized: "New folder"), value: String(localized: "untitled folder")) { name in Task { await report(browser.makeFolder(named: name)) } } }
-            if !isLocal {
-                Button("Upload Files…") { uploadFromPanel() }
-            }
-            if !model.selection.isEmpty, let target = peer.browser {
-                Button("Copy \(model.selection.count) to \(target.title)") { copy(selected, to: peer, folder: target.path) }
-            }
-            Divider()
-            Button("Go to Folder…") { ask(String(localized: "Go to folder"), value: browser.path) { browser.open($0) } }
-            if let machine = browser.machine, let folder = directories.latest[machine.id]?.path {
-                Button("Go to Terminal's Folder") { browser.open(folder) }
-                    .help(folder)
-            }
-            Button("Refresh") { browser.reload() }
-            Toggle("Show Hidden Files", isOn: $showsHidden)
-            Button("Copy Path") { Dialogs.sendPasteboard(str: browser.path) }
-            if isLocal {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: browser.path)]) }
-            } else if let machine = browser.machine {
-                Button("Open Terminal Here") {
-                    AppRouter.shared.openTerminal(machine: machine.id, initialCommand: "cd \(shellQuote(browser.path))")
-                }
-                let editor = ExternalRemoteEditor(rawValue: externalEditorRaw) ?? .none
-                if editor != .none, editor.isInstalled {
-                    Button(String(localized: "Open in \(editor.title)")) {
-                        if let err = ExternalEditorLauncher.open(machine: machine, remotePath: browser.path, in: editor) {
-                            problem = err
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text("Actions").font(.rxBody)
-                Image(rx: "chevron.down").font(.system(size: 9, weight: .bold))
-            }
-            .foregroundStyle(.rxInk)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-    }
-
-    // MARK: Navigation
-
-    var navigation: some View {
-        HStack(spacing: RX.Space.s1) {
-            navButton("Back", "chevron.left", disabled: browser.back.isEmpty) { browser.goBack() }
-            navButton("Forward", "chevron.right", disabled: browser.forward.isEmpty) { browser.goForward() }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
-                        if index > 0 {
-                            Image(rx: "chevron.right")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.rxInkTertiary)
-                        }
-                        Button {
-                            browser.open(crumb.path)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(rx: "folder.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color(red: 0.42, green: 0.71, blue: 0.96))
-                                Text(verbatim: crumb.name)
-                                    .font(.rxBody)
-                                    .foregroundStyle(.rxInk)
-                                    .fixedSize()
-                            }
-                            .padding(.horizontal, 5)
-                            .frame(height: 24)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(hoveredFolder == crumb.path ? Color.rxAccentFill : .clear))
-                        }
-                        .buttonStyle(.plain)
-                        .onDrop(of: Self.dropTypes, isTargeted: Binding(get: { hoveredFolder == crumb.path }, set: { hoveredFolder = $0 ? crumb.path : nil })) { providers in
-                            receive(providers, into: crumb.path)
-                        }
-                    }
-                }
-            }
-            .defaultScrollAnchor(.trailing)
-        }
-        .padding(.horizontal, RX.Space.s2)
-        .frame(height: 34)
-    }
-
-    var crumbs: [(name: String, path: String)] {
-        var result = [("/", "/")]
-        var path = ""
-        for part in browser.path.split(separator: "/") {
-            path += "/" + part
-            result.append((String(part), path))
-        }
-        // This Mac's root reads better as its volume, like Finder.
-        if isLocal, result.count > 1 { result.removeFirst() }
-        return result
-    }
-
-    func navButton(_ title: LocalizedStringKey, _ systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, rx: systemImage) }
-            .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-            .disabled(disabled)
-            .help(title)
-    }
-
-    // MARK: Columns
-
-    static let dateWidth: CGFloat = 132
-    static let sizeWidth: CGFloat = 70
-    static let kindWidth: CGFloat = 64
-
-    var columns: some View {
-        HStack(spacing: 0) {
-            column("Name", .name).frame(maxWidth: .infinity, alignment: .leading)
-            column("Date Modified", .modified).frame(width: Self.dateWidth, alignment: .leading)
-            column("Size", .size).frame(width: Self.sizeWidth, alignment: .leading)
-            column("Kind", .kind).frame(width: Self.kindWidth, alignment: .leading)
-        }
-        .padding(.horizontal, RX.Space.s4)
-        .frame(height: 30)
-        .background(Color.rxSurfaceSunken.opacity(0.6))
-    }
-
-    func column(_ title: LocalizedStringKey, _ key: PaneModel.SortColumn) -> some View {
-        Button {
-            if model.sort == key { model.ascending.toggle() } else { model.sort = key; model.ascending = true }
-        } label: {
-            HStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.rxInk)
-                    .lineLimit(1)
-                if model.sort == key {
-                    Image(rx: model.ascending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.rxInkSecondary)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: List
-
-    var list: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if browser.path != "/" {
-                    row(parent: true, entry: nil)
-                }
-                ForEach(shown) { entry in
-                    row(parent: false, entry: entry)
-                }
-                if let error = browser.error {
-                    VStack(spacing: RX.Space.s2) {
-                        Text(verbatim: error).font(.rxBody).foregroundStyle(.rxInkSecondary).multilineTextAlignment(.center)
-                        Button("Try Again") { browser.reload() }.buttonStyle(.rx(size: .small))
-                    }
-                    .padding(RX.Space.s6)
-                } else if browser.isLoading, browser.entries.isEmpty {
-                    ProgressView().padding(RX.Space.s6)
-                }
-            }
-            .padding(.bottom, RX.Space.s6)
-        }
-        .background(model.dropTargeted ? Color.rxAccentFill : Color.clear)
-        // A click among the files gives the pane the keyboard, for ⌘V; the
-        // filter field keeps its own.
-        .simultaneousGesture(TapGesture().onEnded { focused = true })
-        .onDrop(of: Self.dropTypes, isTargeted: $model.dropTargeted) { providers in
-            receive(providers, into: browser.path)
-        }
-        .contextMenu {
-            Button("New Folder…") { ask(String(localized: "New folder"), value: String(localized: "untitled folder")) { name in Task { await report(browser.makeFolder(named: name)) } } }
-            Button("Refresh") { browser.reload() }
+    private func scheduleRender() {
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderScheduled = false
+            self.render()
         }
     }
 
-    func row(parent: Bool, entry: FileEntry?) -> some View {
-        let path = parent ? (browser.path as NSString).deletingLastPathComponent : entry!.path
-        let isFolder = parent || entry!.isDirectory
-        let selected = entry.map { model.selection.contains($0.path) } ?? false
-        let targeted = hoveredFolder == path && isFolder
-        return HStack(spacing: 0) {
-            HStack(spacing: RX.Space.s2) {
-                Image(rx: isFolder ? "folder.fill" : FileIcon.symbol(for: entry!))
-                    .font(.system(size: 16))
-                    .foregroundStyle(isFolder ? Color(red: 0.42, green: 0.71, blue: 0.96) : Color.rxInkSecondary)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 0) {
-                    // Whole, on more lines when it is long, never cut short.
-                    Text(verbatim: parent ? ".." : entry!.name)
-                        .font(.rxBody)
-                        .foregroundStyle(.rxInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let entry, !entry.permissions.isEmpty {
-                        Text(verbatim: entry.permissions)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.rxInkSecondary)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: entry?.modified.map(Self.date) ?? "")
-                .font(.system(size: 12))
-                .foregroundStyle(.rxInkSecondary)
-                .lineLimit(1)
-                .frame(width: Self.dateWidth, alignment: .leading)
-            Text(verbatim: entry.map { $0.isDirectory ? "- -" : RXFormat.bytesString(Double($0.size ?? 0)) } ?? "")
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-                .lineLimit(1)
-                .frame(width: Self.sizeWidth, alignment: .leading)
-            Text(LocalizedStringKey(entry?.kind ?? ""))
-                .font(.system(size: 12))
-                .foregroundStyle(.rxInkSecondary)
-                .lineLimit(1)
-                .frame(width: Self.kindWidth, alignment: .leading)
-        }
-        .padding(.horizontal, RX.Space.s4)
-        .padding(.vertical, 4)
-        .frame(minHeight: 38)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(targeted ? Color.rxAccent.opacity(0.22) : selected ? Color.rxRowSelected : Color.clear)
-                .padding(.horizontal, RX.Space.s1)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { activate(parent: parent, entry: entry, path: path) }
-        .onTapGesture { select(entry) }
-        .onDrag {
-            guard let entry else { return NSItemProvider() }
-            if !model.selection.contains(entry.path) { model.selection = [entry.path] }
-            return provider(for: model.selection.sorted())
-        }
-        .modifier(FolderDrop(enabled: isFolder, path: path, hovered: $hoveredFolder) { providers in receive(providers, into: path) })
-        .contextMenu {
-            if let entry { menu(for: entry) }
-        }
+    private func buildUI() {
+        // Header row
+        sourceBtn.isBordered = false
+        sourceBtn.imagePosition = .imageLeading
+        sourceBtn.font = RXNativeFont.bodyStrong
+        sourceBtn.contentTintColor = RXNativeColor.ink
+        sourceBtn.toolTip = String(localized: "Show this Mac or another server")
+        sourceBtn.target = self
+        sourceBtn.action = #selector(sourceMenuTapped(_:))
+        sourceBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+        sudoBtn.isBordered = false
+        sudoBtn.wantsLayer = true
+        sudoBtn.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        sudoBtn.layer?.cornerRadius = 10
+        sudoBtn.target = self
+        sudoBtn.action = #selector(sudoTapped)
+        sudoBtn.translatesAutoresizingMaskIntoConstraints = false
+        sudoBtn.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        connectSpinner.style = .spinning
+        connectSpinner.controlSize = .small
+        connectSpinner.isDisplayedWhenStopped = false
+
+        searchField.placeholderString = String(localized: "Filter")
+        searchField.delegate = self
+        searchField.sendsSearchStringImmediately = true
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.widthAnchor.constraint(equalToConstant: 140).isActive = true
+
+        actionsBtn.title = String(localized: "Actions")
+        actionsBtn.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+        actionsBtn.imagePosition = .imageTrailing
+        actionsBtn.isBordered = false
+        actionsBtn.font = RXNativeFont.body
+        actionsBtn.contentTintColor = RXNativeColor.ink
+        actionsBtn.target = self
+        actionsBtn.action = #selector(actionsMenuTapped(_:))
+        actionsBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = RX.Space.s3
+        headerRow.edgeInsets = NSEdgeInsets(top: 0, left: RX.Space.s3, bottom: 0, right: RX.Space.s3)
+        headerRow.setViews([sourceBtn, sudoBtn, connectSpinner, NSView(), searchField, actionsBtn], in: .leading)
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        // Navigation row
+        configureNavBtn(backBtn, symbol: "chevron.left", tip: String(localized: "Back"), action: #selector(backTapped))
+        configureNavBtn(forwardBtn, symbol: "chevron.right", tip: String(localized: "Forward"), action: #selector(forwardTapped))
+
+        crumbsScroll.drawsBackground = false
+        crumbsScroll.hasHorizontalScroller = false
+        crumbsScroll.hasVerticalScroller = false
+        crumbsScroll.borderType = .noBorder
+        crumbsScroll.translatesAutoresizingMaskIntoConstraints = false
+        let crumbsDoc = NSView()
+        crumbsDoc.translatesAutoresizingMaskIntoConstraints = false
+        crumbsStack.orientation = .horizontal
+        crumbsStack.alignment = .centerY
+        crumbsStack.spacing = 2
+        crumbsStack.translatesAutoresizingMaskIntoConstraints = false
+        crumbsDoc.addSubview(crumbsStack)
+        crumbsScroll.documentView = crumbsDoc
+        NSLayoutConstraint.activate([
+            crumbsScroll.heightAnchor.constraint(equalToConstant: 26),
+            crumbsDoc.leadingAnchor.constraint(equalTo: crumbsScroll.contentView.leadingAnchor),
+            crumbsDoc.topAnchor.constraint(equalTo: crumbsScroll.contentView.topAnchor),
+            crumbsDoc.bottomAnchor.constraint(equalTo: crumbsScroll.contentView.bottomAnchor),
+            crumbsDoc.heightAnchor.constraint(equalToConstant: 26),
+            crumbsStack.leadingAnchor.constraint(equalTo: crumbsDoc.leadingAnchor),
+            crumbsStack.trailingAnchor.constraint(equalTo: crumbsDoc.trailingAnchor),
+            crumbsStack.centerYAnchor.constraint(equalTo: crumbsDoc.centerYAnchor),
+        ])
+
+        navRow.orientation = .horizontal
+        navRow.alignment = .centerY
+        navRow.spacing = RX.Space.s1
+        navRow.edgeInsets = NSEdgeInsets(top: 0, left: RX.Space.s2, bottom: 0, right: RX.Space.s2)
+        navRow.setViews([backBtn, forwardBtn, crumbsScroll], in: .leading)
+        navRow.translatesAutoresizingMaskIntoConstraints = false
+        navRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
+
+        navHairline.wantsLayer = true
+        navHairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+        navHairline.translatesAutoresizingMaskIntoConstraints = false
+        navHairline.heightAnchor.constraint(equalToConstant: 1).isActive = true
+
+        // Empty state ("Connect to host")
+        let emptyIcon = NSImageView(image: NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)!)
+        emptyIcon.symbolConfiguration = .init(pointSize: 32, weight: .light)
+        emptyIcon.contentTintColor = RXNativeColor.inkTertiary
+        let emptyTitle = NSTextField(labelWithString: String(localized: "Connect to host"))
+        emptyTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        emptyTitle.textColor = RXNativeColor.ink
+        let emptyMsg = NSTextField(wrappingLabelWithString: String(localized: "Start by connecting to a saved host to manage your files with SFTP."))
+        emptyMsg.font = RXNativeFont.body
+        emptyMsg.textColor = RXNativeColor.inkSecondary
+        emptyMsg.alignment = .center
+        let selectBtn = RXNativeButton(title: String(localized: "Select host"), style: .primary, target: self, action: #selector(selectHostTapped))
+        let emptyStack = NSStackView(views: [emptyIcon, emptyTitle, emptyMsg, selectBtn])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = RX.Space.s2
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyBox.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            emptyStack.centerXAnchor.constraint(equalTo: emptyBox.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: emptyBox.centerYAnchor),
+            emptyStack.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
+        ])
+
+        // Problem banner overlay
+        problemBox.wantsLayer = true
+        problemBox.layer?.cornerRadius = 12
+        problemBox.layer?.cornerCurve = .continuous
+        problemBox.layer?.backgroundColor = RXNativeColor.surface.cgColor
+        problemBox.layer?.shadowOpacity = 0.22
+        problemBox.layer?.shadowRadius = 8
+        problemBox.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        problemBox.translatesAutoresizingMaskIntoConstraints = false
+        let warnIcon = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)!)
+        warnIcon.contentTintColor = RXNativeColor.warning
+        problemLabel.font = RXNativeFont.body
+        problemLabel.textColor = RXNativeColor.ink
+        let okBtn = RXNativeButton(title: String(localized: "OK"), style: .secondary, size: .small, target: self, action: #selector(dismissProblem))
+        let pRow = NSStackView(views: [warnIcon, problemLabel, NSView(), okBtn])
+        pRow.orientation = .horizontal
+        pRow.alignment = .centerY
+        pRow.spacing = RX.Space.s2
+        pRow.translatesAutoresizingMaskIntoConstraints = false
+        problemBox.addSubview(pRow)
+        NSLayoutConstraint.activate([
+            pRow.leadingAnchor.constraint(equalTo: problemBox.leadingAnchor, constant: RX.Space.s3),
+            pRow.trailingAnchor.constraint(equalTo: problemBox.trailingAnchor, constant: -RX.Space.s3),
+            pRow.topAnchor.constraint(equalTo: problemBox.topAnchor, constant: RX.Space.s3),
+            pRow.bottomAnchor.constraint(equalTo: problemBox.bottomAnchor, constant: -RX.Space.s3),
+        ])
+
+        let listView = tableVC.view
+        listView.translatesAutoresizingMaskIntoConstraints = false
+
+        let bodyStack = NSStackView(views: [headerRow, navRow, navHairline, listView])
+        bodyStack.orientation = .vertical
+        bodyStack.alignment = .leading
+        bodyStack.spacing = 0
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(bodyStack)
+        addSubview(emptyBox)
+        addSubview(problemBox)
+
+        NSLayoutConstraint.activate([
+            bodyStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bodyStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bodyStack.topAnchor.constraint(equalTo: topAnchor),
+            bodyStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            headerRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+            navRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+            navHairline.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+            listView.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
+
+            emptyBox.leadingAnchor.constraint(equalTo: leadingAnchor),
+            emptyBox.trailingAnchor.constraint(equalTo: trailingAnchor),
+            emptyBox.topAnchor.constraint(equalTo: navHairline.bottomAnchor),
+            emptyBox.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            problemBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s3),
+            problemBox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s3),
+            problemBox.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -RX.Space.s3),
+        ])
     }
 
-    @ViewBuilder func menu(for entry: FileEntry) -> some View {
-        let targets = model.selection.contains(entry.path) ? selected : [entry]
-        if entry.isDirectory {
-            Button("Open") { browser.open(entry.path) }
-        } else if isLocal {
-            Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: entry.path)) }
+    private func configureNavBtn(_ button: NSButton, symbol: String, tip: String, action: Selector) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        button.isBordered = false
+        button.contentTintColor = RXNativeColor.inkSecondary
+        button.toolTip = tip
+        button.target = self
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    private func wireTable() {
+        tableVC.onFocus = { [weak self] in self?.focusTable() }
+        tableVC.onSortChange = { [weak self] col, asc in
+            self?.model.sort = col
+            self?.model.ascending = asc
         }
-        if let target = peer.browser {
-            Button("Copy to \(target.title)") { copy(targets, to: peer, folder: target.path) }
+        tableVC.onSelectionChange = { [weak self] next in
+            if self?.model.selection != next { self?.model.selection = next }
         }
-        Divider()
-        Button("Rename…") {
-            ask(String(localized: "Rename"), value: entry.name) { name in Task { await report(browser.rename(entry, to: name)) } }
+        tableVC.onDropTargetedChange = { [weak self] targeted in
+            if self?.model.dropTargeted != targeted { self?.model.dropTargeted = targeted }
         }
-        Button("Copy Path") { Dialogs.sendPasteboard(str: entry.path) }
-        Divider()
-        Button("Delete…", role: .destructive) {
+        tableVC.onActivate = { [weak self] parent, entry, path in
+            self?.activate(parent: parent, entry: entry, path: path)
+        }
+        tableVC.onCopyToPeer = { [weak self] targets in
+            guard let self, let target = self.peer.browser else { return }
+            self.copy(targets, to: self.peer, folder: target.path)
+        }
+        tableVC.onRename = { [weak self] entry in
+            guard let self, let browser = self.model.browser else { return }
+            self.ask(String(localized: "Rename"), value: entry.name) { name in
+                Task { await self.report(browser.rename(entry, to: name)) }
+            }
+        }
+        tableVC.onDelete = { [weak self] targets in
+            guard let self, let browser = self.model.browser, let first = targets.first else { return }
             Dialogs.requiresConfirmation(
-                message: targets.count == 1 ? String(localized: "Delete \(entry.name)?") : String(localized: "Delete \(targets.count) items?"),
-                informative: isLocal ? String(localized: "They go to the Trash.") : String(localized: "Deleting on \(browser.title) cannot be undone."),
+                message: targets.count == 1 ? String(localized: "Delete \(first.name)?") : String(localized: "Delete \(targets.count) items?"),
+                informative: self.isLocal ? String(localized: "They go to the Trash.") : String(localized: "Deleting on \(browser.title) cannot be undone."),
                 confirmTitle: String(localized: "Delete"),
                 destructive: true
             ) { confirmed in
                 guard confirmed else { return }
-                Task { await report(browser.delete(targets)) }
+                Task { await self.report(browser.delete(targets)) }
             }
         }
-    }
-
-    var selected: [FileEntry] {
-        browser.entries.filter { model.selection.contains($0.path) }
-    }
-
-    /// A click selects the row; with Command it adds or takes it away, with
-    /// Shift it selects up to it.
-    func select(_ entry: FileEntry?) {
-        guard let entry else { return model.selection = [] }
-        if Mac.commandHeld {
-            if model.selection.contains(entry.path) { model.selection.remove(entry.path) } else { model.selection.insert(entry.path) }
-        } else if Mac.shiftHeld {
-            extendSelection(to: entry)
-        } else {
-            model.selection = [entry.path]
+        tableVC.onNewFolder = { [weak self] in
+            guard let self, let browser = self.model.browser else { return }
+            self.ask(String(localized: "New folder"), value: String(localized: "untitled folder")) { name in
+                Task { await self.report(browser.makeFolder(named: name)) }
+            }
+        }
+        tableVC.onRefresh = { [weak self] in self?.model.browser?.reload() }
+        tableVC.onArrive = { [weak self] payload, folder in
+            self?.arrive(payload, into: folder)
         }
     }
 
-    func extendSelection(to entry: FileEntry) {
-        let list = shown
-        guard let anchor = list.firstIndex(where: { model.selection.contains($0.path) }),
-              let end = list.firstIndex(where: { $0.path == entry.path })
-        else { model.selection = [entry.path]; return }
-        model.selection = Set(list[min(anchor, end) ... max(anchor, end)].map(\.path))
+    private func render() {
+        let browser = model.browser
+        if browser?.id != observedBrowserID {
+            observedBrowserID = browser?.id
+            browserCancellable?.cancel()
+            browserCancellable = browser?.objectWillChange
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.scheduleRender() }
+        }
+
+        let hasBrowser = (browser != nil)
+        navRow.isHidden = !hasBrowser
+        searchField.isHidden = !hasBrowser
+        actionsBtn.isHidden = !hasBrowser
+        tableVC.view.isHidden = !hasBrowser
+        emptyBox.isHidden = hasBrowser
+
+        let sourceTitle = browser?.title ?? String(localized: "No server")
+        let sourceSym = (browser == nil || browser?.machine != nil) ? "server.rack" : "laptopcomputer"
+        sourceBtn.title = "  \(sourceTitle)  ▾"
+        sourceBtn.image = NSImage(systemSymbolName: sourceSym, accessibilityDescription: sourceTitle)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        sourceBtn.contentTintColor = RXNativeColor.ink
+
+        if let remote = browser as? RemoteBrowser {
+            sudoBtn.isHidden = false
+            sudoBtn.title = "  sudo  "
+            sudoBtn.image = NSImage(systemSymbolName: remote.isSudoActive ? "lock.open.fill" : "shield", accessibilityDescription: "sudo")?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            sudoBtn.imagePosition = .imageLeading
+            sudoBtn.contentTintColor = remote.isSudoActive ? .systemOrange : RXNativeColor.inkSecondary
+            sudoBtn.layer?.backgroundColor = (remote.isSudoActive ? NSColor.systemOrange.withAlphaComponent(0.16) : RXNativeColor.surfaceSunken).cgColor
+            sudoBtn.toolTip = remote.isSudoActive
+                ? String(localized: "Privileged SFTP active (click to return to normal mode)")
+                : String(localized: "Use sudo for remote files (session-only, never saved)")
+            if remote.connecting {
+                connectSpinner.startAnimation(nil)
+            } else {
+                connectSpinner.stopAnimation(nil)
+            }
+        } else {
+            sudoBtn.isHidden = true
+            connectSpinner.stopAnimation(nil)
+        }
+
+        if let problem, !problem.isEmpty {
+            problemBox.isHidden = false
+            problemLabel.stringValue = problem
+        } else {
+            problemBox.isHidden = true
+        }
+
+        guard let browser else { return }
+
+        if searchField.stringValue != model.filter {
+            searchField.stringValue = model.filter
+        }
+
+        backBtn.isEnabled = !browser.back.isEmpty
+        forwardBtn.isEnabled = !browser.forward.isEmpty
+        rebuildCrumbsIfNeeded(browser: browser)
+
+        let shown = model.entries(for: browser, showsHidden: showsHidden)
+        tableVC.update(
+            browserID: browser.id,
+            browserPath: browser.path,
+            machine: browser.machine,
+            entries: shown,
+            selection: model.selection,
+            sort: model.sort,
+            ascending: model.ascending,
+            peerTitle: peer.browser?.title,
+            isLoading: browser.isLoading,
+            error: browser.error
+        )
     }
 
-    func activate(parent: Bool, entry: FileEntry?, path: String) {
+    private func rebuildCrumbsIfNeeded(browser: FileBrowser) {
+        var result = [("/", "/")]
+        var running = ""
+        for part in browser.path.split(separator: "/") {
+            running += "/" + part
+            result.append((String(part), running))
+        }
+        if isLocal, result.count > 1 { result.removeFirst() }
+        let key = result.map(\.1).joined(separator: "|")
+        guard key != lastCrumbsKey else { return }
+        lastCrumbsKey = key
+
+        for sub in crumbsStack.arrangedSubviews {
+            crumbsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        for (index, crumb) in result.enumerated() {
+            if index > 0 {
+                let chev = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!)
+                chev.symbolConfiguration = .init(pointSize: 9, weight: .bold)
+                chev.contentTintColor = RXNativeColor.inkTertiary
+                crumbsStack.addArrangedSubview(chev)
+            }
+            let view = FileCrumbNSView(name: crumb.0, path: crumb.1) { [weak self] target in
+                self?.model.browser?.open(target)
+            } onDrop: { [weak self] payload, target in
+                self?.arrive(payload, into: target)
+            }
+            crumbsStack.addArrangedSubview(view)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let doc = self.crumbsScroll.documentView else { return }
+            let endX = max(0, doc.bounds.width - self.crumbsScroll.contentView.bounds.width)
+            self.crumbsScroll.contentView.scroll(to: NSPoint(x: endX, y: 0))
+            self.crumbsScroll.reflectScrolledClipView(self.crumbsScroll.contentView)
+        }
+    }
+
+    // MARK: Actions
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let sf = obj.object as? NSSearchField, sf === searchField else { return }
+        model.filter = sf.stringValue
+    }
+
+    @objc private func selectHostTapped() {
+        ServerPickerPanel.present(title: "Select Host", confirmTitle: "Connect", allowsMany: false) { [weak self] picked in
+            guard let self, let id = picked.first else { return }
+            self.model.show(RemoteBrowser(machine: TamioStore.shared.machineGroup[id]))
+        }
+    }
+
+    @objc private func sourceMenuTapped(_ sender: NSButton) {
+        let menu = NSMenu()
+        let localItem = FilePaneMenuItem(title: String(localized: "Local")) { [weak self] in
+            self?.model.show(LocalBrowser())
+        }
+        localItem.image = NSImage(systemSymbolName: "laptopcomputer", accessibilityDescription: nil)
+        menu.addItem(localItem)
+
+        let machines = TamioStore.shared.machineGroup.machines
+        if !machines.isEmpty {
+            menu.addItem(.separator())
+            for machine in machines {
+                let title = [machine.countryFlag, machine.name].compactMap(\.self).joined(separator: " ")
+                let item = FilePaneMenuItem(title: title) { [weak self] in
+                    self?.model.show(RemoteBrowser(machine: machine))
+                }
+                item.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
+                menu.addItem(item)
+            }
+        }
+        if model.browser != nil {
+            menu.addItem(.separator())
+            menu.addItem(FilePaneMenuItem(title: String(localized: "Disconnect")) { [weak self] in
+                self?.model.show(nil)
+            })
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+
+    @objc private func sudoTapped() {
+        guard let remote = model.browser as? RemoteBrowser else { return }
+        if remote.isSudoActive {
+            Task { await remote.disableSudo() }
+            return
+        }
+        var currentPW = ""
+        let vc = SudoElevationSheetVC(
+            serverName: remote.title,
+            initialPassword: "",
+            onPasswordChanged: { currentPW = $0 },
+            onConfirm: {},
+            onCancel: {}
+        )
+        let hostVC = tableVC
+        vc.configureCallbacks(
+            onConfirm: { [weak self, weak vc, weak hostVC] in
+                guard let self, let vc else { return }
+                let pw = currentPW
+                vc.update(password: "", busy: true)
+                Task {
+                    let err = await remote.enableSudo(password: pw.isEmpty ? nil : pw)
+                    vc.update(password: "", busy: false)
+                    hostVC?.dismiss(vc)
+                    if let err { self.problem = err.message; self.scheduleRender() }
+                }
+            },
+            onCancel: { [weak vc, weak hostVC] in
+                if let vc { hostVC?.dismiss(vc) }
+            }
+        )
+        hostVC.presentAsSheet(vc)
+    }
+
+    @objc private func actionsMenuTapped(_ sender: NSButton) {
+        guard let browser = model.browser else { return }
+        let menu = NSMenu()
+        menu.addItem(FilePaneMenuItem(title: String(localized: "New Folder…")) { [weak self] in
+            guard let self else { return }
+            self.ask(String(localized: "New folder"), value: String(localized: "untitled folder")) { name in
+                Task { await self.report(browser.makeFolder(named: name)) }
+            }
+        })
+        if !isLocal {
+            menu.addItem(FilePaneMenuItem(title: String(localized: "Upload Files…")) { [weak self] in
+                self?.uploadFromPanel()
+            })
+        }
+        let selected = browser.entries.filter { model.selection.contains($0.path) }
+        if !selected.isEmpty, let target = peer.browser {
+            menu.addItem(FilePaneMenuItem(title: String(localized: "Copy \(selected.count) to \(target.title)")) { [weak self] in
+                guard let self else { return }
+                self.copy(selected, to: self.peer, folder: target.path)
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(FilePaneMenuItem(title: String(localized: "Go to Folder…")) { [weak self] in
+            self?.ask(String(localized: "Go to folder"), value: browser.path) { browser.open($0) }
+        })
+        if let machine = browser.machine, let folder = TerminalDirectories.shared.latest[machine.id]?.path {
+            let item = FilePaneMenuItem(title: String(localized: "Go to Terminal's Folder")) { browser.open(folder) }
+            item.toolTip = folder
+            menu.addItem(item)
+        }
+        menu.addItem(FilePaneMenuItem(title: String(localized: "Refresh")) { browser.reload() })
+        let hiddenItem = FilePaneMenuItem(title: String(localized: "Show Hidden Files")) { [weak self] in
+            self?.showsHidden.toggle()
+        }
+        hiddenItem.state = showsHidden ? .on : .off
+        menu.addItem(hiddenItem)
+        menu.addItem(FilePaneMenuItem(title: String(localized: "Copy Path")) { Dialogs.sendPasteboard(str: browser.path) })
+
+        if isLocal {
+            menu.addItem(FilePaneMenuItem(title: String(localized: "Show in Finder")) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: browser.path)])
+            })
+        } else if let machine = browser.machine {
+            menu.addItem(FilePaneMenuItem(title: String(localized: "Open Terminal Here")) { [weak self] in
+                guard let self else { return }
+                AppRouter.shared.openTerminal(machine: machine.id, initialCommand: "cd \(self.shellQuote(browser.path))")
+            })
+            let editor = ExternalRemoteEditor(rawValue: externalEditorRaw) ?? .none
+            if editor != .none, editor.isInstalled {
+                menu.addItem(FilePaneMenuItem(title: String(localized: "Open in \(editor.title)")) { [weak self] in
+                    if let err = ExternalEditorLauncher.open(machine: machine, remotePath: browser.path, in: editor) {
+                        self?.problem = err
+                        self?.scheduleRender()
+                    }
+                })
+            }
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+
+    @objc private func backTapped() { model.browser?.goBack() }
+    @objc private func forwardTapped() { model.browser?.goForward() }
+    @objc private func dismissProblem() { problem = nil; scheduleRender() }
+
+    private func activate(parent: Bool, entry: FileEntry?, path: String) {
+        guard let browser = model.browser else { return }
         if parent || entry?.isDirectory == true { return browser.open(path) }
         guard let entry else { return }
         if isLocal {
@@ -725,18 +887,22 @@ private struct BrowserPane: View {
         }
     }
 
-    func report(_ error: FileBrowserError?) {
-        if let error { problem = error.message }
+    private func report(_ error: FileBrowserError?) {
+        if let error {
+            problem = error.message
+            scheduleRender()
+        }
     }
 
-    func ask(_ title: String, value: String, completion: @escaping (String) -> Void) {
+    private func ask(_ title: String, value: String, completion: @escaping (String) -> Void) {
         Mac.alert(message: title, informative: nil, buttons: [String(localized: "OK"), String(localized: "Cancel")], destructiveFirstButton: false, textField: value) { index, text in
             guard index == 0, let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return }
             completion(text)
         }
     }
 
-    func uploadFromPanel() {
+    private func uploadFromPanel() {
+        guard let browser = model.browser else { return }
         Mac.openPanel(
             message: String(localized: "Choose files or folders to upload to \(browser.path)"),
             prompt: String(localized: "Upload"),
@@ -746,11 +912,11 @@ private struct BrowserPane: View {
             allowsMultipleSelection: true,
             canCreateDirectories: false,
             showsHiddenFiles: false
-        ) { urls in
-            guard !urls.isEmpty, let machine = browser.machine else { return }
+        ) { [weak self] urls in
+            guard let self, !urls.isEmpty, let machine = browser.machine else { return }
             let folder = browser.path
             let remote = browser as? RemoteBrowser
-            settleNames(urls.map(\.path), into: folder, on: browser) { collision in
+            self.settleNames(urls.map(\.path), into: folder, on: browser) { collision in
                 TransferQueue.shared.enqueue(TransferJob(
                     direction: .upload, sources: urls.map(\.path), from: nil, to: machine,
                     destination: folder, collision: collision,
@@ -761,14 +927,7 @@ private struct BrowserPane: View {
         }
     }
 
-    // MARK: Names already taken
-
-    /// Asks what becomes of the items whose names are already in `folder` on
-    /// `destination`, then calls `proceed` with the answer; at once, with
-    /// `.replace`, when there are none. Cancel calls nothing. Folders merge
-    /// on a server and on the way to or from one; within this Mac a folder
-    /// replaces the one there whole, as in Finder.
-    func settleNames(
+    private func settleNames(
         _ paths: [String], into folder: String, on destination: FileBrowser,
         mergesFolders: Bool = true, proceed: @escaping (TransferJob.Collision) -> Void
     ) {
@@ -776,8 +935,6 @@ private struct BrowserPane: View {
             let names = Set(paths.map { ($0 as NSString).lastPathComponent })
             let taken = await (destination.contents(of: folder) ?? []).filter { names.contains($0.name) }
             guard !taken.isEmpty else { return proceed(.replace) }
-            // Skip would leave nothing to copy when every item is taken, the
-            // same as Cancel, so it is offered only when some are not.
             let skips = names.count > taken.count
             let message = taken.count == 1
                 ? String(localized: "“\(taken[0].name)” already exists in \(folder).")
@@ -785,9 +942,7 @@ private struct BrowserPane: View {
             var informative = [taken.count == 1
                 ? String(localized: "Replace it with the one you are copying, or keep both and give the copy a new name?")
                 : String(localized: "Replace them with the ones you are copying, or keep both and give the copies new names?")]
-            if skips {
-                informative.append(String(localized: "Skip copies only the others."))
-            }
+            if skips { informative.append(String(localized: "Skip copies only the others.")) }
             if taken.contains(where: \.isDirectory) {
                 informative.append(mergesFolders
                     ? String(localized: "A folder copied onto a folder is merged with it: files of the same name are replaced, and the rest are kept.")
@@ -807,65 +962,8 @@ private struct BrowserPane: View {
         }
     }
 
-    // MARK: Drag and drop
-
-    static let dropTypes: [UTType] = [FileDragPayload.type, .fileURL]
-
-    func provider(for paths: [String]) -> NSItemProvider {
-        let payload = FileDragPayload(machine: browser.machine?.id.uuidString, paths: paths)
-        let provider = if isLocal, paths.count == 1 {
-            // Finder and other apps take a file from this Mac as it is.
-            NSItemProvider(contentsOf: URL(fileURLWithPath: paths[0])) ?? NSItemProvider()
-        } else {
-            NSItemProvider()
-        }
-        // From a server, Finder is offered the file (the first, for several):
-        // it is downloaded once dropped, into a folder of its own that Finder
-        // copies from.
-        if let machine = browser.machine, let path = paths.first {
-            let entry = browser.entries.first { $0.path == path }
-            let type: UTType = entry?.isDirectory == true ? .folder : (UTType(filenameExtension: (path as NSString).pathExtension) ?? .data)
-            provider.suggestedName = (path as NSString).lastPathComponent
-            provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tamio-drag-\(UUID().uuidString)")
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                return RemoteFetch.download(path, from: machine, into: folder) { url in
-                    completion(url, false, url == nil ? CocoaError(.fileReadUnknown) : nil)
-                }
-            }
-        }
-        if let data = try? JSONEncoder().encode(payload) {
-            provider.registerDataRepresentation(forTypeIdentifier: FileDragPayload.type.identifier, visibility: .ownProcess) { completion in
-                completion(data, nil)
-                return nil
-            }
-        }
-        return provider
-    }
-
-    func receive(_ providers: [NSItemProvider], into folder: String) -> Bool {
-        let model = model
-        if let tamio = providers.first(where: { $0.hasItemConformingToTypeIdentifier(FileDragPayload.type.identifier) }) {
-            tamio.loadDataRepresentation(forTypeIdentifier: FileDragPayload.type.identifier) { data, _ in
-                guard let data, let payload = try? JSONDecoder().decode(FileDragPayload.self, from: data) else { return }
-                Task { @MainActor in arrive(payload, into: folder, model: model) }
-            }
-            return true
-        }
-        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !files.isEmpty else { return false }
-        let collected = URLCollector(count: files.count) { urls in
-            Task { @MainActor in arrive(FileDragPayload(machine: nil, paths: urls.map(\.path)), into: folder, model: model) }
-        }
-        for provider in files {
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in collected.add(url) }
-        }
-        return true
-    }
-
-    /// Files dropped on this pane, from either pane or from Finder.
-    @MainActor
-    func arrive(_ payload: FileDragPayload, into folder: String, model _: PaneModel) {
+    private func arrive(_ payload: FileDragPayload, into folder: String) {
+        guard let browser = model.browser else { return }
         let from = payload.machine.flatMap(UUID.init(uuidString:)).map { TamioStore.shared.machineGroup[$0] }
         let to = browser.machine
         let paths = payload.paths.filter { ($0 as NSString).deletingLastPathComponent != folder || from?.id != to?.id }
@@ -891,7 +989,6 @@ private struct BrowserPane: View {
                 ))
             }
         case let (source?, target?) where source.id == target.id:
-            // Within one server: a move, by rename.
             Task {
                 for path in paths {
                     let name = (path as NSString).lastPathComponent
@@ -910,8 +1007,8 @@ private struct BrowserPane: View {
         }
     }
 
-    func copy(_ entries: [FileEntry], to peer: PaneModel, folder: String) {
-        guard let target = peer.browser else { return }
+    private func copy(_ entries: [FileEntry], to peer: PaneModel, folder: String) {
+        guard let browser = model.browser, let target = peer.browser else { return }
         let paths = entries.map(\.path)
         let sourceRemote = browser as? RemoteBrowser
         let targetRemote = target as? RemoteBrowser
@@ -943,13 +1040,13 @@ private struct BrowserPane: View {
         }
     }
 
-    /// This Mac to this Mac: a copy, as in Finder between folders.
-    func copyLocally(_ paths: [String], into folder: String, on destination: FileBrowser) {
-        settleNames(paths, into: folder, on: destination, mergesFolders: false) { collision in
+    private func copyLocally(_ paths: [String], into folder: String, on destination: FileBrowser) {
+        settleNames(paths, into: folder, on: destination, mergesFolders: false) { [weak self] collision in
             do {
                 try TransferPlacement.copyLocally(paths, into: folder, collision)
             } catch {
-                problem = error.localizedDescription
+                self?.problem = error.localizedDescription
+                self?.scheduleRender()
             }
             destination.reload()
         }
@@ -959,71 +1056,911 @@ private struct BrowserPane: View {
         date.formatted(date: .numeric, time: .shortened)
     }
 
-    func shellQuote(_ path: String) -> String {
+    private func shellQuote(_ path: String) -> String {
         "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 
-private struct SudoElevationSheet: View {
-    let serverName: String
-    @Binding var password: String
-    let busy: Bool
-    let onConfirm: () -> Void
-    let onCancel: () -> Void
+private final class FilePaneMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+    @available(*, unavailable) required init(coder _: NSCoder) { fatalError() }
+    @objc private func fire() { handler() }
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: RX.Space.s4) {
-            HStack(spacing: 8) {
-                Image(systemName: "shield.lefthalf.filled")
-                    .foregroundStyle(.orange)
-                    .font(.title3)
-                Text("Use sudo for remote files")
-                    .font(.rxSheetTitle)
-            }
-            Text("Switches this SFTP pane on \(serverName) to a privileged sftp-server without elevating your SSH terminal. The password is kept only in memory for this session and is never saved.")
-                .font(.rxHelp)
-                .foregroundStyle(.rxInkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            SecureField("Sudo password (leave empty if passwordless)", text: $password)
-                .textFieldStyle(.rxMono)
-                .onSubmit { if !busy { onConfirm() } }
-            HStack {
-                if busy {
-                    ProgressView().controlSize(.small)
-                    Text("Elevating SFTP…").font(.rxHelp).foregroundStyle(.rxInkSecondary)
-                }
-                Spacer()
-                Button("Cancel", action: onCancel)
-                    .buttonStyle(.rx)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(busy)
-                Button("Enable sudo", action: onConfirm)
-                    .buttonStyle(.rxPrimary)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(busy)
-            }
+@MainActor
+private final class FileCrumbNSView: NSView {
+    private let path: String
+    private let onOpen: (String) -> Void
+    private let onDrop: (FileDragPayload, String) -> Void
+    private let btn = NSButton()
+    private static let dragType = NSPasteboard.PasteboardType(FileDragPayload.type.identifier)
+
+    init(name: String, path: String, onOpen: @escaping (String) -> Void, onDrop: @escaping (FileDragPayload, String) -> Void) {
+        self.path = path
+        self.onOpen = onOpen
+        self.onDrop = onDrop
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+
+        btn.title = name
+        btn.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        btn.imagePosition = .imageLeading
+        btn.isBordered = false
+        btn.font = RXNativeFont.body
+        btn.contentTintColor = RXNativeColor.ink
+        btn.target = self
+        btn.action = #selector(tapped)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(btn)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+            btn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            btn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            btn.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        registerForDraggedTypes([Self.dragType, .fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func tapped() { onOpen(path) }
+
+    override func draggingEntered(_: NSDraggingInfo) -> NSDragOperation {
+        layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.14).cgColor
+        return .copy
+    }
+
+    override func draggingExited(_: NSDraggingInfo?) {
+        layer?.backgroundColor = nil
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        layer?.backgroundColor = nil
+        let pb = sender.draggingPasteboard
+        if let data = pb.data(forType: Self.dragType),
+           let payload = try? JSONDecoder().decode(FileDragPayload.self, from: data) {
+            onDrop(payload, path)
+            return true
         }
-        .padding(RX.Space.s5)
-        .frame(width: 420)
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            onDrop(FileDragPayload(machine: nil, paths: urls.map(\.path)), path)
+            return true
+        }
+        return false
     }
 }
 
-/// A folder row (or crumb) takes drops into itself.
-private struct FolderDrop: ViewModifier {
-    let enabled: Bool
-    let path: String
-    @Binding var hovered: String?
-    let perform: ([NSItemProvider]) -> Bool
+// MARK: - Virtualized AppKit File List
 
-    func body(content: Content) -> some View {
-        if enabled {
-            content.onDrop(of: [FileDragPayload.type, .fileURL], isTargeted: Binding(
-                get: { hovered == path },
-                set: { hovered = $0 ? path : (hovered == path ? nil : hovered) }
-            ), perform: perform)
-        } else {
-            content
+private final class FilePaneTableView: NSTableView {
+    var contextMenuProvider: ((Int) -> NSMenu?)?
+    var onFocus: (() -> Void)?
+    var onActivateSelected: (() -> Void)?
+    var onDeleteSelected: (() -> Void)?
+    var onPasteFiles: (() -> Void)?
+    var onDragExited: (() -> Void)?
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        super.draggingExited(sender)
+        onDragExited?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onFocus?()
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        if row >= 0, !selectedRowIndexes.contains(row) {
+            selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
+        return contextMenuProvider?(row)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 36 || event.keyCode == 76 {
+            onActivateSelected?()
+            return
+        }
+        if event.keyCode == 51, flags == .command {
+            onDeleteSelected?()
+            return
+        }
+        if event.keyCode == 9, flags == .command {
+            onPasteFiles?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    @objc func paste(_: Any?) {
+        onPasteFiles?()
+    }
+}
+
+@MainActor
+private final class FilePaneTableViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    private static let fileColID = NSUserInterfaceItemIdentifier("name")
+    private static let dateColID = NSUserInterfaceItemIdentifier("modified")
+    private static let sizeColID = NSUserInterfaceItemIdentifier("size")
+    private static let kindColID = NSUserInterfaceItemIdentifier("kind")
+    private static let folderBlue = NSColor(srgbRed: 0.42, green: 0.71, blue: 0.96, alpha: 1.0)
+    private static let dragType = NSPasteboard.PasteboardType(FileDragPayload.type.identifier)
+
+    private struct RenderSnapshot: Equatable {
+        let browserID: UUID
+        let browserPath: String
+        let entriesSignature: [String]
+        let sort: PaneModel.SortColumn
+        let ascending: Bool
+        let isLoading: Bool
+        let error: String?
+    }
+
+    private let scrollView = NSScrollView()
+    private let tableView = FilePaneTableView()
+    private let statusContainer = NSStackView()
+    private let spinner = NSProgressIndicator()
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let retryButton = RXNativeButton(title: String(localized: "Try Again"), style: .tonal, size: .small)
+
+    private var browserID = UUID()
+    private var browserPath = "/"
+    private var machine: RDMachine?
+    private var entries: [FileEntry] = []
+    private var peerTitle: String?
+    private var sort: PaneModel.SortColumn = .name
+    private var ascending = true
+    private var lastSnapshot: RenderSnapshot?
+    private var isSyncingSelection = false
+    private var isUpdatingSort = false
+    private var isDropTargeted = false
+
+    private var isLocal: Bool { machine == nil }
+    private var showsParentRow: Bool { browserPath != "/" }
+
+    var onFocus: (() -> Void)?
+    var onSortChange: ((PaneModel.SortColumn, Bool) -> Void)?
+    var onSelectionChange: ((Set<String>) -> Void)?
+    var onDropTargetedChange: ((Bool) -> Void)?
+    var onActivate: ((Bool, FileEntry?, String) -> Void)?
+    var onCopyToPeer: (([FileEntry]) -> Void)?
+    var onRename: ((FileEntry) -> Void)?
+    var onDelete: (([FileEntry]) -> Void)?
+    var onNewFolder: (() -> Void)?
+    var onRefresh: (() -> Void)?
+    var onArrive: ((FileDragPayload, String) -> Void)?
+
+    private var menuRowTarget: Int = -1
+
+    override func loadView() {
+        let root = NSView()
+        root.wantsLayer = true
+        view = root
+        setupUI()
+    }
+
+    private func setupUI() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        tableView.headerView = NSTableHeaderView()
+        tableView.usesAutomaticRowHeights = true
+        tableView.allowsMultipleSelection = true
+        tableView.allowsEmptySelection = true
+        tableView.allowsColumnReordering = false
+        tableView.allowsColumnResizing = true
+        tableView.rowSizeStyle = .custom
+        tableView.style = .plain
+        tableView.backgroundColor = .clear
+        tableView.intercellSpacing = NSSize(width: 0, height: 0)
+        tableView.gridStyleMask = []
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.doubleAction = #selector(handleDoubleClick)
+        tableView.registerForDraggedTypes([Self.dragType, .fileURL])
+        tableView.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
+
+        let nameCol = NSTableColumn(identifier: Self.fileColID)
+        nameCol.title = String(localized: "Name")
+        nameCol.minWidth = 180
+        nameCol.width = 280
+        nameCol.resizingMask = .autoresizingMask
+        nameCol.sortDescriptorPrototype = NSSortDescriptor(key: "name", ascending: true)
+        tableView.addTableColumn(nameCol)
+
+        let dateCol = NSTableColumn(identifier: Self.dateColID)
+        dateCol.title = String(localized: "Date Modified")
+        dateCol.minWidth = 110
+        dateCol.width = 136
+        dateCol.maxWidth = 220
+        dateCol.resizingMask = .userResizingMask
+        dateCol.sortDescriptorPrototype = NSSortDescriptor(key: "modified", ascending: true)
+        tableView.addTableColumn(dateCol)
+
+        let sizeCol = NSTableColumn(identifier: Self.sizeColID)
+        sizeCol.title = String(localized: "Size")
+        sizeCol.minWidth = 64
+        sizeCol.width = 78
+        sizeCol.maxWidth = 140
+        sizeCol.resizingMask = .userResizingMask
+        sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: "size", ascending: true)
+        tableView.addTableColumn(sizeCol)
+
+        let kindCol = NSTableColumn(identifier: Self.kindColID)
+        kindCol.title = String(localized: "Kind")
+        kindCol.minWidth = 56
+        kindCol.width = 74
+        kindCol.maxWidth = 160
+        kindCol.resizingMask = .userResizingMask
+        kindCol.sortDescriptorPrototype = NSSortDescriptor(key: "kind", ascending: true)
+        tableView.addTableColumn(kindCol)
+
+        tableView.onFocus = { [weak self] in self?.onFocus?() }
+        tableView.onActivateSelected = { [weak self] in self?.activateSelected() }
+        tableView.onDeleteSelected = { [weak self] in self?.deleteSelected() }
+        tableView.onPasteFiles = { [weak self] in self?.pasteFilesFromClipboard() }
+        tableView.onDragExited = { [weak self] in self?.setDropTargeted(false) }
+        tableView.contextMenuProvider = { [weak self] row in self?.buildMenu(forRow: row) }
+
+        scrollView.documentView = tableView
+        view.addSubview(scrollView)
+
+        statusContainer.orientation = .vertical
+        statusContainer.alignment = .centerX
+        statusContainer.spacing = RX.Space.s2
+        statusContainer.translatesAutoresizingMaskIntoConstraints = false
+        statusContainer.isHidden = true
+
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.isDisplayedWhenStopped = false
+
+        errorLabel.font = RXNativeFont.body
+        errorLabel.textColor = RXNativeColor.inkSecondary
+        errorLabel.alignment = .center
+        errorLabel.maximumNumberOfLines = 0
+        errorLabel.preferredMaxLayoutWidth = 280
+
+        retryButton.target = self
+        retryButton.action = #selector(handleRetry)
+
+        statusContainer.addArrangedSubview(spinner)
+        statusContainer.addArrangedSubview(errorLabel)
+        statusContainer.addArrangedSubview(retryButton)
+        view.addSubview(statusContainer)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            statusContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            statusContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            statusContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: RX.Space.s6),
+            statusContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -RX.Space.s6),
+        ])
+    }
+
+    func update(
+        browserID: UUID,
+        browserPath: String,
+        machine: RDMachine?,
+        entries: [FileEntry],
+        selection: Set<String>,
+        sort: PaneModel.SortColumn,
+        ascending: Bool,
+        peerTitle: String?,
+        isLoading: Bool,
+        error: String?
+    ) {
+        self.peerTitle = peerTitle
+        self.machine = machine
+
+        let signature = entries.map { "\($0.path)|\($0.size ?? -1)|\($0.modified?.timeIntervalSince1970 ?? 0)|\($0.permissions)" }
+        let snapshot = RenderSnapshot(
+            browserID: browserID,
+            browserPath: browserPath,
+            entriesSignature: signature,
+            sort: sort,
+            ascending: ascending,
+            isLoading: isLoading,
+            error: error
+        )
+
+        let needsReload = snapshot != lastSnapshot
+        if needsReload {
+            let pathChanged = browserID != self.browserID || browserPath != self.browserPath
+            self.browserID = browserID
+            self.browserPath = browserPath
+            self.entries = entries
+            self.sort = sort
+            self.ascending = ascending
+            lastSnapshot = snapshot
+
+            isUpdatingSort = true
+            let key: String = switch sort {
+            case .name: "name"
+            case .modified: "modified"
+            case .size: "size"
+            case .kind: "kind"
+            }
+            tableView.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
+            isUpdatingSort = false
+
+            tableView.reloadData()
+            if pathChanged {
+                tableView.scrollRowToVisible(0)
+            }
+            updateStatusOverlay(isLoading: isLoading, error: error, isEmpty: entries.isEmpty)
+        }
+
+        syncSelection(to: selection)
+    }
+
+    private func updateStatusOverlay(isLoading: Bool, error: String?, isEmpty: Bool) {
+        if let error {
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            errorLabel.stringValue = error
+            errorLabel.isHidden = false
+            retryButton.isHidden = false
+            statusContainer.isHidden = false
+        } else if isLoading, isEmpty {
+            errorLabel.isHidden = true
+            retryButton.isHidden = true
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            statusContainer.isHidden = false
+        } else {
+            spinner.stopAnimation(nil)
+            statusContainer.isHidden = true
+        }
+    }
+
+    private func entry(forRow row: Int) -> FileEntry? {
+        guard row >= 0 else { return nil }
+        let index = showsParentRow ? row - 1 : row
+        guard index >= 0, index < entries.count else { return nil }
+        return entries[index]
+    }
+
+    private func isParentRow(_ row: Int) -> Bool {
+        showsParentRow && row == 0
+    }
+
+    private func selectedEntries() -> [FileEntry] {
+        tableView.selectedRowIndexes.compactMap { entry(forRow: $0) }
+    }
+
+    private func syncSelection(to selection: Set<String>) {
+        var indexes = IndexSet()
+        let offset = showsParentRow ? 1 : 0
+        for (i, item) in entries.enumerated() where selection.contains(item.path) {
+            indexes.insert(i + offset)
+        }
+        guard tableView.selectedRowIndexes != indexes else { return }
+        isSyncingSelection = true
+        tableView.selectRowIndexes(indexes, byExtendingSelection: false)
+        isSyncingSelection = false
+    }
+
+    private func setDropTargeted(_ targeted: Bool) {
+        guard isDropTargeted != targeted else { return }
+        isDropTargeted = targeted
+        view.layer?.backgroundColor = targeted ? RXNativeColor.accent.withAlphaComponent(0.14).cgColor : NSColor.clear.cgColor
+        onDropTargetedChange?(targeted)
+    }
+
+    // MARK: NSTableViewDataSource
+
+    func numberOfRows(in _: NSTableView) -> Int {
+        entries.count + (showsParentRow ? 1 : 0)
+    }
+
+    func tableView(_: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !isUpdatingSort, let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return }
+        _ = oldDescriptors
+        let col: PaneModel.SortColumn = switch key {
+        case "modified": .modified
+        case "size": .size
+        case "kind": .kind
+        default: .name
+        }
+        onSortChange?(col, descriptor.ascending)
+    }
+
+    // MARK: NSTableViewDelegate
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let colID = tableColumn?.identifier else { return nil }
+        let parent = isParentRow(row)
+        let item = parent ? nil : entry(forRow: row)
+
+        if colID == Self.fileColID {
+            let cellID = NSUserInterfaceItemIdentifier("fileNameCell")
+            let cell = (tableView.makeView(withIdentifier: cellID, owner: self) as? FileNameCellView)
+                ?? FileNameCellView(identifier: cellID)
+            if parent {
+                cell.configure(
+                    symbol: "folder.fill",
+                    iconColor: Self.folderBlue,
+                    name: "..",
+                    permissions: ""
+                )
+            } else if let item {
+                let isDir = item.isDirectory
+                cell.configure(
+                    symbol: isDir ? "folder.fill" : FileIcon.symbol(for: item),
+                    iconColor: isDir ? Self.folderBlue : RXNativeColor.inkSecondary,
+                    name: item.name,
+                    permissions: item.permissions
+                )
+            }
+            return cell
+        }
+
+        let cellID = NSUserInterfaceItemIdentifier("fileTextCell-\(colID.rawValue)")
+        let cell = (tableView.makeView(withIdentifier: cellID, owner: self) as? FileTextCellView)
+            ?? FileTextCellView(identifier: cellID, monospacedDigits: colID == Self.sizeColID)
+
+        if parent || item == nil {
+            cell.setText("")
+        } else if let item {
+            switch colID {
+            case Self.dateColID:
+                cell.setText(item.modified.map(FilePaneNSView.date) ?? "")
+            case Self.sizeColID:
+                cell.setText(item.isDirectory ? "- -" : RXFormat.bytesString(Double(item.size ?? 0)))
+            case Self.kindColID:
+                cell.setText(NSLocalizedString(item.kind, comment: ""))
+            default:
+                cell.setText("")
+            }
+        }
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_: Notification) {
+        guard !isSyncingSelection else { return }
+        let paths = Set(tableView.selectedRowIndexes.compactMap { entry(forRow: $0)?.path })
+        onSelectionChange?(paths)
+    }
+
+    // MARK: Actions
+
+    @objc private func handleDoubleClick() {
+        let row = tableView.clickedRow
+        guard row >= 0 else { return }
+        if isParentRow(row) {
+            let parentPath = (browserPath as NSString).deletingLastPathComponent
+            onActivate?(true, nil, parentPath.isEmpty ? "/" : parentPath)
+        } else if let item = entry(forRow: row) {
+            onActivate?(false, item, item.path)
+        }
+    }
+
+    @objc private func handleRetry() {
+        onRefresh?()
+    }
+
+    private func activateSelected() {
+        let rows = tableView.selectedRowIndexes
+        guard rows.count == 1, let row = rows.first else { return }
+        if isParentRow(row) {
+            let parentPath = (browserPath as NSString).deletingLastPathComponent
+            onActivate?(true, nil, parentPath.isEmpty ? "/" : parentPath)
+        } else if let item = entry(forRow: row) {
+            onActivate?(false, item, item.path)
+        }
+    }
+
+    private func deleteSelected() {
+        let targets = selectedEntries()
+        guard !targets.isEmpty else { return }
+        onDelete?(targets)
+    }
+
+    private func pasteFilesFromClipboard() {
+        let pb = NSPasteboard.general
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !urls.isEmpty
+        else { return }
+        onArrive?(FileDragPayload(machine: nil, paths: urls.map(\.path)), browserPath)
+    }
+
+    // MARK: Context Menu
+
+    private func buildMenu(forRow row: Int) -> NSMenu? {
+        menuRowTarget = row
+        let menu = NSMenu()
+        menu.delegate = self
+
+        guard row >= 0, let item = entry(forRow: row) else {
+            let newFolder = NSMenuItem(title: String(localized: "New Folder…"), action: #selector(menuNewFolder), keyEquivalent: "")
+            newFolder.target = self
+            menu.addItem(newFolder)
+            let refresh = NSMenuItem(title: String(localized: "Refresh"), action: #selector(menuRefresh), keyEquivalent: "")
+            refresh.target = self
+            menu.addItem(refresh)
+            return menu
+        }
+
+        let sel = selectedEntries()
+        let targets = sel.contains(where: { $0.path == item.path }) ? sel : [item]
+
+        if item.isDirectory || isLocal {
+            let open = NSMenuItem(title: String(localized: "Open"), action: #selector(menuOpen), keyEquivalent: "")
+            open.target = self
+            menu.addItem(open)
+        }
+        if let peerTitle {
+            let copyPeer = NSMenuItem(title: String(localized: "Copy to \(peerTitle)"), action: #selector(menuCopyToPeer), keyEquivalent: "")
+            copyPeer.target = self
+            menu.addItem(copyPeer)
+        }
+        menu.addItem(.separator())
+        let rename = NSMenuItem(title: String(localized: "Rename…"), action: #selector(menuRename), keyEquivalent: "")
+        rename.target = self
+        menu.addItem(rename)
+        let copyPath = NSMenuItem(title: String(localized: "Copy Path"), action: #selector(menuCopyPath), keyEquivalent: "")
+        copyPath.target = self
+        menu.addItem(copyPath)
+        menu.addItem(.separator())
+        let deleteTitle = targets.count == 1 ? String(localized: "Delete…") : String(localized: "Delete \(targets.count) Items…")
+        let delete = NSMenuItem(title: deleteTitle, action: #selector(menuDelete), keyEquivalent: "")
+        delete.target = self
+        menu.addItem(delete)
+        return menu
+    }
+
+    private func targetEntriesForMenu() -> [FileEntry] {
+        guard let item = entry(forRow: menuRowTarget) else { return [] }
+        let sel = selectedEntries()
+        return sel.contains(where: { $0.path == item.path }) ? sel : [item]
+    }
+
+    @objc private func menuOpen() {
+        guard let item = entry(forRow: menuRowTarget) else { return }
+        onActivate?(false, item, item.path)
+    }
+
+    @objc private func menuCopyToPeer() {
+        let targets = targetEntriesForMenu()
+        guard !targets.isEmpty else { return }
+        onCopyToPeer?(targets)
+    }
+
+    @objc private func menuRename() {
+        guard let item = entry(forRow: menuRowTarget) else { return }
+        onRename?(item)
+    }
+
+    @objc private func menuCopyPath() {
+        guard let item = entry(forRow: menuRowTarget) else { return }
+        Dialogs.sendPasteboard(str: item.path)
+    }
+
+    @objc private func menuDelete() {
+        let targets = targetEntriesForMenu()
+        guard !targets.isEmpty else { return }
+        onDelete?(targets)
+    }
+
+    @objc private func menuNewFolder() {
+        onNewFolder?()
+    }
+
+    @objc private func menuRefresh() {
+        onRefresh?()
+    }
+
+    // MARK: Drag and Drop
+
+    func tableView(_: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard let item = entry(forRow: row) else { return nil }
+        let pbItem = NSPasteboardItem()
+        let payload = FileDragPayload(machine: machine?.id.uuidString, paths: [item.path])
+        if let data = try? JSONEncoder().encode(payload) {
+            pbItem.setData(data, forType: Self.dragType)
+        }
+        if isLocal {
+            pbItem.setString(URL(fileURLWithPath: item.path).absoluteString, forType: .fileURL)
+        }
+        return pbItem
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
+        let pb = info.draggingPasteboard
+        let hasTamio = pb.availableType(from: [Self.dragType]) != nil
+        let hasFile = pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        guard hasTamio || hasFile else { return [] }
+
+        if op == .on, row >= 0 {
+            if isParentRow(row) || entry(forRow: row)?.isDirectory == true {
+                setDropTargeted(false)
+                return .copy
+            }
+        }
+        tableView.setDropRow(-1, dropOperation: .on)
+        setDropTargeted(true)
+        return .copy
+    }
+
+    func tableView(_: NSTableView, draggingSession _: NSDraggingSession, endedAt _: NSPoint, operation _: NSDragOperation) {
+        setDropTargeted(false)
+    }
+
+    func tableView(_: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation op: NSTableView.DropOperation) -> Bool {
+        defer { setDropTargeted(false) }
+        let targetFolder: String
+        if op == .on, row >= 0 {
+            if isParentRow(row) {
+                let parent = (browserPath as NSString).deletingLastPathComponent
+                targetFolder = parent.isEmpty ? "/" : parent
+            } else if let item = entry(forRow: row), item.isDirectory {
+                targetFolder = item.path
+            } else {
+                targetFolder = browserPath
+            }
+        } else {
+            targetFolder = browserPath
+        }
+
+        let pb = info.draggingPasteboard
+        if let items = pb.pasteboardItems {
+            var mergedPaths: [String] = []
+            var sourceMachine: String?
+            for pbItem in items {
+                if let data = pbItem.data(forType: Self.dragType),
+                   let payload = try? JSONDecoder().decode(FileDragPayload.self, from: data)
+                {
+                    if sourceMachine == nil { sourceMachine = payload.machine }
+                    mergedPaths.append(contentsOf: payload.paths)
+                }
+            }
+            if !mergedPaths.isEmpty {
+                var seen = Set<String>()
+                let unique = mergedPaths.filter { seen.insert($0).inserted }
+                onArrive?(FileDragPayload(machine: sourceMachine, paths: unique), targetFolder)
+                return true
+            }
+        }
+
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            onArrive?(FileDragPayload(machine: nil, paths: urls.map(\.path)), targetFolder)
+            return true
+        }
+        return false
+    }
+}
+
+private final class FileNameCellView: NSTableCellView {
+    private let iconView = NSImageView()
+    private let nameLabel = NSTextField(wrappingLabelWithString: "")
+    private let permLabel = NSTextField(labelWithString: "")
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyDown
+
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.font = RXNativeFont.body
+        nameLabel.textColor = RXNativeColor.ink
+        nameLabel.lineBreakMode = .byCharWrapping
+        nameLabel.maximumNumberOfLines = 0
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        permLabel.translatesAutoresizingMaskIntoConstraints = false
+        permLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        permLabel.textColor = RXNativeColor.inkSecondary
+        permLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: [nameLabel, permLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 0
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s3),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: RX.Space.s2),
+            textStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s2),
+            textStack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(symbol: String, iconColor: NSColor, name: String, permissions: String) {
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        iconView.image = img
+        iconView.contentTintColor = iconColor
+        nameLabel.stringValue = name
+        permLabel.stringValue = permissions
+        permLabel.isHidden = permissions.isEmpty
+    }
+}
+
+private final class FileTextCellView: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+
+    init(identifier: NSUserInterfaceItemIdentifier, monospacedDigits: Bool) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = monospacedDigits ? NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 12)
+        label.textColor = RXNativeColor.inkSecondary
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s2),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func setText(_ text: String) {
+        label.stringValue = text
+    }
+}
+
+@MainActor
+private final class SudoElevationSheetVC: NSViewController, NSTextFieldDelegate {
+    private let serverName: String
+    private var initialPassword: String
+    private let onPasswordChanged: (String) -> Void
+    private var onConfirm: () -> Void
+    private var onCancel: () -> Void
+
+    func configureCallbacks(onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+    }
+
+    private let passwordField = NSSecureTextField()
+    private let spinner = NSProgressIndicator()
+    private let busyLabel = NSTextField(labelWithString: String(localized: "Elevating SFTP…"))
+    private let cancelBtn = RXNativeButton(title: String(localized: "Cancel"), style: .secondary)
+    private let confirmBtn = RXNativeButton(title: String(localized: "Enable sudo"), style: .primary)
+
+    init(
+        serverName: String,
+        initialPassword: String,
+        onPasswordChanged: @escaping (String) -> Void,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.serverName = serverName
+        self.initialPassword = initialPassword
+        self.onPasswordChanged = onPasswordChanged
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 196))
+        view = root
+
+        let icon = NSImageView(image: NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: nil)!)
+        icon.contentTintColor = .systemOrange
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
+        let title = NSTextField(labelWithString: String(localized: "Use sudo for remote files"))
+        title.font = RXNativeFont.sheetTitle
+        title.textColor = RXNativeColor.ink
+        let head = NSStackView(views: [icon, title])
+        head.orientation = .horizontal
+        head.alignment = .centerY
+        head.spacing = 8
+
+        let desc = NSTextField(wrappingLabelWithString: String(localized: "Switches this SFTP pane on \(serverName) to a privileged sftp-server without elevating your SSH terminal. The password is kept only in memory for this session and is never saved."))
+        desc.font = RXNativeFont.help
+        desc.textColor = RXNativeColor.inkSecondary
+
+        passwordField.placeholderString = String(localized: "Sudo password (leave empty if passwordless)")
+        passwordField.stringValue = initialPassword
+        passwordField.font = RXNativeFont.mono
+        passwordField.delegate = self
+        passwordField.target = self
+        passwordField.action = #selector(onSubmit)
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        busyLabel.font = RXNativeFont.help
+        busyLabel.textColor = RXNativeColor.inkSecondary
+        busyLabel.isHidden = true
+
+        cancelBtn.keyEquivalent = "\u{1b}"
+        cancelBtn.target = self
+        cancelBtn.action = #selector(onCancelTapped)
+
+        confirmBtn.keyEquivalent = "\r"
+        confirmBtn.target = self
+        confirmBtn.action = #selector(onSubmit)
+
+        let footer = NSStackView(views: [spinner, busyLabel, NSView(), cancelBtn, confirmBtn])
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = 8
+
+        let stack = NSStackView(views: [head, desc, passwordField, footer])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = RX.Space.s4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: RX.Space.s5),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -RX.Space.s5),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: RX.Space.s5),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -RX.Space.s5),
+            desc.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            passwordField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+    }
+
+    func update(password: String, busy: Bool) {
+        if passwordField.stringValue != password { passwordField.stringValue = password }
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        busyLabel.isHidden = !busy
+        cancelBtn.isEnabled = !busy
+        confirmBtn.isEnabled = !busy
+    }
+
+    func controlTextDidChange(_: Notification) {
+        onPasswordChanged(passwordField.stringValue)
+    }
+
+    @objc private func onSubmit() {
+        if confirmBtn.isEnabled { onConfirm() }
+    }
+
+    @objc private func onCancelTapped() {
+        if cancelBtn.isEnabled { onCancel() }
     }
 }
 
@@ -1065,164 +2002,361 @@ enum FileIcon {
     }
 }
 
-// MARK: - Transfers
+// MARK: - Transfers (Pure AppKit)
 
-/// The queue at the bottom of the page: the transfer going on, with its
-/// progress, speed and time left; the list of all of them when opened.
-private struct TransferBar: View {
-    @ObservedObject private var queue = TransferQueue.shared
-    @State private var expanded = false
+@MainActor
+private final class TransferBarNSView: NSView {
+    private let queue = TransferQueue.shared
+    private var expanded = false
+    private var cancellables = Set<AnyCancellable>()
+    private var jobCancellable: AnyCancellable?
+    private weak var observedJob: TransferJob?
 
-    var body: some View {
-        if !queue.jobs.isEmpty {
-            VStack(spacing: 0) {
-                Hairline()
-                if expanded {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(queue.jobs.reversed()) { job in
-                                TransferRow(job: job)
-                                Hairline()
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 220)
-                }
-                summary
-            }
-            .background(Color.rxSurface)
-            .onAppear(perform: hookReloads)
-        }
+    private let rootStack = NSStackView()
+    private let topHair = NSView()
+    private let listScroll = NSScrollView()
+    private let listStack = NSStackView()
+    private let toggleBtn = NSButton(title: "", target: nil, action: nil)
+    private let statusIcon = NSImageView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let progressBar = NSProgressIndicator()
+    private let pctLabel = NSTextField(labelWithString: "")
+    private let rateLabel = NSTextField(labelWithString: "")
+    private let etaLabel = NSTextField(labelWithString: "")
+    private let cancelBtn = NSButton()
+    private let clearBtn = RXNativeButton(title: String(localized: "Clear"), style: .secondary, size: .small)
+    private var rowCache: [TransferJob.ID: TransferRowNSView] = [:]
+    private var lastRenderedJobIDs: [TransferJob.ID] = []
+
+    var onHeightChange: (() -> Void)?
+
+    var preferredHeight: CGFloat {
+        if queue.jobs.isEmpty { return 0 }
+        let listH: CGFloat = expanded ? min(220, CGFloat(queue.jobs.count) * 51) : 0
+        return 45 + listH
     }
 
-    var summary: some View {
-        HStack(spacing: RX.Space.s3) {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(rx: expanded ? "chevron.down" : "chevron.up").font(.system(size: 9, weight: .bold))
-                    Text("Transfers (\(queue.jobs.count))").font(.rxBodyStrong)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if let current = queue.jobs.first(where: { $0.state == .running }) {
-                TransferProgressLine(job: current)
-            } else {
-                Text(queue.jobs.contains { $0.state == .failed } ? String(localized: "Some transfers failed") : String(localized: "All done"))
-                    .font(.rxBody)
-                    .foregroundStyle(.rxInkSecondary)
-                Spacer()
-                Button("Clear") { queue.clearFinished() }
-                    .buttonStyle(.rx(size: .small))
-            }
-        }
-        .padding(.horizontal, RX.Space.s4)
-        .frame(height: 44)
-    }
-
-    func hookReloads() {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = RXNativeColor.surface.cgColor
+        setupUI()
         queue.onFinish = { job in
             NotificationCenter.default.post(name: .transferFinished, object: job)
             TransferNotifier.finished(job)
         }
+        queue.$jobs
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refresh()
+            }
+            .store(in: &cancellables)
+        refresh()
     }
-}
 
-private struct TransferProgressLine: View {
-    @ObservedObject var job: TransferJob
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-    var body: some View {
-        HStack(spacing: RX.Space.s3) {
-            Image(rx: job.direction == .download ? "arrow.down" : "arrow.up")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.rxAccent)
-            // The file's whole name, or none when there is no room for it.
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: job.currentFile.isEmpty ? job.title : job.currentFile)
-                    .font(.rxBody)
-                    .fixedSize()
-                Color.clear.frame(width: 0, height: 0)
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = RXNativeColor.surface.cgColor
+            topHair.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+            for sub in listStack.arrangedSubviews where !(sub is TransferRowNSView) {
+                sub.layer?.backgroundColor = RXNativeColor.hairline.cgColor
             }
-            .frame(maxWidth: 260, alignment: .leading)
-            RXProgressBar(job.fraction)
-                .frame(minWidth: 80)
-            Text(verbatim: "\(Int(job.fraction * 100))%")
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .frame(width: 38, alignment: .trailing)
-            Text(verbatim: RXFormat.rateString(Double(job.bytesPerSecond)))
-                .font(.system(size: 12).monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-                .frame(width: 84, alignment: .trailing)
-            if let left = job.secondsLeft {
-                Text("\(RXFormat.duration(left)) left")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(.rxInkSecondary)
-                    .fixedSize()
-            }
-            Button {
-                TransferQueue.shared.cancel(job)
-            } label: {
-                Label("Cancel", rx: "xmark.circle.fill")
-            }
-            .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-            .help("Cancel")
         }
     }
-}
 
-private struct TransferRow: View {
-    @ObservedObject var job: TransferJob
+    private func setupUI() {
+        topHair.wantsLayer = true
+        topHair.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+        topHair.translatesAutoresizingMaskIntoConstraints = false
+        topHair.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
-    var body: some View {
-        HStack(spacing: RX.Space.s3) {
-            Image(rx: icon)
-                .foregroundStyle(color)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: job.title).font(.rxBody).fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: job.error ?? subtitle)
-                    .font(.rxHelp)
-                    .foregroundStyle(job.error == nil ? Color.rxInkSecondary : Color.rxDanger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            if job.state == .running || job.state == .queued {
-                RXProgressBar(job.fraction).frame(width: 120)
-                Button("Cancel") { TransferQueue.shared.cancel(job) }.buttonStyle(.rx(size: .small))
-            } else if job.state == .failed || job.state == .cancelled {
-                Button("Retry") { TransferQueue.shared.retry(job) }.buttonStyle(.rx(size: .small))
-            }
-        }
-        .padding(.horizontal, RX.Space.s4)
-        .frame(height: 50)
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 0
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = TransferFlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(listStack)
+        listScroll.documentView = doc
+        listScroll.drawsBackground = false
+        listScroll.hasVerticalScroller = true
+        listScroll.autohidesScrollers = true
+        listScroll.borderType = .noBorder
+        listScroll.isHidden = true
+        listScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        toggleBtn.isBordered = false
+        toggleBtn.font = RXNativeFont.bodyStrong
+        toggleBtn.imagePosition = .imageLeading
+        toggleBtn.target = self
+        toggleBtn.action = #selector(onToggle)
+
+        statusIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([statusIcon.widthAnchor.constraint(equalToConstant: 14), statusIcon.heightAnchor.constraint(equalToConstant: 14)])
+        statusLabel.font = RXNativeFont.body
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.style = .bar
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
+
+        pctLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        rateLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        rateLabel.textColor = RXNativeColor.inkSecondary
+        etaLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        etaLabel.textColor = RXNativeColor.inkSecondary
+
+        cancelBtn.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: String(localized: "Cancel"))
+        cancelBtn.isBordered = false
+        cancelBtn.target = self
+        cancelBtn.action = #selector(onCancelCurrent)
+
+        clearBtn.target = self
+        clearBtn.action = #selector(onClear)
+
+        let summary = NSStackView(views: [toggleBtn, statusIcon, statusLabel, progressBar, pctLabel, rateLabel, etaLabel, cancelBtn, NSView(), clearBtn])
+        summary.orientation = .horizontal
+        summary.alignment = .centerY
+        summary.spacing = RX.Space.s3
+        summary.edgeInsets = NSEdgeInsets(top: 0, left: RX.Space.s4, bottom: 0, right: RX.Space.s4)
+        summary.translatesAutoresizingMaskIntoConstraints = false
+        summary.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 0
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.addArrangedSubview(topHair)
+        rootStack.addArrangedSubview(listScroll)
+        rootStack.addArrangedSubview(summary)
+        addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rootStack.topAnchor.constraint(equalTo: topAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            topHair.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            listScroll.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            summary.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            doc.leadingAnchor.constraint(equalTo: listScroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: listScroll.contentView.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: listScroll.contentView.topAnchor),
+            listStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            listStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            listStack.topAnchor.constraint(equalTo: doc.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+        ])
     }
 
-    var subtitle: String {
-        switch job.state {
+    private func refresh() {
+        toggleBtn.title = String(localized: "Transfers (\(queue.jobs.count))")
+        toggleBtn.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.up", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+
+        let current = queue.jobs.first(where: { $0.state == .running })
+        if observedJob !== current {
+            observedJob = current
+            jobCancellable = current?.objectWillChange
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.updateSummaryOnly()
+                }
+        }
+        updateSummaryOnly()
+
+        listScroll.isHidden = !expanded || queue.jobs.isEmpty
+        if expanded {
+            let reversedIDs = queue.jobs.reversed().map(\.id)
+            let validIDs = Set(reversedIDs)
+            for id in rowCache.keys where !validIDs.contains(id) {
+                rowCache.removeValue(forKey: id)
+            }
+            if reversedIDs != lastRenderedJobIDs || listStack.arrangedSubviews.isEmpty {
+                lastRenderedJobIDs = reversedIDs
+                listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                for job in queue.jobs.reversed() {
+                    let row = rowCache[job.id] ?? {
+                        let v = TransferRowNSView(job: job)
+                        rowCache[job.id] = v
+                        return v
+                    }()
+                    row.refresh()
+                    listStack.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                    let hair = NSView()
+                    hair.wantsLayer = true
+                    hair.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+                    hair.translatesAutoresizingMaskIntoConstraints = false
+                    hair.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                    listStack.addArrangedSubview(hair)
+                    hair.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+                }
+            } else {
+                for job in queue.jobs {
+                    rowCache[job.id]?.refresh()
+                }
+            }
+        }
+        invalidateIntrinsicContentSize()
+        onHeightChange?()
+    }
+
+    private func updateSummaryOnly() {
+        if let current = observedJob {
+            statusIcon.isHidden = false
+            statusIcon.image = NSImage(systemSymbolName: current.direction == .download ? "arrow.down" : "arrow.up", accessibilityDescription: nil)
+            statusIcon.contentTintColor = RXNativeColor.accent
+            statusLabel.stringValue = current.currentFile.isEmpty ? current.title : current.currentFile
+            statusLabel.textColor = RXNativeColor.ink
+            progressBar.isHidden = false
+            progressBar.doubleValue = current.fraction
+            pctLabel.isHidden = false
+            pctLabel.rxSetNumericText("\(Int(current.fraction * 100))%")
+            rateLabel.isHidden = false
+            rateLabel.rxSetNumericText(RXFormat.rateString(Double(current.bytesPerSecond)))
+            if let left = current.secondsLeft {
+                etaLabel.isHidden = false
+                etaLabel.rxSetNumericText(String(localized: "\(RXFormat.duration(left)) left"))
+            } else {
+                etaLabel.isHidden = true
+            }
+            cancelBtn.isHidden = false
+            clearBtn.isHidden = true
+        } else {
+            statusIcon.isHidden = true
+            statusLabel.stringValue = queue.jobs.contains { $0.state == .failed } ? String(localized: "Some transfers failed") : String(localized: "All done")
+            statusLabel.textColor = RXNativeColor.inkSecondary
+            progressBar.isHidden = true
+            pctLabel.isHidden = true
+            rateLabel.isHidden = true
+            etaLabel.isHidden = true
+            cancelBtn.isHidden = true
+            clearBtn.isHidden = false
+        }
+    }
+
+    @objc private func onToggle() { expanded.toggle(); refresh() }
+    @objc private func onCancelCurrent() { if let observedJob { queue.cancel(observedJob) } }
+    @objc private func onClear() { queue.clearFinished() }
+}
+
+private final class TransferFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class TransferRowNSView: NSView {
+    private let job: TransferJob
+    private var cancellable: AnyCancellable?
+    private let icon = NSImageView()
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let bar = NSProgressIndicator()
+    private let actionBtn = RXNativeButton(title: "", style: .secondary, size: .small)
+
+    init(job: TransferJob) {
+        self.job = job
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 18), icon.heightAnchor.constraint(equalToConstant: 18)])
+        titleLabel.font = RXNativeFont.body
+        titleLabel.textColor = RXNativeColor.ink
+        subtitleLabel.font = RXNativeFont.help
+
+        let col = NSStackView(views: [titleLabel, subtitleLabel])
+        col.orientation = .vertical
+        col.alignment = .leading
+        col.spacing = 2
+
+        bar.isIndeterminate = false
+        bar.minValue = 0
+        bar.maxValue = 1
+        bar.style = .bar
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.widthAnchor.constraint(equalToConstant: 120).isActive = true
+
+        actionBtn.target = self
+        actionBtn.action = #selector(onAction)
+
+        let row = NSStackView(views: [icon, col, NSView(), bar, actionBtn])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = RX.Space.s3
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s4),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s4),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+
+        cancellable = job.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh() }
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func refresh() {
+        titleLabel.stringValue = job.title
+        let sub: String = switch job.state {
         case .queued: String(localized: "Waiting")
         case .running: String(localized: "\(RXFormat.bytesString(Double(job.doneBytes))) of \(RXFormat.bytesString(Double(job.totalBytes))) · \(RXFormat.rateString(Double(job.bytesPerSecond)))")
         case .done: String(localized: "Done · \(RXFormat.bytesString(Double(job.totalBytes))) into \(job.destination)")
         case .failed: String(localized: "Failed")
         case .cancelled: String(localized: "Cancelled")
         }
-    }
+        subtitleLabel.stringValue = job.error ?? sub
+        subtitleLabel.textColor = job.error == nil ? RXNativeColor.inkSecondary : RXNativeColor.danger
 
-    var icon: String {
-        switch job.state {
+        let sym: String = switch job.state {
         case .done: "checkmark.circle.fill"
         case .failed: "exclamationmark.triangle.fill"
         case .cancelled: "xmark.circle"
         default: job.direction == .download ? "arrow.down.circle" : "arrow.up.circle"
         }
+        let tint: NSColor = switch job.state {
+        case .done: RXNativeColor.success
+        case .failed: RXNativeColor.danger
+        default: RXNativeColor.accent
+        }
+        icon.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
+        icon.contentTintColor = tint
+
+        if job.state == .running || job.state == .queued {
+            bar.isHidden = false
+            bar.doubleValue = job.fraction
+            actionBtn.isHidden = false
+            actionBtn.title = String(localized: "Cancel")
+        } else if job.state == .failed || job.state == .cancelled {
+            bar.isHidden = true
+            actionBtn.isHidden = false
+            actionBtn.title = String(localized: "Retry")
+        } else {
+            bar.isHidden = true
+            actionBtn.isHidden = true
+        }
     }
 
-    var color: Color {
-        switch job.state {
-        case .done: .rxSuccess
-        case .failed: .rxDanger
-        default: .rxAccent
+    @objc private func onAction() {
+        if job.state == .running || job.state == .queued {
+            TransferQueue.shared.cancel(job)
+        } else {
+            TransferQueue.shared.retry(job)
         }
     }
 }
@@ -1266,10 +2400,12 @@ enum TransferNotifier {
             content.body = [job.title, job.error].compactMap(\.self).joined(separator: "\n")
         }
         content.sound = .default
+        let title = content.title
+        let body = content.body
         let request = UNNotificationRequest(identifier: job.id.uuidString, content: content, trigger: nil)
-        let post = {
+        let post: @MainActor () -> Void = {
             center.add(request) { error in
-                log("\(content.title): \(content.body) -> \(error.map { "\($0)" } ?? "posted")")
+                log("\(title): \(body) -> \(error.map { "\($0)" } ?? "posted")")
             }
         }
         if asked {
@@ -1278,7 +2414,10 @@ enum TransferNotifier {
             asked = true
             center.requestAuthorization(options: [.alert, .sound]) { granted, error in
                 log("authorization: \(granted)\(error.map { " \($0)" } ?? "")")
-                if granted { post() }
+                guard granted else { return }
+                Task { @MainActor in
+                    post()
+                }
             }
         }
     }

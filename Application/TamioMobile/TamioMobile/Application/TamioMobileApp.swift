@@ -156,16 +156,21 @@ struct TamioMobileApp: App {
                         MobileWhatsNewSheet(showsCloseButton: false)
                     }
             )
-            .background(
-                Color.clear
-                    .sheet(item: $incomingBackup) { item in
-                        BackupImportModalView(initialResult: item.result) {
-                            let indicator = SPIndicatorView(title: String(localized: "Configuration Imported"), preset: .done)
-                            indicator.presentWindow = UIWindow.shutUpKeyWindow
-                            indicator.present(haptic: .success, completion: nil)
-                        }
-                    }
-            )
+            .onChange(of: incomingBackup?.id) { _, _ in
+                guard let item = incomingBackup else { return }
+                incomingBackup = nil
+                let nav = UINavigationController()
+                let vc = BackupImportTableController(initialResult: item.result, onImported: {
+                    let indicator = SPIndicatorView(title: String(localized: "Configuration Imported"), preset: .done)
+                    indicator.presentWindow = UIWindow.shutUpKeyWindow
+                    indicator.present(haptic: .success, completion: nil)
+                }) { [weak nav] in
+                    nav?.view.endEditing(true)
+                    nav?.dismiss(animated: true)
+                }
+                nav.viewControllers = [vc]
+                PresentationQueue.present(nav)
+            }
             .mobileUpdateSheetHost()
             .onChange(of: scenePhase) { _, phase in
                 switch phase {

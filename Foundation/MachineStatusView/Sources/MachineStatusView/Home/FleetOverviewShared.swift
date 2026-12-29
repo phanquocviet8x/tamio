@@ -247,6 +247,7 @@ public final class HomeFleetOverviewModel: ObservableObject {
     private var boundSessionIDSet: Set<MonitorSession.ID> = []
     private var boundMachines: [RDMachine] = []
     private var boundSessions: [RDMachine.ID: MonitorSession] = [:]
+    private var cachedRegionMetadata: [RDMachine.ID: (code: String, lat: Double?, lon: Double?)] = [:]
     private var nextID = 1
     private var lastSampledAt: Date = .distantPast
     private static let sampleInterval = 5.0
@@ -267,6 +268,7 @@ public final class HomeFleetOverviewModel: ObservableObject {
             let hadPreviousFleet = !boundMachineIDSet.isEmpty
             boundMachineIDSet = machineIDs
             boundSessionIDSet = sessionIDs
+            rebuildRegionMetadataCache()
             if hadPreviousFleet {
                 snapshots = []
                 lastHeartbeatAt = nil
@@ -282,6 +284,7 @@ public final class HomeFleetOverviewModel: ObservableObject {
             }
             sampleNow()
         } else {
+            rebuildRegionMetadataCache()
             recomputeRegions()
         }
     }
@@ -435,19 +438,33 @@ public final class HomeFleetOverviewModel: ObservableObject {
         recomputeRegions()
     }
 
-    private func recomputeRegions() {
-        var counts: [String: (online: Int, total: Int, coords: [(lat: Double, lon: Double)])] = [:]
+    private func rebuildRegionMetadataCache() {
+        var next: [RDMachine.ID: (code: String, lat: Double?, lon: Double?)] = [:]
+        next.reserveCapacity(boundMachines.count)
         for machine in boundMachines {
             guard let code = FleetRegionCatalog.detectRegionCode(for: machine) else { continue }
-            var entry = counts[code] ?? (0, 0, [])
+            let loc = GeoCatalog.location(for: machine)
+            next[machine.id] = (code, loc?.latitude, loc?.longitude)
+        }
+        cachedRegionMetadata = next
+    }
+
+    private func recomputeRegions() {
+        if cachedRegionMetadata.isEmpty, !boundMachines.isEmpty {
+            rebuildRegionMetadataCache()
+        }
+        var counts: [String: (online: Int, total: Int, coords: [(lat: Double, lon: Double)])] = [:]
+        for machine in boundMachines {
+            guard let meta = cachedRegionMetadata[machine.id] else { continue }
+            var entry = counts[meta.code] ?? (0, 0, [])
             entry.total += 1
             if let session = boundSessions[machine.id], session.phase == .connected, session.status.hasData {
                 entry.online += 1
             }
-            if let loc = GeoCatalog.location(for: machine) {
-                entry.coords.append((loc.latitude, loc.longitude))
+            if let lat = meta.lat, let lon = meta.lon {
+                entry.coords.append((lat, lon))
             }
-            counts[code] = entry
+            counts[meta.code] = entry
         }
 
         let nextRegions = counts.compactMap { code, value -> FleetRegionSummary? in

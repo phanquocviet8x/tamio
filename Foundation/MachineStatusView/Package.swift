@@ -18,12 +18,13 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "MachineStatus", path: "../MachineStatus"),
+        .package(name: "TamioDesign", path: "../TamioDesign"),
         .package(name: "TamioModule", path: "../TamioModule"),
     ],
     targets: [
         .target(
             name: "MachineStatusView",
-            dependencies: ["MachineStatus", "TamioModule"],
+            dependencies: ["MachineStatus", "TamioDesign", "TamioModule"],
             resources: [.process("Resources")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

@@ -2,10 +2,16 @@
 //  MonitorPage.swift
 //  Tamio (macOS)
 //
-//  A server's monitor (a session in the sidebar): the Terminal · Files · Monitor
-//  switcher, Show in Menu Bar, Close; the page header, then the card grid.
+//  Pure AppKit Monitor page shell:
+//  - Header with flag, server name (respecting redaction), live status badge,
+//    `Overview` / `Charts` / `Processes` / `Containers` `RXMailCategoryPickerView`,
+//    Show in Menu Bar, and Close Monitor buttons
+//  - Directly embeds AppKit `MacChartsViewController`, `MacProcessesViewController`,
+//    and `MacContainersViewController`; hosts `MonitorDashboard` for Overview.
 //
 
+import AppKit
+import Combine
 import MachineStatusView
 import SwiftUI
 import TamioDesign
@@ -14,93 +20,214 @@ import TamioModule
 struct MonitorPage: View {
     let session: MonitorSession
     @Environment(\.isActivePage) private var isActive
-    @State private var mode: Mode = .overview
-
-    fileprivate enum Mode: String, CaseIterable {
-        case overview
-        case charts
-        case processes
-        case containers
-    }
 
     var body: some View {
-        // Keep the selected tab, but mount metric observers only while visible.
         if isActive {
-            MonitorPageContent(session: session, mode: $mode)
+            MonitorPageBridge(session: session)
+                .ignoresSafeArea(edges: [.bottom, .horizontal])
+                .serverToolSwitcher(machine: session.machine.id, current: .monitor)
                 .onAppear { session.holdDetail() }
                 .onDisappear { session.releaseDetail() }
         }
     }
 }
 
-private struct MonitorPageContent: View {
-    @ObservedObject var session: MonitorSession
-    @EnvironmentObject var store: TamioStore
-    @Binding var mode: MonitorPage.Mode
+private struct MonitorPageBridge: NSViewControllerRepresentable {
+    let session: MonitorSession
 
-    var body: some View {
-        PageScaffold {} trailing: {
-            RXSegmented(selection: $mode, options: [
-                .init(.overview, "Overview"),
-                .init(.charts, "Charts"),
-                .init(.processes, "Processes"),
-                .init(.containers, "Containers"),
-            ], caps: false)
-            ToolbarAction("Show in Menu Bar", systemImage: "menubar.rectangle") {
-                AppRouter.shared.showInMenuBar(machine: session.machine.id)
-            }
-            ToolbarAction("Close Monitor", systemImage: "xmark") {
-                MonitorCenter.shared.end(session.id)
-            }
-        } header: {
-            VStack(alignment: .leading, spacing: RX.Space.s4) {
-                HStack(alignment: .center, spacing: RX.Space.s3) {
-                    if let flag = session.machine.countryFlag {
-                        Text(flag)
-                            .font(.title2)
-                    }
-                    PageTitle(store.machineRedacted == .all ? String(localized: "Server") : session.machine.name)
-                    Spacer(minLength: RX.Space.s2)
-                    liveBadge
-                }
-                MonitorFacts(session: session, redactAddress: store.machineRedacted != .none)
-            }
-        } content: {
-            if session.phase == .connected, session.status.hasData {
-                Group {
-                    switch mode {
-                    case .overview:
-                        MonitorDashboard(session: session)
-                            .transition(.opacity.combined(with: .offset(y: 6)))
-                    case .charts:
-                        MacChartsDashboard(session: session)
-                            .transition(.opacity.combined(with: .offset(y: 6)))
-                    case .processes:
-                        MacProcessesTab(session: session)
-                            .transition(.opacity.combined(with: .offset(y: 6)))
-                    case .containers:
-                        MacContainersTab(session: session)
-                            .transition(.opacity.combined(with: .offset(y: 6)))
-                    }
-                }
-                .transition(.opacity.combined(with: .offset(y: 8)))
-            } else {
-                MonitorPlaceholder(session: session)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: session.phase == .connected && session.status.hasData)
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: mode)
-        .serverToolSwitcher(machine: session.machine.id, current: .monitor)
+    func makeNSViewController(context _: Context) -> MonitorPageViewController {
+        MonitorPageViewController(session: session)
     }
 
-    @ViewBuilder
-    private var liveBadge: some View {
+    func updateNSViewController(_ vc: MonitorPageViewController, context _: Context) {
+        vc.updateSession(session)
+    }
+}
+
+@MainActor
+final class MonitorPageViewController: NSViewController {
+    private enum Mode: Int { case overview, charts, processes, containers }
+
+    private var session: MonitorSession
+    private let store = TamioStore.shared
+    private var cancellables = Set<AnyCancellable>()
+    private var mode: Mode = .overview
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let liveDot = NSView()
+    private let liveText = NSTextField(labelWithString: "")
+    private let liveBadge = NSView()
+    private let modePicker = RXMailCategoryPickerView(compact: true, scrollEnabled: false)
+    private let factsContainer = NSView()
+    private let contentScroll = NSScrollView()
+    private let contentContainer = MonitorFlippedView()
+    private let nativeContainer = NSView()
+
+    private var factsView: MonitorFactsNSView?
+    private var dashboardView: MonitorDashboardNSView?
+    private var placeholderView: MonitorPlaceholderNSView?
+    private var chartsVC: MacChartsViewController?
+    private var processesVC: MacProcessesViewController?
+    private var containersVC: MacContainersViewController?
+
+    init(session: MonitorSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func updateSession(_ next: MonitorSession) {
+        guard next.id != session.id else { return }
+        session = next
+        bindSession()
+        updateHeader()
+        refreshFactsHost()
+        renderContent()
+    }
+
+    override func loadView() {
+        let root = NSView()
+        root.wantsLayer = true
+        view = root
+        setupUI()
+        bindSession()
+        updateHeader()
+        refreshFactsHost()
+        renderContent()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        view.layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    private func setupUI() {
+        titleLabel.font = RXNativeFont.pageTitle
+        titleLabel.textColor = RXNativeColor.ink
+
+        liveBadge.wantsLayer = true
+        liveBadge.layer?.cornerRadius = 11
+        liveDot.wantsLayer = true
+        liveDot.layer?.cornerRadius = 3.5
+        liveDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([liveDot.widthAnchor.constraint(equalToConstant: 7), liveDot.heightAnchor.constraint(equalToConstant: 7)])
+        liveText.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        let badgeStack = NSStackView(views: [liveDot, liveText])
+        badgeStack.orientation = .horizontal
+        badgeStack.alignment = .centerY
+        badgeStack.spacing = 6
+        badgeStack.translatesAutoresizingMaskIntoConstraints = false
+        liveBadge.addSubview(badgeStack)
+        NSLayoutConstraint.activate([
+            badgeStack.leadingAnchor.constraint(equalTo: liveBadge.leadingAnchor, constant: 10),
+            badgeStack.trailingAnchor.constraint(equalTo: liveBadge.trailingAnchor, constant: -10),
+            badgeStack.topAnchor.constraint(equalTo: liveBadge.topAnchor, constant: 4),
+            badgeStack.bottomAnchor.constraint(equalTo: liveBadge.bottomAnchor, constant: -4),
+        ])
+
+        modePicker.onSelect = { [weak self] id in
+            guard let self else { return }
+            self.mode = switch id {
+            case "charts": .charts
+            case "processes": .processes
+            case "containers": .containers
+            default: .overview
+            }
+            self.updateModePicker(animated: true)
+            self.renderContent()
+        }
+        modePicker.setContentHuggingPriority(.required, for: .horizontal)
+        modePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
+        updateModePicker(animated: false)
+
+        let menubarBtn = RXNativeButton(title: String(localized: "Show in Menu Bar"), style: .secondary, size: .small, target: self, action: #selector(onShowInMenuBar))
+        let closeBtn = RXNativeButton(title: String(localized: "Close Monitor"), style: .destructive, size: .small, target: self, action: #selector(onCloseMonitor))
+
+        let titleRow = NSStackView(views: [titleLabel, liveBadge, NSView(), modePicker, menubarBtn, closeBtn])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 10
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        factsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentScroll.documentView = contentContainer
+        contentScroll.hasVerticalScroller = true
+        contentScroll.drawsBackground = false
+        contentScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        nativeContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(titleRow)
+        view.addSubview(factsContainer)
+        view.addSubview(contentScroll)
+        view.addSubview(nativeContainer)
+
+        NSLayoutConstraint.activate([
+            titleRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: RX.Space.s6),
+            titleRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -RX.Space.s6),
+            titleRow.topAnchor.constraint(equalTo: view.topAnchor, constant: 16),
+
+            factsContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: RX.Space.s6),
+            factsContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -RX.Space.s6),
+            factsContainer.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 12),
+
+            contentScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentScroll.topAnchor.constraint(equalTo: factsContainer.bottomAnchor, constant: 14),
+            contentScroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            contentContainer.leadingAnchor.constraint(equalTo: contentScroll.contentView.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: contentScroll.contentView.trailingAnchor),
+            contentContainer.topAnchor.constraint(equalTo: contentScroll.contentView.topAnchor),
+            contentContainer.widthAnchor.constraint(equalTo: contentScroll.widthAnchor),
+
+            nativeContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: RX.Space.s6),
+            nativeContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -RX.Space.s6),
+            nativeContainer.topAnchor.constraint(equalTo: factsContainer.bottomAnchor, constant: 14),
+            nativeContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -RX.Space.s6),
+        ])
+    }
+
+    private func bindSession() {
+        cancellables.removeAll()
+        session.$phase
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateHeader()
+                self?.renderContent()
+            }
+            .store(in: &cancellables)
+        session.$lastUpdate
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateHeader()
+                if self?.mode == .overview {
+                    self?.renderContent()
+                }
+            }
+            .store(in: &cancellables)
+        store.$machineRedacted
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateHeader()
+                self?.refreshFactsHost()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func updateHeader() {
+        let name = store.machineRedacted == .all ? String(localized: "Server") : session.machine.name
+        titleLabel.stringValue = (session.machine.countryFlag.map { "\($0) " } ?? "") + name
+
         let isLive = session.phase == .connected && session.status.hasData
-        let badgeColor: Color = switch session.phase {
-        case .connected: isLive ? .rxSuccess : .rxWarning
-        case .connecting: .rxWarning
-        case .failed, .closed: .rxDanger
+        let color: NSColor = switch session.phase {
+        case .connected: isLive ? RXNativeColor.success : RXNativeColor.warning
+        case .connecting: RXNativeColor.warning
+        case .failed, .closed: RXNativeColor.danger
         }
         let label: String = switch session.phase {
         case .connected: isLive ? String(localized: "Live · \(session.refreshInterval)s") : String(localized: "Connecting…")
@@ -108,16 +235,128 @@ private struct MonitorPageContent: View {
         case .failed: String(localized: "Offline")
         case .closed: String(localized: "Closed")
         }
-
-        HStack(spacing: 6) {
-            RXLivePulseDot(color: badgeColor, size: 7, isActive: isLive)
-            Text(label)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(badgeColor)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(badgeColor.opacity(0.12), in: Capsule())
-        .overlay(Capsule().strokeBorder(badgeColor.opacity(0.24), lineWidth: 0.6))
+        liveDot.layer?.backgroundColor = color.cgColor
+        liveText.textColor = color
+        liveText.stringValue = label
+        liveBadge.layer?.backgroundColor = color.withAlphaComponent(0.13).cgColor
     }
+
+    private func refreshFactsHost() {
+        factsContainer.subviews.forEach { $0.removeFromSuperview() }
+        let fv = MonitorFactsNSView(session: session, redactAddress: store.machineRedacted != .none)
+        fv.translatesAutoresizingMaskIntoConstraints = false
+        factsContainer.addSubview(fv)
+        NSLayoutConstraint.activate([
+            fv.leadingAnchor.constraint(equalTo: factsContainer.leadingAnchor),
+            fv.trailingAnchor.constraint(equalTo: factsContainer.trailingAnchor),
+            fv.topAnchor.constraint(equalTo: factsContainer.topAnchor),
+            fv.bottomAnchor.constraint(equalTo: factsContainer.bottomAnchor),
+        ])
+        factsView = fv
+    }
+
+    private func renderContent() {
+        let ready = (session.phase == .connected && session.status.hasData)
+        nativeContainer.subviews.forEach { $0.removeFromSuperview() }
+
+        guard ready else {
+            contentScroll.isHidden = false
+            nativeContainer.isHidden = true
+            let pv = placeholderView ?? MonitorPlaceholderNSView(session: session)
+            if pv.session?.id != session.id {
+                let fresh = MonitorPlaceholderNSView(session: session)
+                placeholderView = fresh
+                embedOverviewView(fresh)
+            } else {
+                placeholderView = pv
+                embedOverviewView(pv)
+            }
+            return
+        }
+
+        switch mode {
+        case .overview:
+            contentScroll.isHidden = false
+            nativeContainer.isHidden = true
+            let dv = dashboardView ?? MonitorDashboardNSView(session: session)
+            dashboardView = dv
+            embedOverviewView(dv)
+        case .charts:
+            contentScroll.isHidden = true
+            nativeContainer.isHidden = false
+            let vc = chartsVC ?? MacChartsViewController(session: session)
+            chartsVC = vc
+            vc.updateSession(session)
+            embedNative(vc)
+        case .processes:
+            contentScroll.isHidden = true
+            nativeContainer.isHidden = false
+            let vc = processesVC ?? MacProcessesViewController(session: session)
+            processesVC = vc
+            vc.updateSession(session)
+            embedNative(vc)
+        case .containers:
+            contentScroll.isHidden = true
+            nativeContainer.isHidden = false
+            let vc = containersVC ?? MacContainersViewController(session: session)
+            containersVC = vc
+            vc.updateSession(session)
+            embedNative(vc)
+        }
+    }
+
+    private func embedOverviewView(_ subview: NSView) {
+        if subview.superview === contentContainer { return }
+        contentContainer.subviews.forEach { $0.removeFromSuperview() }
+        subview.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(subview)
+        NSLayoutConstraint.activate([
+            subview.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor, constant: RX.Space.s6),
+            subview.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -RX.Space.s6),
+            subview.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            subview.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -RX.Space.s6),
+        ])
+    }
+
+    private func embedNative(_ vc: NSViewController) {
+        if vc.parent !== self {
+            addChild(vc)
+        }
+        vc.view.translatesAutoresizingMaskIntoConstraints = false
+        nativeContainer.addSubview(vc.view)
+        NSLayoutConstraint.activate([
+            vc.view.leadingAnchor.constraint(equalTo: nativeContainer.leadingAnchor),
+            vc.view.trailingAnchor.constraint(equalTo: nativeContainer.trailingAnchor),
+            vc.view.topAnchor.constraint(equalTo: nativeContainer.topAnchor),
+            vc.view.bottomAnchor.constraint(equalTo: nativeContainer.bottomAnchor),
+        ])
+    }
+
+    private func updateModePicker(animated: Bool) {
+        let items: [RXMailPickerItem] = [
+            RXMailPickerItem(id: "overview", title: String(localized: "Overview"), systemImage: "gauge.with.dots.needle.33percent", tint: RXNativeColor.accent, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "charts", title: String(localized: "Charts"), systemImage: "chart.xyaxis.line", tint: RXNativeColor.accent, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "processes", title: String(localized: "Processes"), systemImage: "list.bullet.rectangle", tint: RXNativeColor.accent, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "containers", title: String(localized: "Containers"), systemImage: "shippingbox.fill", tint: RXNativeColor.accent, showsTitleWhenUnselected: true),
+        ]
+        let selected: String = switch mode {
+        case .overview: "overview"
+        case .charts: "charts"
+        case .processes: "processes"
+        case .containers: "containers"
+        }
+        modePicker.configure(items: items, selectedID: selected, animated: animated)
+    }
+
+    @objc private func onShowInMenuBar() {
+        AppRouter.shared.showInMenuBar(machine: session.machine.id)
+    }
+
+    @objc private func onCloseMonitor() {
+        MonitorCenter.shared.end(session.id)
+    }
+}
+
+private final class MonitorFlippedView: NSView {
+    override var isFlipped: Bool { true }
 }

@@ -321,266 +321,67 @@ struct MacTerminalAIPanel: View {
         .tamioAssistantTheme()
     }
 
-    // MARK: - Header & Controls
+    // MARK: - Header & Controls (Pure AppKit)
 
     private var panelHeader: some View {
         let selection = assistant.effectiveSelection(for: assistant.activeConversationID)
         let iconSource = MacAIProviderIconSource.from(selection: selection, store: providerStore)
         let model = assistant.activeModelLabel()
-
-        return HStack(spacing: 8) {
-            if presentation == .floating {
-                // Leave breathing room for macOS traffic light buttons in transparent titlebar.
-                Color.clear.frame(width: 58, height: 1)
+        let subtitle: String = {
+            if presentation == .floating || isExpanded {
+                return model.isEmpty ? context.displayName : "\(context.displayName) · \(model)"
             }
+            return model.isEmpty ? assistant.activeProviderLabel : model
+        }()
 
-            MacAIProviderBadgeView(source: iconSource, size: .compact)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("SSH AI Copilot")
-                    .font(.rxBodyStrong)
-                    .foregroundStyle(.rxInk)
-                let subtitle: String = {
-                    if presentation == .floating || isExpanded {
-                        return model.isEmpty ? context.displayName : "\(context.displayName) · \(model)"
-                    }
-                    return model.isEmpty ? assistant.activeProviderLabel : model
-                }()
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.rxInkSecondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if presentation == .floating {
-                headerIconButton(
-                    floatingController.isAlwaysOnTop ? "pin.fill" : "pin",
-                    active: floatingController.isAlwaysOnTop,
-                    help: floatingController.isAlwaysOnTop
-                        ? String(localized: "Always on Top (On)")
-                        : String(localized: "Pin Window on Top")
-                ) {
-                    floatingController.isAlwaysOnTop.toggle()
-                }
-
-                if let onDockBack {
-                    headerIconButton("sidebar.trailing", help: String(localized: "Dock Back to Terminal")) {
-                        onDockBack()
-                    }
-                }
-            } else {
-                if let onToggleExpand {
-                    headerIconButton(
-                        isExpanded
-                            ? "arrow.down.right.and.arrow.up.left"
-                            : "arrow.up.left.and.arrow.down.right",
-                        active: isExpanded,
-                        help: isExpanded
-                            ? String(localized: "Restore Side Panel Width")
-                            : String(localized: "Expand Side Panel")
-                    ) {
-                        onToggleExpand()
-                    }
-                }
-
-                if let onPopOut {
-                    headerIconButton(
-                        "macwindow.on.rectangle",
-                        help: String(localized: "Pop Out into Floating Window")
-                    ) {
-                        onPopOut()
-                    }
-                }
-            }
-
-            headerIconButton("arrow.up.forward.app", help: String(localized: "Open in Full AI Assistant")) {
-                if presentation == .floating {
-                    close()
-                }
+        return MacAIPanelHeaderBridge(
+            iconSource: iconSource,
+            subtitle: subtitle,
+            isFloating: presentation == .floating,
+            isExpanded: isExpanded,
+            isAlwaysOnTop: floatingController.isAlwaysOnTop,
+            hasToggleExpand: onToggleExpand != nil,
+            hasPopOut: onPopOut != nil,
+            hasDockBack: onDockBack != nil,
+            templates: assistant.templateStore.templates,
+            onTogglePin: { floatingController.isAlwaysOnTop.toggle() },
+            onDockBack: { onDockBack?() },
+            onToggleExpand: { onToggleExpand?() },
+            onPopOut: { onPopOut?() },
+            onOpenFullAssistant: {
+                if presentation == .floating { close() }
                 AppRouter.shared.route = .assistant
-            }
-
-            Menu {
-                Button {
-                    createScopedNewConversation()
-                } label: {
-                    Label("New Conversation", systemImage: "square.and.pencil")
-                }
-                if !assistant.templateStore.templates.isEmpty {
-                    Divider()
-                    Section("Templates") {
-                        ForEach(assistant.templateStore.templates) { template in
-                            Button {
-                                createConversationFromTemplate(template)
-                            } label: {
-                                Text("\(template.icon) \(template.name)")
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    showTemplatesSheet = true
-                } label: {
-                    Label("Manage Templates…", systemImage: "slider.horizontal.3")
-                }
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 24, height: 22)
-                    .background(
-                        Color.primary.opacity(0.05),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
-            } primaryAction: {
-                createScopedNewConversation()
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help(String(localized: "New Conversation"))
-
-            if presentation == .docked {
-                Button(action: close) {
-                    Label("Close", rx: "xmark")
-                }
-                .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-                .help(String(localized: "Close AI Panel"))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, presentation == .floating ? 12 : 10)
-        .padding(.bottom, 10)
-    }
-
-    private func headerIconButton(
-        _ systemImage: String,
-        active: Bool = false,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .frame(width: 24, height: 22)
-                .background(
-                    active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-        }
-        .buttonStyle(.plain)
-        .help(help)
+            },
+            onNewConversation: { createScopedNewConversation() },
+            onNewFromTemplate: { createConversationFromTemplate($0) },
+            onManageTemplates: { showTemplatesSheet = true },
+            onClose: close
+        )
+        .frame(height: presentation == .floating ? 48 : 46)
     }
 
     private var subControlBar: some View {
-        HStack(spacing: 10) {
-            Toggle("Auto-attach terminal screen", isOn: $autoAttachScreenContext)
-                .toggleStyle(.checkbox)
-                .font(.caption)
-                .foregroundStyle(.rxInkSecondary)
-
-            Spacer(minLength: 4)
-
-            Button {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
-                    showSSHOperations.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(String(localized: "SSH Ops"))
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(showSSHOperations ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    showSSHOperations ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "Show live SSH commands and output inline"))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        MacAIPanelSubBarBridge(
+            autoAttach: autoAttachScreenContext,
+            showSSHOps: showSSHOperations,
+            onToggleAutoAttach: { autoAttachScreenContext = $0 },
+            onToggleSSHOps: { showSSHOperations.toggle() }
+        )
+        .frame(height: 36)
     }
 
     private var configureProviderState: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            Image(systemName: "sparkles")
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-            Text("Configure an AI Provider")
-                .font(.rxBodyStrong)
-            Text("Open Assistant in the sidebar to configure Apple Intelligence or a remote AI provider.")
-                .font(.caption)
-                .foregroundStyle(.rxInkSecondary)
-                .multilineTextAlignment(.center)
-            Button("Open Assistant") {
-                if presentation == .floating { close() }
-                AppRouter.shared.route = .assistant
-            }
-            .buttonStyle(.rxPrimary)
-            Spacer()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        MacAIPanelSetupBridge(onOpenAssistant: {
+            if presentation == .floating { close() }
+            AppRouter.shared.route = .assistant
+        })
     }
 
     private var emptyQuickActions: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            CapsLabel("Quick Actions")
-                .padding(.horizontal, 2)
-                .padding(.top, 2)
-
-            quickButton("Explain current screen & errors", "stethoscope", .rxSuccess,
-                        String(localized: "Analyze the current SSH terminal screen output, explain any errors or warnings, and give me the exact fix commands."))
-            quickButton("Check services & ports", "network", .rxSeries2,
-                        String(localized: "Give me a concise shell command to inspect listening ports and failed systemd services on this server."))
-            quickButton("Check disk & memory", "internaldrive", .orange,
-                        String(localized: "Help me inspect disk usage, large log directories, and top memory processes on this server."))
-            Spacer()
-        }
-        .padding(12)
-    }
-
-    private func quickButton(_ title: LocalizedStringKey, _ icon: String, _ tint: Color, _ prompt: String) -> some View {
-        Button {
+        MacAIPanelQuickActionsBridge { prompt in
             sendPrompt(prompt, explicitAttachments: pendingAttachments)
             pendingAttachments = []
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 26, height: 26)
-                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.rxInk)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.rxInkTertiary)
-            }
-            .padding(9)
-            .background(Color.rxSurfaceSunken.opacity(0.78), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.rxHairline, lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 
     private func captureTerminalSnapshotAsync() async -> AssistantAttachment? {
@@ -666,82 +467,778 @@ struct MacTerminalAIPanel: View {
     }
 }
 
-// MARK: - Isolated Live SSH Strip
+// MARK: - Pure AppKit Panel Chrome
+
+private struct MacAIPanelHeaderBridge: NSViewRepresentable {
+    let iconSource: MacAIProviderIconSource
+    let subtitle: String
+    let isFloating: Bool
+    let isExpanded: Bool
+    let isAlwaysOnTop: Bool
+    let hasToggleExpand: Bool
+    let hasPopOut: Bool
+    let hasDockBack: Bool
+    let templates: [AssistantChatTemplate]
+    let onTogglePin: () -> Void
+    let onDockBack: () -> Void
+    let onToggleExpand: () -> Void
+    let onPopOut: () -> Void
+    let onOpenFullAssistant: () -> Void
+    let onNewConversation: () -> Void
+    let onNewFromTemplate: (AssistantChatTemplate) -> Void
+    let onManageTemplates: () -> Void
+    let onClose: () -> Void
+
+    func makeNSView(context _: Context) -> MacAIPanelHeaderNSView {
+        MacAIPanelHeaderNSView(isFloating: isFloating)
+    }
+
+    func updateNSView(_ nsView: MacAIPanelHeaderNSView, context _: Context) {
+        nsView.onTogglePin = onTogglePin
+        nsView.onDockBack = onDockBack
+        nsView.onToggleExpand = onToggleExpand
+        nsView.onPopOut = onPopOut
+        nsView.onOpenFullAssistant = onOpenFullAssistant
+        nsView.onNewConversation = onNewConversation
+        nsView.onNewFromTemplate = onNewFromTemplate
+        nsView.onManageTemplates = onManageTemplates
+        nsView.onClose = onClose
+        nsView.configure(
+            iconSource: iconSource,
+            subtitle: subtitle,
+            isExpanded: isExpanded,
+            isAlwaysOnTop: isAlwaysOnTop,
+            hasToggleExpand: hasToggleExpand,
+            hasPopOut: hasPopOut,
+            hasDockBack: hasDockBack,
+            templates: templates
+        )
+    }
+}
+
+@MainActor
+private final class MacAIPanelHeaderNSView: NSView {
+    var onTogglePin: (() -> Void)?
+    var onDockBack: (() -> Void)?
+    var onToggleExpand: (() -> Void)?
+    var onPopOut: (() -> Void)?
+    var onOpenFullAssistant: (() -> Void)?
+    var onNewConversation: (() -> Void)?
+    var onNewFromTemplate: ((AssistantChatTemplate) -> Void)?
+    var onManageTemplates: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    private let isFloating: Bool
+    private var templates: [AssistantChatTemplate] = []
+    private let badgeView = AIProviderBadgeNSView(source: .appleIntelligence, size: 26)
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let pinButton = AIPanelIconButton()
+    private let dockButton = AIPanelIconButton()
+    private let expandButton = AIPanelIconButton()
+    private let popOutButton = AIPanelIconButton()
+    private let fullAppButton = AIPanelIconButton()
+    private let newButton = AIPanelIconButton()
+    private let menuButton = AIPanelIconButton()
+    private let closeButton = AIPanelIconButton()
+
+    init(isFloating: Bool) {
+        self.isFloating = isFloating
+        super.init(frame: .zero)
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        if isFloating {
+            let spacer = NSView()
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.widthAnchor.constraint(equalToConstant: 58).isActive = true
+            row.addArrangedSubview(spacer)
+        }
+
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([badgeView.widthAnchor.constraint(equalToConstant: 26), badgeView.heightAnchor.constraint(equalToConstant: 26)])
+        row.addArrangedSubview(badgeView)
+
+        let titleLabel = NSTextField(labelWithString: "SSH AI Copilot")
+        titleLabel.font = RXNativeFont.bodyStrong
+        titleLabel.textColor = RXNativeColor.ink
+
+        subtitleLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        subtitleLabel.textColor = RXNativeColor.inkSecondary
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let titles = NSStackView(views: [titleLabel, subtitleLabel])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+        row.addArrangedSubview(titles)
+        row.addArrangedSubview(NSView())
+
+        if isFloating {
+            pinButton.onTap = { [weak self] in self?.onTogglePin?() }
+            dockButton.configure(symbol: "sidebar.trailing", active: false, tooltip: String(localized: "Dock Back to Terminal"))
+            dockButton.onTap = { [weak self] in self?.onDockBack?() }
+            row.addArrangedSubview(pinButton)
+            row.addArrangedSubview(dockButton)
+        } else {
+            expandButton.onTap = { [weak self] in self?.onToggleExpand?() }
+            popOutButton.configure(symbol: "macwindow.on.rectangle", active: false, tooltip: String(localized: "Pop Out into Floating Window"))
+            popOutButton.onTap = { [weak self] in self?.onPopOut?() }
+            row.addArrangedSubview(expandButton)
+            row.addArrangedSubview(popOutButton)
+        }
+
+        fullAppButton.configure(symbol: "arrow.up.forward.app", active: false, tooltip: String(localized: "Open in Full AI Assistant"))
+        fullAppButton.onTap = { [weak self] in self?.onOpenFullAssistant?() }
+        row.addArrangedSubview(fullAppButton)
+
+        newButton.configure(symbol: "square.and.pencil", active: false, tooltip: String(localized: "New Conversation"))
+        newButton.onTap = { [weak self] in self?.onNewConversation?() }
+        row.addArrangedSubview(newButton)
+
+        menuButton.configure(symbol: "chevron.down", active: false, tooltip: String(localized: "Templates & New Chat Options"), width: 16, pointSize: 9, borderlessPlain: true)
+        menuButton.onTap = { [weak self] in self?.showTemplatesMenu() }
+        row.addArrangedSubview(menuButton)
+
+        if !isFloating {
+            closeButton.configure(symbol: "xmark", active: false, tooltip: String(localized: "Close AI Panel"), width: 22, pointSize: 11, borderlessPlain: true)
+            closeButton.onTap = { [weak self] in self?.onClose?() }
+            row.addArrangedSubview(closeButton)
+        }
+
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: isFloating ? 12 : 10),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(
+        iconSource: MacAIProviderIconSource,
+        subtitle: String,
+        isExpanded: Bool,
+        isAlwaysOnTop: Bool,
+        hasToggleExpand: Bool,
+        hasPopOut: Bool,
+        hasDockBack: Bool,
+        templates: [AssistantChatTemplate]
+    ) {
+        badgeView.configure(source: iconSource, size: 26)
+        subtitleLabel.stringValue = subtitle
+        subtitleLabel.toolTip = subtitle
+        subtitleLabel.isHidden = subtitle.isEmpty
+        self.templates = templates
+
+        if isFloating {
+            pinButton.configure(
+                symbol: isAlwaysOnTop ? "pin.fill" : "pin",
+                active: isAlwaysOnTop,
+                tooltip: isAlwaysOnTop ? String(localized: "Always on Top (On)") : String(localized: "Pin Window on Top")
+            )
+            dockButton.isHidden = !hasDockBack
+        } else {
+            expandButton.isHidden = !hasToggleExpand
+            expandButton.configure(
+                symbol: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                active: isExpanded,
+                tooltip: isExpanded ? String(localized: "Restore Side Panel Width") : String(localized: "Expand Side Panel")
+            )
+            popOutButton.isHidden = !hasPopOut
+        }
+    }
+
+    private func showTemplatesMenu() {
+        let menu = NSMenu()
+        menu.addItem(AIPanelMenuItem(title: String(localized: "New Conversation")) { [weak self] in self?.onNewConversation?() })
+        if !templates.isEmpty {
+            menu.addItem(.separator())
+            let hdr = NSMenuItem(title: String(localized: "Templates"), action: nil, keyEquivalent: "")
+            hdr.isEnabled = false
+            menu.addItem(hdr)
+            for template in templates {
+                menu.addItem(AIPanelMenuItem(title: "\(template.icon) \(template.name)") { [weak self] in
+                    self?.onNewFromTemplate?(template)
+                })
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(AIPanelMenuItem(title: String(localized: "Manage Templates…")) { [weak self] in self?.onManageTemplates?() })
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: menuButton.bounds.height), in: menuButton)
+    }
+}
+
+@MainActor
+private final class AIPanelIconButton: NSButton {
+    var onTap: (() -> Void)?
+    private var isActive = false
+    private var plain = false
+    private var widthConstraint: NSLayoutConstraint?
+
+    init() {
+        super.init(frame: .zero)
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+        target = self
+        action = #selector(fire)
+        translatesAutoresizingMaskIntoConstraints = false
+        let wc = widthAnchor.constraint(equalToConstant: 24)
+        wc.isActive = true
+        widthConstraint = wc
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(symbol: String, active: Bool, tooltip: String, width: CGFloat = 24, pointSize: CGFloat = 11.5, borderlessPlain: Bool = false) {
+        isActive = active
+        plain = borderlessPlain
+        widthConstraint?.constant = width
+        let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        img?.isTemplate = true
+        image = img
+        symbolConfiguration = .init(pointSize: pointSize, weight: .medium)
+        toolTip = tooltip
+        setAccessibilityLabel(tooltip)
+        updateStyle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStyle()
+    }
+
+    private func updateStyle() {
+        contentTintColor = isActive ? RXNativeColor.accent : RXNativeColor.inkSecondary
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if plain {
+                layer?.backgroundColor = nil
+            } else {
+                layer?.backgroundColor = (isActive ? RXNativeColor.accent.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+            }
+        }
+    }
+
+    @objc private func fire() { onTap?() }
+}
+
+@MainActor
+private final class AIPanelMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        handler = action
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder _: NSCoder) { fatalError() }
+
+    @objc private func fire() { handler() }
+}
+
+private struct MacAIPanelSubBarBridge: NSViewRepresentable {
+    let autoAttach: Bool
+    let showSSHOps: Bool
+    let onToggleAutoAttach: (Bool) -> Void
+    let onToggleSSHOps: () -> Void
+
+    func makeNSView(context _: Context) -> MacAIPanelSubBarNSView {
+        MacAIPanelSubBarNSView()
+    }
+
+    func updateNSView(_ nsView: MacAIPanelSubBarNSView, context _: Context) {
+        nsView.onToggleAutoAttach = onToggleAutoAttach
+        nsView.onToggleSSHOps = onToggleSSHOps
+        nsView.configure(autoAttach: autoAttach, showSSHOps: showSSHOps)
+    }
+}
+
+@MainActor
+private final class MacAIPanelSubBarNSView: NSView {
+    var onToggleAutoAttach: ((Bool) -> Void)?
+    var onToggleSSHOps: (() -> Void)?
+
+    private let check = NSButton(checkboxWithTitle: String(localized: "Auto-attach terminal screen"), target: nil, action: nil)
+    private let opsButton = NSButton(title: String(localized: "SSH Ops"), target: nil, action: nil)
+    private var showSSHOps = true
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        check.controlSize = .small
+        check.font = .systemFont(ofSize: 11.5)
+        check.target = self
+        check.action = #selector(checkToggled)
+
+        let img = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
+        img?.isTemplate = true
+        opsButton.image = img
+        opsButton.imagePosition = .imageLeading
+        opsButton.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        opsButton.isBordered = false
+        opsButton.wantsLayer = true
+        opsButton.layer?.cornerRadius = 10
+        opsButton.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        opsButton.toolTip = String(localized: "Show live SSH commands and output inline")
+        opsButton.target = self
+        opsButton.action = #selector(opsTapped)
+        opsButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            opsButton.heightAnchor.constraint(equalToConstant: 20),
+            opsButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 70),
+        ])
+
+        let row = NSStackView(views: [check, NSView(), opsButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(autoAttach: Bool, showSSHOps: Bool) {
+        check.state = autoAttach ? .on : .off
+        self.showSSHOps = showSSHOps
+        updateOpsStyle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateOpsStyle()
+    }
+
+    private func updateOpsStyle() {
+        opsButton.contentTintColor = showSSHOps ? RXNativeColor.accent : RXNativeColor.inkSecondary
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            opsButton.layer?.backgroundColor = (showSSHOps ? RXNativeColor.accent.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+        }
+    }
+
+    @objc private func checkToggled() { onToggleAutoAttach?(check.state == .on) }
+    @objc private func opsTapped() { onToggleSSHOps?() }
+}
+
+private struct MacAIPanelSetupBridge: NSViewRepresentable {
+    let onOpenAssistant: () -> Void
+
+    func makeNSView(context _: Context) -> MacAIPanelSetupNSView {
+        MacAIPanelSetupNSView()
+    }
+
+    func updateNSView(_ nsView: MacAIPanelSetupNSView, context _: Context) {
+        nsView.onOpenAssistant = onOpenAssistant
+    }
+}
+
+@MainActor
+private final class MacAIPanelSetupNSView: NSView {
+    var onOpenAssistant: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let icon = NSImageView()
+        let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+        img?.isTemplate = true
+        icon.image = img
+        icon.symbolConfiguration = .init(pointSize: 22, weight: .regular)
+        icon.contentTintColor = RXNativeColor.accent
+
+        let title = NSTextField(labelWithString: String(localized: "Configure an AI Provider"))
+        title.font = RXNativeFont.bodyStrong
+        title.textColor = RXNativeColor.ink
+
+        let desc = NSTextField(wrappingLabelWithString: String(localized: "Open Assistant in the sidebar to configure Apple Intelligence or a remote AI provider."))
+        desc.font = RXNativeFont.help
+        desc.textColor = RXNativeColor.inkSecondary
+        desc.alignment = .center
+
+        let btn = RXNativeButton(title: String(localized: "Open Assistant"), style: .primary, target: self, action: #selector(openTapped))
+
+        let stack = NSStackView(views: [icon, title, desc, btn])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func openTapped() { onOpenAssistant?() }
+}
+
+private struct MacAIPanelQuickActionsBridge: NSViewRepresentable {
+    let onSelectPrompt: (String) -> Void
+
+    func makeNSView(context _: Context) -> MacAIPanelQuickActionsNSView {
+        MacAIPanelQuickActionsNSView()
+    }
+
+    func updateNSView(_ nsView: MacAIPanelQuickActionsNSView, context _: Context) {
+        nsView.onSelectPrompt = onSelectPrompt
+    }
+}
+
+@MainActor
+private final class MacAIPanelQuickActionsNSView: NSView {
+    var onSelectPrompt: ((String) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let cap = NSTextField(labelWithString: String(localized: "Quick Actions").uppercased())
+        cap.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        cap.textColor = RXNativeColor.inkSecondary
+
+        let c1 = makeCard(
+            title: String(localized: "Explain current screen & errors"),
+            icon: "stethoscope",
+            tint: RXNativeColor.success,
+            prompt: String(localized: "Analyze the current SSH terminal screen output, explain any errors or warnings, and give me the exact fix commands.")
+        )
+        let c2 = makeCard(
+            title: String(localized: "Check services & ports"),
+            icon: "network",
+            tint: RXNativeColor.series2,
+            prompt: String(localized: "Give me a concise shell command to inspect listening ports and failed systemd services on this server.")
+        )
+        let c3 = makeCard(
+            title: String(localized: "Check disk & memory"),
+            icon: "internaldrive",
+            tint: .systemOrange,
+            prompt: String(localized: "Help me inspect disk usage, large log directories, and top memory processes on this server.")
+        )
+
+        let stack = NSStackView(views: [cap, c1, c2, c3])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 9
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            c1.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            c2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            c3.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    private func makeCard(title: String, icon: String, tint: NSColor, prompt: String) -> NSView {
+        AIPanelQuickCardNSView(title: title, icon: icon, tint: tint) { [weak self] in
+            self?.onSelectPrompt?(prompt)
+        }
+    }
+}
+
+@MainActor
+private final class AIPanelQuickCardNSView: NSView {
+    private let tint: NSColor
+    private let action: () -> Void
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, icon: String, tint: NSColor, action: @escaping () -> Void) {
+        self.tint = tint
+        self.action = action
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
+
+        let iconBox = NSView()
+        iconBox.wantsLayer = true
+        iconBox.layer?.cornerRadius = 7
+        iconBox.layer?.cornerCurve = .continuous
+        iconBox.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([iconBox.widthAnchor.constraint(equalToConstant: 26), iconBox.heightAnchor.constraint(equalToConstant: 26)])
+        let iv = NSImageView()
+        let img = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        img?.isTemplate = true
+        iv.image = img
+        iv.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        iv.contentTintColor = tint
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iconBox.addSubview(iv)
+        NSLayoutConstraint.activate([iv.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor), iv.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor)])
+
+        let lbl = NSTextField(wrappingLabelWithString: title)
+        lbl.font = .systemFont(ofSize: 12, weight: .medium)
+        lbl.textColor = RXNativeColor.ink
+        lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let arrow = NSImageView()
+        let aImg = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)
+        aImg?.isTemplate = true
+        arrow.image = aImg
+        arrow.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        arrow.contentTintColor = RXNativeColor.inkTertiary
+        arrow.setContentHuggingPriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [iconBox, lbl, NSView(), arrow])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 9
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+        ])
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            iconBox.layer?.backgroundColor = tint.withAlphaComponent(0.13).cgColor
+        }
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with _: NSEvent) { isHovered = true; updateColors() }
+    override func mouseExited(with _: NSEvent) { isHovered = false; updateColors() }
+    override func mouseDown(with _: NSEvent) { action() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (isHovered ? RXNativeColor.rowHover : RXNativeColor.surfaceSunken.withAlphaComponent(0.78)).cgColor
+            layer?.borderColor = (isHovered ? tint.withAlphaComponent(0.45) : RXNativeColor.hairline).cgColor
+        }
+    }
+}
+
+// MARK: - Isolated Live SSH Strip (Pure AppKit)
 
 private struct MacLiveSSHOperationStripHost: View {
     let session: ConversationSession
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var livePulse = false
 
     var body: some View {
         // Hide while awaiting approval: the command is not executing yet and is
         // already presented in the in-place approval card below.
         let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeSSHOperation
-        Group {
-            if let op = activeOp {
-                let stripBackground = Color.accentColor.opacity(0.08)
-                VStack(spacing: 0) {
-                    HStack(alignment: .top, spacing: 8) {
-                        ZStack {
-                            if !reduceMotion, scenePhase == .active {
-                                Circle()
-                                    .fill(Color.accentColor.opacity(0.28))
-                                    .frame(width: 14, height: 14)
-                                    .scaleEffect(livePulse ? 1.35 : 0.85)
-                                    .opacity(livePulse ? 0.15 : 0.85)
-                                    .onAppear {
-                                        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                                            livePulse = true
-                                        }
-                                    }
-                                    .onDisappear { livePulse = false }
-                            }
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 7, height: 7)
-                        }
-                        .frame(width: 14, height: 14)
-                        .padding(.top, 1)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Text(String(localized: "Running on SSH"))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                if let firstHost = op.hosts.first {
-                                    Text(firstHost)
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            if let cmd = op.command, !cmd.isEmpty {
-                                AssistantBoundedScrollView(maxHeight: 68) {
-                                    Text("$ \(cmd)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.rxInk)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .help("$ \(cmd)")
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(stripBackground)
-                    Hairline()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
+        if let op = activeOp {
+            MacLiveSSHOperationStripBridge(host: op.hosts.first, command: op.command)
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: activeOp?.id)
     }
 }
 
-// MARK: - Resizable Panel Divider
+private struct MacLiveSSHOperationStripBridge: NSViewRepresentable {
+    let host: String?
+    let command: String?
+
+    func makeNSView(context _: Context) -> MacLiveSSHOperationStripNSView {
+        MacLiveSSHOperationStripNSView()
+    }
+
+    func updateNSView(_ nsView: MacLiveSSHOperationStripNSView, context _: Context) {
+        nsView.configure(host: host, command: command)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacLiveSSHOperationStripNSView, context _: Context) -> CGSize? {
+        let raw = proposal.width ?? 360
+        guard raw.isFinite, raw > 0 else { return nil }
+        let w = max(240, raw)
+        return CGSize(width: w, height: nsView.preferredHeight(forWidth: w))
+    }
+}
+
+@MainActor
+private final class MacLiveSSHOperationStripNSView: NSView {
+    private let pulseRing = NSView()
+    private let dot = NSView()
+    private let hostLabel = NSTextField(labelWithString: "")
+    private let commandScroll = NSScrollView()
+    private let commandLabel = NSTextField(wrappingLabelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        let dotWrap = NSView()
+        dotWrap.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotWrap.widthAnchor.constraint(equalToConstant: 14), dotWrap.heightAnchor.constraint(equalToConstant: 14)])
+
+        pulseRing.wantsLayer = true
+        pulseRing.layer?.cornerRadius = 7
+        pulseRing.frame = NSRect(x: 0, y: 0, width: 14, height: 14)
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.frame = NSRect(x: 3.5, y: 3.5, width: 7, height: 7)
+        dotWrap.addSubview(pulseRing)
+        dotWrap.addSubview(dot)
+
+        let caption = NSTextField(labelWithString: String(localized: "Running on SSH"))
+        caption.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        caption.textColor = RXNativeColor.accent
+
+        hostLabel.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        hostLabel.textColor = RXNativeColor.inkSecondary
+
+        let titleRow = NSStackView(views: [caption, hostLabel, NSView()])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 5
+
+        commandLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        commandLabel.textColor = RXNativeColor.ink
+        commandLabel.isSelectable = true
+        commandLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let doc = FlippedSSHStripDocView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(commandLabel)
+        commandScroll.documentView = doc
+        commandScroll.drawsBackground = false
+        commandScroll.hasVerticalScroller = true
+        commandScroll.autohidesScrollers = true
+        commandScroll.borderType = .noBorder
+        commandScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let textStack = NSStackView(views: [titleRow, commandScroll])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+
+        let row = NSStackView(views: [dotWrap, textStack])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = 8
+
+        let hair = RXNativeHairlineView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        hair.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        addSubview(hair)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: hair.topAnchor, constant: -8),
+            hair.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hair.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hair.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleRow.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            commandScroll.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            commandScroll.heightAnchor.constraint(lessThanOrEqualToConstant: 68),
+            doc.leadingAnchor.constraint(equalTo: commandScroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: commandScroll.contentView.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: commandScroll.contentView.topAnchor),
+            doc.widthAnchor.constraint(equalTo: commandScroll.contentView.widthAnchor),
+            commandLabel.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            commandLabel.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            commandLabel.topAnchor.constraint(equalTo: doc.topAnchor),
+            commandLabel.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+        ])
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updatePulse()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.08).cgColor
+            pulseRing.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.28).cgColor
+            dot.layer?.backgroundColor = RXNativeColor.accent.cgColor
+        }
+    }
+
+    private func updatePulse() {
+        pulseRing.layer?.removeAnimation(forKey: "pulse")
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 0.85
+        anim.toValue = 0.15
+        anim.duration = 0.95
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        pulseRing.layer?.add(anim, forKey: "pulse")
+    }
+
+    func configure(host: String?, command: String?) {
+        hostLabel.stringValue = host ?? ""
+        hostLabel.isHidden = (host ?? "").isEmpty
+        if let command, !command.isEmpty {
+            commandLabel.stringValue = "$ \(command)"
+            commandScroll.isHidden = false
+            commandScroll.toolTip = "$ \(command)"
+        } else {
+            commandScroll.isHidden = true
+        }
+    }
+
+    func preferredHeight(forWidth width: CGFloat) -> CGFloat {
+        if commandScroll.isHidden { return 34 }
+        let c = commandLabel.widthAnchor.constraint(equalToConstant: max(120, width - 48))
+        c.priority = .init(999)
+        c.isActive = true
+        let h = commandLabel.fittingSize.height
+        c.isActive = false
+        return min(104, max(44, 34 + h))
+    }
+}
+
+private final class FlippedSSHStripDocView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+// MARK: - Resizable Panel Divider (Pure AppKit)
 
 struct MacPanelResizeHandle: View {
     @Binding var width: Double
@@ -750,65 +1247,16 @@ struct MacPanelResizeHandle: View {
     let defaultWidth: CGFloat
     var onDragBegan: (() -> Void)?
 
-    @State private var isHovered = false
-    @State private var isDragging = false
-    @State private var cursorPushed = false
-    @State private var dragStartWidth: CGFloat?
-
-    private func syncCursor() {
-        let shouldShow = isHovered || isDragging
-        if shouldShow, !cursorPushed {
-            NSCursor.resizeLeftRight.push()
-            cursorPushed = true
-        } else if !shouldShow, cursorPushed {
-            NSCursor.pop()
-            cursorPushed = false
-        }
-    }
-
     var body: some View {
-        ZStack {
-            Color.clear
-            Capsule()
-                .fill(isDragging ? Color.accentColor : (isHovered ? Color.primary.opacity(0.32) : Color.primary.opacity(0.10)))
-                .frame(width: isDragging || isHovered ? 3.5 : 2, height: isDragging || isHovered ? 48 : 28)
-                .animation(.easeOut(duration: 0.14), value: isHovered || isDragging)
-        }
-        .frame(width: 10)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovered = hovering
-            syncCursor()
-        }
-        .onDisappear {
-            isHovered = false
-            isDragging = false
-            syncCursor()
-        }
-        .onTapGesture(count: 2) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                width = Double(defaultWidth)
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    if dragStartWidth == nil {
-                        dragStartWidth = CGFloat(width)
-                        isDragging = true
-                        syncCursor()
-                        onDragBegan?()
-                    }
-                    let base = dragStartWidth ?? CGFloat(width)
-                    let proposed = base - value.translation.width
-                    width = Double(min(maxWidth, max(minWidth, proposed)))
-                }
-                .onEnded { _ in
-                    dragStartWidth = nil
-                    isDragging = false
-                    syncCursor()
-                }
+        NativeVerticalResizeHandleBridge(
+            width: width,
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            defaultWidth: defaultWidth,
+            inverted: true,
+            onDragBegan: onDragBegan,
+            onWidthChange: { width = $0 }
         )
-        .help(String(localized: "Drag to resize · Double-click to reset"))
+        .frame(width: 10)
     }
 }

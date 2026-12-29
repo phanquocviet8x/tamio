@@ -2,26 +2,27 @@
 //  ServerInspector.swift
 //  MachineStatusView
 //
-//  The panel beside the cards for the selected server: Overview (CPU, memory,
-//  network with TCP counters and interfaces, one box per disk with its I/O),
-//  Processes (a top-style list) and Containers (Docker). Processes and
-//  containers are read only while their tab is shown, and kept per server,
-//  so coming back shows the last reading at once while a new one is read.
+//  The panel beside the Home cards for the selected server. On macOS it is
+//  implemented in pure AppKit (`ServerInspectorNSView`: Overview cards,
+//  virtualized `NSTableView` Processes list, Containers cards with menus,
+//  and expandable Agent Activity feed) behind a thin SwiftUI bridge.
 //
 
+import Combine
 import MachineStatus
 import SwiftUI
+import TamioDesign
 import TamioModule
+
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    import AppKit
+#endif
 
 public struct ServerInspector: View {
     let machine: RDMachine.ID
     let close: () -> Void
 
-    enum Tab: Hashable { case overview, processes, containers, activity }
-
-    @EnvironmentObject var store: TamioStore
-    @ObservedObject private var live = LiveStatusCenter.shared
-    @State private var tab: Tab = .overview
+    @Environment(\.serverActions) private var actions
 
     public static var width: CGFloat { 440 }
 
@@ -31,485 +32,16 @@ public struct ServerInspector: View {
     }
 
     public var body: some View {
-        let read = store.machineGroup[machine]
-        VStack(alignment: .leading, spacing: 0) {
-            // The server's name on a row of its own, whole; the tabs under it.
-            HStack(alignment: .firstTextBaseline, spacing: RX.Space.s2) {
-                if let flag = read.countryFlag { Text(flag).fixedSize() }
-                RedactableText(read.name.uppercased(), redacted: store.machineRedacted == .all)
-                    .font(.system(size: 13, weight: .bold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: RX.Space.s2)
-                Button(action: close) {
-                    Label("Close", rx: "xmark")
-                }
-                .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-                .help(String(localized: "Close (Esc)"))
-            }
-            .padding(.horizontal, RX.Space.s4)
-            .padding(.top, RX.Space.s3)
-            RXSegmented(selection: $tab, options: [
-                .init(.overview, "Overview"),
-                .init(.processes, "Processes"),
-                .init(.containers, "Containers"),
-                .init(.activity, "Activity"),
-            ], caps: false)
-                .fixedSize()
-                .padding(.horizontal, RX.Space.s4)
-                .padding(.top, RX.Space.s2)
-                .padding(.bottom, RX.Space.s3)
-            if tab == .activity {
-                ServerActivity(machine: machine)
-            } else if let session = live.session(for: machine) {
-                Group {
-                    switch tab {
-                    case .overview:
-                        ScrollView { InspectorOverview(session: session, machine: machine).padding(.horizontal, RX.Space.s4).padding(.bottom, RX.Space.s4) }
-                    case .processes:
-                        ProcessList(session: session, machine: machine)
-                    case .containers:
-                        ContainerList(session: session, machine: machine)
-                    case .activity:
-                        EmptyView()
-                    }
-                }
-                .id(session.id)
-                .onAppear { session.holdDetail() }
-                .onDisappear { session.releaseDetail() }
-            } else {
-                EmptyStateView("No live status", systemImage: "key", message: "Add a password or key to this server to see it.")
-                    .frame(maxHeight: .infinity)
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: RX.Radius.card, style: .continuous)
-                .fill(Color.rxSurface.opacity(0.6))
-        )
-        .padding(.trailing, RX.Space.s3)
-        // Level with the sidebar's Settings row.
-        .padding(.bottom, RX.Space.s6)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            ServerInspectorMacBridge(machine: machine, actions: actions, onClose: close)
+        #else
+            EmptyView()
+        #endif
     }
 }
 
-// MARK: - Activity
+// MARK: - Models
 
-/// What agents did on this server, from every Mac, newest first.
-private struct ServerActivity: View {
-    let machine: RDMachine.ID
-    @ObservedObject private var log = AgentServer.shared.log
-
-    var body: some View {
-        let entries = log.entries(for: machine).reversed()
-        if entries.isEmpty {
-            EmptyStateView("No agent activity", systemImage: "sparkles", message: "What agents run or change here, through Tamio or reported by them, shows here.")
-                .frame(maxHeight: .infinity)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: RX.Space.s3) {
-                    ForEach(Array(entries)) { entry in
-                        AgentActivityRow(entry: entry)
-                            .padding(RX.Space.s3)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.rxSurfaceSunken))
-                    }
-                }
-                .padding(.horizontal, RX.Space.s4)
-                .padding(.bottom, RX.Space.s4)
-            }
-        }
-    }
-}
-
-// MARK: - Overview
-
-private struct InspectorOverview: View {
-    @ObservedObject var session: MonitorSession
-    let machine: RDMachine.ID
-    @EnvironmentObject private var store: TamioStore
-
-    var body: some View {
-        let status = session.status
-        let read = store.machineGroup[machine]
-        VStack(alignment: .leading, spacing: RX.Space.s3) {
-            if !status.system.releaseName.isEmpty {
-                HStack(spacing: 5) {
-                    OSLogo(session: session, size: 13)
-                    Text(status.system.releaseName)
-                        .font(.rxHelp)
-                        .foregroundStyle(.rxInkSecondary)
-                        .textSelection(.enabled)
-                    if status.system.uptimeSec > 0 {
-                        Text("· \(String(localized: "up \(RXFormat.duration(status.system.uptimeSec))"))")
-                            .font(.rxHelp)
-                            .foregroundStyle(.rxInkSecondary)
-                    }
-                }
-            }
-            notesAndRenewalBox(read)
-            cpu(status)
-            memory(status)
-            network(status)
-            ForEach(disks(status), id: \.mountPoint) { disk in
-                diskBox(disk, io: ioDevice(for: disk, in: status))
-            }
-            if !session.status.hasData {
-                HStack { ProgressView().controlSize(.small); Text("Connecting…").font(.rxBody).foregroundStyle(.rxInkSecondary) }
-            }
-        }
-    }
-
-    @ViewBuilder
-    func notesAndRenewalBox(_ read: RDMachine) -> some View {
-        let showNotes = store.showServerNotes && !read.trimmedComment.isEmpty
-        let showRenewal = store.showRenewalReminder && read.renewalEnabled && read.renewalDate != nil
-        if showNotes || showRenewal {
-            box {
-                if showRenewal, let date = read.renewalDate, let badge = read.renewalBadgeText(), let urgency = read.renewalUrgency() {
-                    let tint: Color = switch urgency {
-                    case .expired: .red
-                    case .urgent: .orange
-                    case .soon: .yellow
-                    case .normal: .secondary
-                    }
-                    HStack(alignment: .center, spacing: RX.Space.s2) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(urgency == .soon ? .orange : tint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(badge)
-                                    .font(.rxBodyStrong.monospacedDigit())
-                                    .foregroundStyle(urgency == .soon ? .orange : tint)
-                                if !read.formattedRenewalPrice.isEmpty {
-                                    Text("· \(read.formattedRenewalPrice)")
-                                        .font(.rxHelp)
-                                        .foregroundStyle(.rxInkSecondary)
-                                }
-                            }
-                            Text("\(date.formatted(date: .abbreviated, time: .omitted)) · \(read.renewalCycle.localizedTitle)")
-                                .font(.rxHelp)
-                                .foregroundStyle(.rxInkSecondary)
-                        }
-                        Spacer(minLength: 4)
-                        if read.renewalCycle != .custom {
-                            Button("Renewed") {
-                                var updated = read
-                                updated.advanceRenewalCycle()
-                                store.machineGroup.insert(updated)
-                            }
-                            .buttonStyle(.rx)
-                        }
-                    }
-                }
-
-                if showNotes, showRenewal {
-                    Hairline()
-                }
-
-                if showNotes {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Notes")
-                            .textCase(.uppercase)
-                            .font(.system(size: 10, weight: .medium))
-                            .tracking(0.4)
-                            .foregroundStyle(.rxInkSecondary)
-                        Text(read.trimmedComment)
-                            .font(.rxBody)
-                            .foregroundStyle(.rxInk)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-
-    func box(@ViewBuilder _ content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: RX.Space.s3) { content() }
-            .padding(RX.Space.s3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.rxSurfaceSunken))
-    }
-
-    func fact(_ label: LocalizedStringKey, _ value: String, unit: String = "", dot: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                if let dot { RoundedRectangle(cornerRadius: 1.5).fill(dot).frame(width: 3, height: 9) }
-                Text(label)
-                    .textCase(.uppercase)
-                    .font(.system(size: 10, weight: .medium))
-                    .tracking(0.4)
-                    .foregroundStyle(.rxInkSecondary)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
-                    .contentTransition(.numericText())
-                if !unit.isEmpty {
-                    Text(unit).font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    func cpu(_ status: ServerStatus) -> some View {
-        let summary = status.processor.summary
-        let idle = max(0, 100 - Double(summary.sumUsed))
-        return box {
-            HStack(alignment: .top, spacing: RX.Space.s2) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(RXFormat.percent(Double(summary.sumUsed)))
-                        .font(.system(size: 30, weight: .semibold).monospacedDigit())
-                        .contentTransition(.numericText())
-                    Text("%").font(.system(size: 12)).foregroundStyle(.rxInkSecondary)
-                }
-                .frame(width: 84, alignment: .leading)
-                fact("Sys", RXFormat.percent(Double(summary.sumSystem)), unit: "%", dot: .rxDanger)
-                fact("User", RXFormat.percent(Double(summary.sumUser)), unit: "%", dot: .rxSuccess)
-                fact("IO wait", RXFormat.percent(Double(summary.sumIOWait)), unit: "%", dot: .purple)
-                fact("Nice", RXFormat.percent(Double(summary.sumNice)), unit: "%", dot: .yellow)
-            }
-            HistoryPills(values: session.history.cpu)
-            HStack(alignment: .bottom) {
-                fact("Cores", "\(status.cores)")
-                fact("Idle", RXFormat.percent(idle), unit: "%")
-                fact("Uptime", RXFormat.duration(status.system.uptimeSec))
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("Load").textCase(.uppercase).font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                    LoadRings(load: (Double(status.system.load1), Double(status.system.load5), Double(status.system.load15)),
-                              cores: status.cores)
-                        .scaleEffect(0.8)
-                        .frame(width: 38, height: 38)
-                }
-            }
-        }
-    }
-
-    func memory(_ status: ServerStatus) -> some View {
-        let memory = status.memory
-        return box {
-            HStack(alignment: .center) {
-                fact("Free", RXFormat.bytes(memory.memFree * 1000).value, unit: RXFormat.bytes(memory.memFree * 1000).unit)
-                fact("Used", RXFormat.bytes(status.memoryUsedKB * 1000).value, unit: RXFormat.bytes(status.memoryUsedKB * 1000).unit, dot: .rxSuccess)
-                fact("Cache", RXFormat.bytes(status.memoryCacheKB * 1000).value, unit: RXFormat.bytes(status.memoryCacheKB * 1000).unit, dot: .rxInkTertiary)
-                RingGauge(fraction: status.memoryUsedPercent / 100,
-                          cache: memory.memTotal > 0 ? status.memoryCacheKB / memory.memTotal : 0)
-            }
-            if memory.swapTotal > 0 {
-                let used = max(0, memory.swapTotal - memory.swapFree)
-                HStack {
-                    fact("Swap", RXFormat.bytes(used * 1000).value, unit: RXFormat.bytes(used * 1000).unit + " " + String(localized: "of") + " " + RXFormat.bytesString(memory.swapTotal * 1000))
-                    UsageBar(fraction: used / memory.swapTotal, color: .rxSuccess, thresholds: true)
-                        .frame(width: 120)
-                }
-            }
-        }
-    }
-
-    func network(_ status: ServerStatus) -> some View {
-        let physical = status.network.elements.filter { !NetworkFilter.isVirtual($0.device) }
-        let virtual = status.network.elements.filter { NetworkFilter.isVirtual($0.device) }
-        return box {
-            trafficRow(physical)
-            if status.tcp.outSegments > 0 {
-                Hairline()
-                HStack {
-                    fact("Retrans", String(format: "%.1f", status.tcp.retransmitPercent), unit: "%")
-                    fact("Active", compact(status.tcp.activeOpens))
-                    fact("Passive", compact(status.tcp.passiveOpens))
-                    fact("Fails", compact(status.tcp.attemptFails))
-                }
-            }
-            ForEach(physical) { element in
-                Hairline()
-                VStack(alignment: .leading, spacing: RX.Space.s2) {
-                    HStack {
-                        Image(rx: element.device.hasPrefix("w") ? "wifi" : "network")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.rxSuccess)
-                        Text(element.device).font(.rxCode)
-                        Spacer()
-                        if let address = status.addresses[element.device] {
-                            Text(address).font(.rxCode).foregroundStyle(.rxInkSecondary).textSelection(.enabled)
-                        }
-                    }
-                    trafficRow([element])
-                }
-            }
-            if !virtual.isEmpty {
-                DisclosureGroup {
-                    ForEach(virtual) { element in
-                        HStack {
-                            Text(element.device).font(.rxCode)
-                            Spacer()
-                            Text("↑ \(RXFormat.rateString(Double(element.txBytesPerSec)))  ↓ \(RXFormat.rateString(Double(element.rxBytesPerSec)))")
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(.rxInkSecondary)
-                        }
-                    }
-                } label: {
-                    HStack {
-                        Text("Virtual Interfaces").textCase(.uppercase).font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                        Spacer()
-                        Text("\(virtual.count)").font(.system(size: 11)).foregroundStyle(.rxInkSecondary)
-                    }
-                }
-            }
-        }
-    }
-
-    func trafficRow(_ elements: [ServerStatus.NetworkInfo.NetworkInfoElement]) -> some View {
-        let up = Double(elements.map(\.txBytesPerSec).reduce(0, +))
-        let down = Double(elements.map(\.rxBytesPerSec).reduce(0, +))
-        let upTotal = Double(elements.map(\.txBytesTotal).reduce(0, +))
-        let downTotal = Double(elements.map(\.rxBytesTotal).reduce(0, +))
-        return HStack(alignment: .center) {
-            fact("↑/s", RXFormat.rate(up).value, unit: RXFormat.rate(up).unit)
-            fact("↓/s", RXFormat.rate(down).value, unit: RXFormat.rate(down).unit)
-            VStack(alignment: .trailing, spacing: 2) {
-                totalLine("↑", upTotal, .orange)
-                totalLine("↓", downTotal, .rxSuccess)
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            ShareRing(up: upTotal, down: downTotal)
-        }
-    }
-
-    func totalLine(_ arrow: String, _ bytes: Double, _ color: Color) -> some View {
-        let pair = RXFormat.bytes(bytes)
-        return HStack(spacing: 4) {
-            Text(arrow).font(.system(size: 11)).foregroundStyle(.rxInkSecondary)
-            Text(pair.value).font(.system(size: 13, weight: .bold).monospacedDigit())
-            Text(pair.unit).font(.system(size: 10)).foregroundStyle(.rxInkSecondary)
-            RoundedRectangle(cornerRadius: 1.5).fill(color).frame(width: 3, height: 9)
-        }
-        .help(String(localized: "Since the server booted"))
-    }
-
-    func compact(_ value: Int) -> String {
-        let number = Double(value)
-        if number >= 1_000_000 { return String(format: "%.1fM", number / 1_000_000) }
-        if number >= 1000 { return String(format: "%.1fK", number / 1000) }
-        return "\(value)"
-    }
-
-    func disks(_ status: ServerStatus) -> [ServerStatus.FileSystemInfo.FileSystemInfoElement] {
-        status.fileSystem.elements
-    }
-
-    /// The I/O of the disk a mount is on; only the root's when there is one disk.
-    func ioDevice(for disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, in status: ServerStatus) -> ServerStatus.DiskIOInfo.Device? {
-        let devices = status.diskIO.devices
-        if devices.count == 1, disk.mountPoint == "/" { return devices.first }
-        return nil
-    }
-
-    func diskBox(_ disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, io: ServerStatus.DiskIOInfo.Device?) -> some View {
-        box {
-            HStack(alignment: .center, spacing: RX.Space.s3) {
-                Text(disk.mountPoint)
-                    .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(disk.used) / \(disk.size)")
-                        .font(.system(size: 13, weight: .bold).monospacedDigit())
-                    Text("\(Int(disk.percent))% used · \(disk.free) free")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.rxInkSecondary)
-                }
-                FillPill(fraction: Double(disk.percent) / 100)
-            }
-            if let io {
-                Grid(alignment: .trailing, horizontalSpacing: RX.Space.s3, verticalSpacing: 3) {
-                    GridRow {
-                        Text("")
-                        Text("SPEED").font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                        Text("TOTAL").font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                        Text("IOPS").font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                        Text("WAIT").font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-                    }
-                    ioRow("R", io.readBytesPerSec, io.readBytesTotal, io.readOpsPerSec, io.readWaitMs)
-                    ioRow("W", io.writeBytesPerSec, io.writeBytesTotal, io.writeOpsPerSec, io.writeWaitMs)
-                }
-                .frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    func ioRow(_ label: String, _ rate: Int, _ total: Int, _ ops: Int, _ wait: Double) -> some View {
-        GridRow {
-            Text(label).font(.system(size: 11, weight: .semibold)).foregroundStyle(.rxInkSecondary).gridColumnAlignment(.leading)
-            Text(RXFormat.rateString(Double(rate))).font(.system(size: 12).monospacedDigit())
-            Text(RXFormat.bytesString(Double(total))).font(.system(size: 12, weight: .semibold).monospacedDigit())
-            Text("\(ops)").font(.system(size: 12, weight: .semibold).monospacedDigit())
-            Text(String(format: "%.1f ms", wait)).font(.system(size: 12).monospacedDigit())
-        }
-    }
-}
-
-/// One rounded pill per CPU sample, newest on the right, taller and greener
-/// the busier.
-private struct HistoryPills: View {
-    let values: [Double]
-
-    var body: some View {
-        GeometryReader { proxy in
-            let count = max(1, Int(proxy.size.width / 7))
-            let shown = Array(values.suffix(count))
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(0 ..< count, id: \.self) { index in
-                    let offset = index - (count - shown.count)
-                    let value = offset >= 0 ? shown[offset] : 0
-                    Capsule()
-                        .fill(offset >= 0 && value > 1 ? rxUsageColor(value, base: .rxSuccess) : Color.rxHairline)
-                        .frame(width: 4, height: 6 + CGFloat(min(value, 100)) / 100 * 14)
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .bottom)
-        }
-        .frame(height: 22)
-        .animation(.easeOut(duration: 0.3), value: values)
-    }
-}
-
-/// Up and down traffic's share of the total, as a two-colour ring.
-private struct ShareRing: View {
-    let up: Double
-    let down: Double
-
-    var body: some View {
-        let total = up + down
-        let upShare = total > 0 ? up / total : 0
-        ZStack {
-            Circle().stroke(Color.rxHairline, lineWidth: 5)
-            Circle().trim(from: 0, to: upShare).stroke(Color.orange, style: StrokeStyle(lineWidth: 5, lineCap: .butt)).rotationEffect(.degrees(-90))
-            Circle().trim(from: upShare, to: total > 0 ? 1 : 0).stroke(Color.rxSuccess, style: StrokeStyle(lineWidth: 5, lineCap: .butt)).rotationEffect(.degrees(-90))
-        }
-        .frame(width: 34, height: 34)
-        .help(total > 0 ? String(localized: "\(RXFormat.percent(upShare * 100))% sent, \(RXFormat.percent((1 - upShare) * 100))% received") : "")
-    }
-}
-
-/// A disk's fill as a vertical pill.
-private struct FillPill: View {
-    let fraction: Double
-
-    var body: some View {
-        let value = min(max(fraction, 0), 1)
-        ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.rxHairline)
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(rxUsageColor(value * 100, base: .rxSuccess))
-                .frame(height: max(3, 34 * value))
-        }
-        .frame(width: 14, height: 34)
-    }
-}
-
-// MARK: - Processes
-
-/// A server's processes, as last read: kept while the inspector is closed.
 @MainActor
 private final class ProcessModel: ObservableObject {
     private static var models: [RDMachine.ID: ProcessModel] = [:]
@@ -551,120 +83,6 @@ private final class ProcessModel: ObservableObject {
     }
 }
 
-private struct ProcessList: View {
-    @ObservedObject var session: MonitorSession
-    @ObservedObject private var model: ProcessModel
-    @Environment(\.serverActions) private var actions
-
-    init(session: MonitorSession, machine: RDMachine.ID) {
-        self.session = session
-        model = ProcessModel.of(machine)
-    }
-
-    typealias Row = ProcessModel.Row
-    enum Sort { case cpu, memory, name }
-
-    @State private var sort: Sort = .cpu
-
-    private var rows: [Row] { model.rows }
-    private var loaded: Bool { model.loaded }
-
-    var sorted: [Row] {
-        switch sort {
-        case .cpu: rows.sorted { $0.cpu > $1.cpu }
-        case .memory: rows.sorted { $0.rssKB > $1.rssKB }
-        case .name: rows.sorted { $0.command.localizedStandardCompare($1.command) == .orderedAscending }
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                header("Process", .name).frame(maxWidth: .infinity, alignment: .leading)
-                header("CPU%", .cpu).frame(width: 60, alignment: .trailing)
-                header("Mem", .memory).frame(width: 64, alignment: .trailing)
-            }
-            .padding(.horizontal, RX.Space.s4)
-            .frame(height: 28)
-            Hairline()
-            if !loaded {
-                ProgressView().controlSize(.small).frame(maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(sorted) { row in
-                            HStack {
-                                Text(row.command)
-                                    .font(.rxCode)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .help(row.command)
-                                Text(String(format: "%.1f", row.cpu)).font(.system(size: 12).monospacedDigit()).frame(width: 60, alignment: .trailing)
-                                Text(RXFormat.bytesString(row.rssKB * 1024)).font(.system(size: 12).monospacedDigit()).frame(width: 64, alignment: .trailing)
-                            }
-                            .padding(.horizontal, RX.Space.s4)
-                            .frame(height: 26)
-                            .contextMenu {
-                                Button("Copy PID") { actions.copy("\(row.pid)") }
-                                Divider()
-                                Button("Kill…", role: .destructive) { kill(row, signal: "TERM") }
-                                Button("Kill -9…", role: .destructive) { kill(row, signal: "KILL") }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .task(id: session.id) {
-            while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(nanoseconds: 3 * NSEC_PER_SEC)
-            }
-        }
-    }
-
-    func header(_ title: LocalizedStringKey, _ key: Sort) -> some View {
-        Button {
-            sort = key
-        } label: {
-            HStack(spacing: 2) {
-                Text(title)
-                if sort == key {
-                    Text(key == .name ? " ↑" : " ↓")
-                }
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(sort == key ? Color.rxInk : Color.rxInkSecondary)
-        }
-        .buttonStyle(.plain)
-    }
-
-    func refresh() async {
-        await model.refresh(session)
-    }
-
-    func kill(_ row: Row, signal: String) {
-        actions.confirm(
-            String(localized: "Send SIG\(signal) to \(row.pid)?"),
-            row.command,
-            signal == "KILL" ? String(localized: "Kill -9") : String(localized: "Kill"),
-            true
-        ) { confirmed in
-            guard confirmed else { return }
-            Task {
-                _ = await session.run("kill -\(signal) \(row.pid) 2>&1")
-                await refresh()
-            }
-        }
-    }
-}
-
-// MARK: - Containers
-
-/// A server's containers, as last read: kept while the inspector is closed.
-/// `docker ps` comes back at once and is shown; `docker stats`, which takes
-/// a few seconds, fills in the figures after.
 @MainActor
 private final class ContainerModel: ObservableObject {
     private static var models: [RDMachine.ID: ContainerModel] = [:]
@@ -675,7 +93,18 @@ private final class ContainerModel: ObservableObject {
         return model
     }
 
-    typealias Container = ContainerList.Container
+    struct Container: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let state: String
+        let status: String
+        var cpu = ""
+        var memory = ""
+        var blockIO = ""
+        var netIO = ""
+        var running: Bool { state == "running" }
+        var unhealthy: Bool { status.contains("unhealthy") }
+    }
 
     let machine: RDMachine.ID
     @Published private(set) var containers: [Container] = []
@@ -708,7 +137,6 @@ private final class ContainerModel: ObservableObject {
             loaded = true
             return
         }
-        // The figures last read stay with their containers until new ones come.
         let previous = Dictionary(containers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var list = output.split(separator: "\n").compactMap { line -> Container? in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
@@ -751,214 +179,935 @@ private final class ContainerModel: ObservableObject {
     }
 }
 
-private struct ContainerList: View {
-    @ObservedObject var session: MonitorSession
-    let machine: RDMachine.ID
-    @ObservedObject private var model: ContainerModel
-    @Environment(\.serverActions) private var actions
+// MARK: - macOS Pure AppKit Inspector
 
-    init(session: MonitorSession, machine: RDMachine.ID) {
-        self.session = session
-        self.machine = machine
-        model = ContainerModel.of(machine)
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    private struct ServerInspectorMacBridge: NSViewRepresentable {
+        let machine: RDMachine.ID
+        let actions: ServerActionHandlers
+        let onClose: () -> Void
+
+        func makeNSView(context _: Context) -> ServerInspectorNSView {
+            ServerInspectorNSView(machine: machine, actions: actions, onClose: onClose)
+        }
+
+        func updateNSView(_ nsView: ServerInspectorNSView, context _: Context) {
+            nsView.update(machine: machine, actions: actions, onClose: onClose)
+        }
+
+        static func dismantleNSView(_ nsView: ServerInspectorNSView, coordinator _: ()) {
+            nsView.teardown()
+        }
     }
 
-    private var containers: [Container] { model.containers }
-    private var problem: String? { model.problem }
-    private var loaded: Bool { model.loaded }
+    @MainActor
+    private final class ServerInspectorNSView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+        private enum Tab: String { case overview, processes, containers, activity }
+        private enum ProcSort { case cpu, memory, name }
 
-    struct Container: Identifiable, Equatable {
-        let id: String
-        let name: String
-        let state: String
-        let status: String
-        var cpu = ""
-        var memory = ""
-        var blockIO = ""
-        var netIO = ""
-        var running: Bool { state == "running" }
-        var unhealthy: Bool { status.contains("unhealthy") }
-    }
+        private var machine: RDMachine.ID
+        private var actions: ServerActionHandlers
+        private var onClose: () -> Void
+        private let store = TamioStore.shared
+        private let live = LiveStatusCenter.shared
+        private let log = AgentServer.shared.log
 
-    var body: some View {
-        Group {
-            if !loaded {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let problem {
-                EmptyStateView("No containers", systemImage: "shippingbox", message: "\(problem)")
-                    .frame(maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(spacing: RX.Space.s2) {
-                        ForEach(containers) { container in
-                            row(container)
-                        }
+        private var tab: Tab = .overview
+        private var procSort: ProcSort = .cpu
+        private var expandedActivity: Set<AgentActivity.ID> = []
+        private var heldSession: MonitorSession?
+        private var pollTask: Task<Void, Never>?
+        private var cancellables = Set<AnyCancellable>()
+        private var sessionCancellables = Set<AnyCancellable>()
+        private var showVirtualInterfaces = false
+
+        private let card = NSView()
+        private let titleLabel = NSTextField(wrappingLabelWithString: "")
+        private let seg = RXMailCategoryPickerView(compact: true, scrollEnabled: true)
+        private lazy var tabItems: [RXMailPickerItem] = [
+            RXMailPickerItem(
+                id: Tab.overview.rawValue,
+                title: String(localized: "Overview"),
+                systemImage: "gauge.with.dots.needle.67percent",
+                tint: RXNativeColor.accent,
+                showsTitleWhenUnselected: true
+            ),
+            RXMailPickerItem(
+                id: Tab.processes.rawValue,
+                title: String(localized: "Processes"),
+                systemImage: "cpu",
+                tint: .systemTeal,
+                showsTitleWhenUnselected: true
+            ),
+            RXMailPickerItem(
+                id: Tab.containers.rawValue,
+                title: String(localized: "Containers"),
+                systemImage: "shippingbox",
+                tint: .systemPurple,
+                showsTitleWhenUnselected: true
+            ),
+            RXMailPickerItem(
+                id: Tab.activity.rawValue,
+                title: String(localized: "Activity"),
+                systemImage: "sparkles",
+                tint: RXNativeColor.warning,
+                showsTitleWhenUnselected: true
+            ),
+        ]
+        private let bodyContainer = NSView()
+        private let scrollView = NSScrollView()
+        private let docView = InspectorFlippedView()
+        private let stack = NSStackView()
+        private let procScroll = NSScrollView()
+        private let procTable = NSTableView()
+        private let procHeaderRow = NSStackView()
+        private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+        private var cachedProcs: [ProcessModel.Row] = []
+        private var previousMetricValues: [String: String] = [:]
+
+        private func animateMetric(_ field: NSTextField, key: String, value: String) {
+            let scoped = "\(machine.uuidString):\(key)"
+            let prev = previousMetricValues[scoped]
+            previousMetricValues[scoped] = value
+            field.rxAnimateNumericChange(from: prev, to: value)
+        }
+
+        init(machine: RDMachine.ID, actions: ServerActionHandlers, onClose: @escaping () -> Void) {
+            self.machine = machine
+            self.actions = actions
+            self.onClose = onClose
+            super.init(frame: .zero)
+            buildChrome()
+            bindGlobal()
+            bindSession()
+            renderHeader()
+            renderTab()
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func update(machine: RDMachine.ID, actions: ServerActionHandlers, onClose: @escaping () -> Void) {
+            self.actions = actions
+            self.onClose = onClose
+            if self.machine != machine {
+                releaseHeldSession()
+                pollTask?.cancel(); pollTask = nil
+                self.machine = machine
+                expandedActivity.removeAll()
+                showVirtualInterfaces = false
+                bindSession()
+                renderHeader()
+                renderTab()
+            }
+        }
+
+        func teardown() {
+            pollTask?.cancel(); pollTask = nil
+            releaseHeldSession()
+            cancellables.removeAll()
+            sessionCancellables.removeAll()
+        }
+
+        private func releaseHeldSession() {
+            heldSession?.releaseDetail()
+            heldSession = nil
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                card.layer?.backgroundColor = RXNativeColor.surface.cgColor
+                card.layer?.borderColor = RXNativeColor.hairline.cgColor
+            }
+            renderTab()
+        }
+
+        private func buildChrome() {
+            card.wantsLayer = true
+            card.layer?.cornerRadius = RX.Radius.card
+            card.layer?.cornerCurve = .continuous
+            card.layer?.borderWidth = 0.75
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                card.layer?.backgroundColor = RXNativeColor.surface.cgColor
+                card.layer?.borderColor = RXNativeColor.hairline.cgColor
+            }
+            card.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(card)
+
+            titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
+            titleLabel.textColor = RXNativeColor.ink
+
+            let closeBtn = NSButton()
+            closeBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Close"))
+            closeBtn.isBordered = false
+            closeBtn.toolTip = String(localized: "Close (Esc)")
+            closeBtn.target = self
+            closeBtn.action = #selector(closeTapped)
+            closeBtn.setContentHuggingPriority(.required, for: .horizontal)
+
+            let headRow = NSStackView(views: [titleLabel, NSView(), closeBtn])
+            headRow.orientation = .horizontal; headRow.alignment = .firstBaseline; headRow.spacing = RX.Space.s2
+            headRow.translatesAutoresizingMaskIntoConstraints = false
+
+            seg.configure(items: tabItems, selectedID: tab.rawValue, animated: false)
+            seg.onSelect = { [weak self] id in
+                self?.selectTab(id)
+            }
+            seg.translatesAutoresizingMaskIntoConstraints = false
+
+            bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+
+            // Shared scroll stack (Overview / Containers / Activity)
+            scrollView.drawsBackground = false; scrollView.hasVerticalScroller = true; scrollView.autohidesScrollers = true; scrollView.borderType = .noBorder
+            scrollView.translatesAutoresizingMaskIntoConstraints = false
+            docView.translatesAutoresizingMaskIntoConstraints = false
+            stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = RX.Space.s3; stack.translatesAutoresizingMaskIntoConstraints = false
+            docView.addSubview(stack)
+            scrollView.documentView = docView
+
+            // Processes table
+            procHeaderRow.orientation = .horizontal; procHeaderRow.alignment = .centerY; procHeaderRow.spacing = 6
+            procHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+            procHeaderRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            procHeaderRow.addArrangedSubview(makeSortBtn(String(localized: "Process"), tag: 0))
+            procHeaderRow.addArrangedSubview(NSView())
+            let cpuBtn = makeSortBtn("CPU%", tag: 1); cpuBtn.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            let memBtn = makeSortBtn("Mem", tag: 2); memBtn.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            procHeaderRow.addArrangedSubview(cpuBtn)
+            procHeaderRow.addArrangedSubview(memBtn)
+
+            let colCmd = NSTableColumn(identifier: .init("cmd")); colCmd.resizingMask = .autoresizingMask
+            let colCpu = NSTableColumn(identifier: .init("cpu")); colCpu.width = 56
+            let colMem = NSTableColumn(identifier: .init("mem")); colMem.width = 64
+            procTable.addTableColumn(colCmd); procTable.addTableColumn(colCpu); procTable.addTableColumn(colMem)
+            procTable.headerView = nil
+            procTable.backgroundColor = .clear
+            procTable.rowHeight = 26
+            procTable.dataSource = self
+            procTable.delegate = self
+            procTable.menu = NSMenu()
+            procTable.menu?.delegate = self
+            procScroll.documentView = procTable
+            procScroll.drawsBackground = false; procScroll.hasVerticalScroller = true; procScroll.autohidesScrollers = true; procScroll.borderType = .noBorder
+            procScroll.translatesAutoresizingMaskIntoConstraints = false
+
+            emptyLabel.font = RXNativeFont.body
+            emptyLabel.textColor = RXNativeColor.inkSecondary
+            emptyLabel.alignment = .center
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            bodyContainer.addSubview(scrollView)
+            bodyContainer.addSubview(procHeaderRow)
+            bodyContainer.addSubview(procScroll)
+            bodyContainer.addSubview(emptyLabel)
+
+            card.addSubview(headRow)
+            card.addSubview(seg)
+            card.addSubview(bodyContainer)
+
+            NSLayoutConstraint.activate([
+                card.leadingAnchor.constraint(equalTo: leadingAnchor),
+                card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s3),
+                card.topAnchor.constraint(equalTo: topAnchor, constant: RX.Space.s2),
+                card.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -RX.Space.s6),
+
+                headRow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: RX.Space.s4),
+                headRow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -RX.Space.s4),
+                headRow.topAnchor.constraint(equalTo: card.topAnchor, constant: RX.Space.s3),
+
+                seg.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: RX.Space.s4),
+                seg.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -RX.Space.s4),
+                seg.topAnchor.constraint(equalTo: headRow.bottomAnchor, constant: RX.Space.s2),
+                seg.heightAnchor.constraint(equalToConstant: 30),
+
+                bodyContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+                bodyContainer.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+                bodyContainer.topAnchor.constraint(equalTo: seg.bottomAnchor, constant: RX.Space.s3),
+                bodyContainer.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+
+                scrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+                scrollView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+                docView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+                docView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+                docView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+                docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+                stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: RX.Space.s4),
+                stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -RX.Space.s4),
+                stack.topAnchor.constraint(equalTo: docView.topAnchor),
+                stack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -RX.Space.s4),
+
+                procHeaderRow.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: RX.Space.s4),
+                procHeaderRow.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -RX.Space.s4),
+                procHeaderRow.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+
+                procScroll.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+                procScroll.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+                procScroll.topAnchor.constraint(equalTo: procHeaderRow.bottomAnchor),
+                procScroll.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+
+                emptyLabel.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: RX.Space.s4),
+                emptyLabel.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -RX.Space.s4),
+                emptyLabel.centerYAnchor.constraint(equalTo: bodyContainer.centerYAnchor),
+            ])
+        }
+
+        private func makeSortBtn(_ title: String, tag: Int) -> NSButton {
+            let b = NSButton(title: title, target: self, action: #selector(sortClicked(_:)))
+            b.tag = tag; b.isBordered = false; b.font = .systemFont(ofSize: 11, weight: .medium); b.contentTintColor = RXNativeColor.inkSecondary
+            b.alignment = tag == 0 ? .left : .right
+            return b
+        }
+
+        private func bindGlobal() {
+            store.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { self?.renderHeader(); if self?.tab == .overview { self?.renderTab() } }
+            }.store(in: &cancellables)
+            live.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { self?.bindSession(); self?.renderTab() }
+            }.store(in: &cancellables)
+            log.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { if self?.tab == .activity { self?.renderTab() } }
+            }.store(in: &cancellables)
+        }
+
+        private func bindSession() {
+            sessionCancellables.removeAll()
+            let next = live.session(for: machine)
+            if heldSession?.id != next?.id {
+                releaseHeldSession()
+                if let next {
+                    next.holdDetail()
+                    heldSession = next
+                }
+            }
+            guard let next else { return }
+            next.$lastUpdate.combineLatest(next.$phase)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _, _ in
+                    if self?.tab == .overview { self?.renderTab() }
+                }
+                .store(in: &sessionCancellables)
+            ProcessModel.of(machine).objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { if self?.tab == .processes { self?.renderTab() } }
+            }.store(in: &sessionCancellables)
+            ContainerModel.of(machine).objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { if self?.tab == .containers { self?.renderTab() } }
+            }.store(in: &sessionCancellables)
+        }
+
+        private func renderHeader() {
+            let read = store.machineGroup[machine]
+            let flag = read.countryFlag.map { "\($0) " } ?? ""
+            let name = store.machineRedacted == .all ? "••••••" : read.name.uppercased()
+            titleLabel.stringValue = flag + name
+        }
+
+        private func startPollingIfNeeded() {
+            pollTask?.cancel(); pollTask = nil
+            guard let session = live.session(for: machine) else { return }
+            if tab == .processes {
+                let model = ProcessModel.of(machine)
+                pollTask = Task { @MainActor in
+                    while !Task.isCancelled {
+                        await model.refresh(session)
+                        try? await Task.sleep(nanoseconds: 3 * NSEC_PER_SEC)
                     }
-                    .padding(.horizontal, RX.Space.s4)
-                    .padding(.bottom, RX.Space.s4)
+                }
+            } else if tab == .containers {
+                let model = ContainerModel.of(machine)
+                pollTask = Task { @MainActor in
+                    while !Task.isCancelled {
+                        await model.refresh(session)
+                        try? await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
+                    }
                 }
             }
         }
-        .task(id: session.id) {
-            while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
+
+        private func clearStack() {
+            for sub in stack.arrangedSubviews { stack.removeArrangedSubview(sub); sub.removeFromSuperview() }
+        }
+
+        private func renderTab() {
+            scrollView.isHidden = true
+            procHeaderRow.isHidden = true
+            procScroll.isHidden = true
+            emptyLabel.isHidden = true
+
+            if tab == .activity {
+                renderActivity()
+                return
+            }
+            guard let session = live.session(for: machine) else {
+                emptyLabel.stringValue = String(localized: "No live status\nAdd a password or key to this server to see it.")
+                emptyLabel.isHidden = false
+                return
+            }
+
+            switch tab {
+            case .overview:
+                renderOverview(session: session)
+            case .processes:
+                renderProcesses()
+            case .containers:
+                renderContainers(session: session)
+            case .activity:
+                break
             }
         }
-    }
 
-    func row(_ container: Container) -> some View {
-        VStack(alignment: .leading, spacing: RX.Space.s2) {
-            HStack {
-                Text(container.name).font(.rxBodyStrong).lineLimit(1)
-                Spacer()
-                Text(container.status)
-                    .font(.system(size: 11))
-                    .foregroundStyle(container.running && !container.unhealthy ? Color.rxInkSecondary : Color.rxDanger)
-                    .lineLimit(1)
-                Menu {
-                    if container.running {
-                        Button("Restart") { act("restart", container) }
-                        Button("Stop") { act("stop", container) }
+        private func renderOverview(session: MonitorSession) {
+            scrollView.isHidden = false
+            clearStack()
+            let status = session.status
+            let read = store.machineGroup[machine]
+
+            if !status.system.releaseName.isEmpty {
+                let osRow = NSStackView(); osRow.orientation = .horizontal; osRow.alignment = .centerY; osRow.spacing = 8
+                if let img = OSLogo.platformImage(for: status.system.releaseName) {
+                    let tint = OSLogo.platformTintColor(for: status.system.releaseName)
+                    let badge = NSView()
+                    badge.wantsLayer = true
+                    badge.layer?.cornerRadius = 6
+                    badge.layer?.cornerCurve = .continuous
+                    badge.layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+                    badge.layer?.borderWidth = 0.5
+                    badge.layer?.borderColor = tint.withAlphaComponent(0.24).cgColor
+                    badge.translatesAutoresizingMaskIntoConstraints = false
+                    let iv = NSImageView(image: img)
+                    iv.imageScaling = .scaleProportionallyUpOrDown
+                    iv.contentTintColor = tint
+                    iv.translatesAutoresizingMaskIntoConstraints = false
+                    badge.addSubview(iv)
+                    badge.toolTip = status.system.releaseName
+                    NSLayoutConstraint.activate([
+                        badge.widthAnchor.constraint(equalToConstant: 24),
+                        badge.heightAnchor.constraint(equalToConstant: 24),
+                        iv.widthAnchor.constraint(equalToConstant: 14),
+                        iv.heightAnchor.constraint(equalToConstant: 14),
+                        iv.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+                        iv.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                    ])
+                    osRow.addArrangedSubview(badge)
+                }
+                var text = status.system.releaseName
+                if status.system.uptimeSec > 0 { text += " · \(String(localized: "up \(RXFormat.duration(status.system.uptimeSec))"))" }
+                let lbl = NSTextField(wrappingLabelWithString: text); lbl.font = RXNativeFont.help; lbl.textColor = RXNativeColor.inkSecondary; lbl.isSelectable = true
+                osRow.addArrangedSubview(lbl)
+                addToStack(osRow)
+            }
+
+            if let notesCard = makeNotesAndRenewalCard(read) { addToStack(notesCard) }
+            addToStack(makeCPUCard(status, history: session.history.cpu))
+            addToStack(makeMemoryCard(status))
+            addToStack(makeNetworkCard(status))
+            for disk in status.fileSystem.elements {
+                let io = (status.diskIO.devices.count == 1 && disk.mountPoint == "/") ? status.diskIO.devices.first : nil
+                addToStack(makeDiskCard(disk, io: io))
+            }
+            if !status.hasData {
+                let wait = NSTextField(labelWithString: String(localized: "Connecting…"))
+                wait.font = RXNativeFont.body; wait.textColor = RXNativeColor.inkSecondary
+                addToStack(wait)
+            }
+        }
+
+        private func makeBox(_ views: [NSView]) -> NSView {
+            let box = NSView()
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 12
+            box.layer?.cornerCurve = .continuous
+            box.layer?.backgroundColor = RXNativeColor.surfaceSunken.cgColor
+            let inner = NSStackView(views: views)
+            inner.orientation = .vertical; inner.alignment = .leading; inner.spacing = RX.Space.s2
+            inner.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(inner)
+            for v in views { v.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true }
+            NSLayoutConstraint.activate([
+                inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: RX.Space.s3),
+                inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -RX.Space.s3),
+                inner.topAnchor.constraint(equalTo: box.topAnchor, constant: RX.Space.s3),
+                inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -RX.Space.s3),
+            ])
+            return box
+        }
+
+        private func makeFact(_ label: String, _ value: String, unit: String = "", dot: NSColor? = nil, metricKey: String? = nil) -> NSView {
+            let capRow = NSStackView(); capRow.orientation = .horizontal; capRow.alignment = .centerY; capRow.spacing = 4
+            if let dot {
+                let d = NSView(); d.wantsLayer = true; d.layer?.cornerRadius = 1.5; d.layer?.backgroundColor = dot.cgColor
+                d.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([d.widthAnchor.constraint(equalToConstant: 3), d.heightAnchor.constraint(equalToConstant: 9)])
+                capRow.addArrangedSubview(d)
+            }
+            let cap = NSTextField(labelWithString: label.uppercased()); cap.font = .systemFont(ofSize: 10, weight: .medium); cap.textColor = RXNativeColor.inkSecondary
+            capRow.addArrangedSubview(cap)
+            let v = NSTextField(labelWithString: value); v.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .bold); v.textColor = RXNativeColor.ink
+            if let metricKey { animateMetric(v, key: metricKey, value: value) }
+            let vRow = NSStackView(views: [v]); vRow.orientation = .horizontal; vRow.alignment = .firstBaseline; vRow.spacing = 2
+            if !unit.isEmpty {
+                let u = NSTextField(labelWithString: unit); u.font = .systemFont(ofSize: 10, weight: .medium); u.textColor = RXNativeColor.inkSecondary
+                vRow.addArrangedSubview(u)
+            }
+            let s = NSStackView(views: [capRow, vRow]); s.orientation = .vertical; s.alignment = .leading; s.spacing = 2
+            return s
+        }
+
+        private func makeNotesAndRenewalCard(_ read: RDMachine) -> NSView? {
+            let showNotes = store.showServerNotes && !read.trimmedComment.isEmpty
+            let showRenewal = store.showRenewalReminder && read.renewalEnabled && read.renewalDate != nil
+            guard showNotes || showRenewal else { return nil }
+            var views: [NSView] = []
+            if showRenewal, let date = read.renewalDate, let badge = read.renewalBadgeText(), let urgency = read.renewalUrgency() {
+                let tint: NSColor = switch urgency { case .expired: RXNativeColor.danger; case .urgent: .systemOrange; case .soon: .systemYellow; case .normal: RXNativeColor.inkSecondary }
+                let text = NSTextField(labelWithString: badge + (read.formattedRenewalPrice.isEmpty ? "" : " · \(read.formattedRenewalPrice)"))
+                text.font = RXNativeFont.bodyStrong; text.textColor = urgency == .soon ? .systemOrange : tint
+                let sub = NSTextField(labelWithString: date.formatted(date: .abbreviated, time: .omitted))
+                sub.font = RXNativeFont.help; sub.textColor = RXNativeColor.inkSecondary
+                let ts = NSStackView(views: [text, sub]); ts.orientation = .vertical; ts.alignment = .leading; ts.spacing = 2
+                let row = NSStackView(views: [ts, NSView()]); row.orientation = .horizontal; row.alignment = .centerY
+                if read.renewalCycle != .custom {
+                    let btn = NSButton(title: String(localized: "Renewed"), target: self, action: #selector(renewedTapped))
+                    btn.bezelStyle = .rounded; btn.controlSize = .small
+                    row.addArrangedSubview(btn)
+                }
+                views.append(row)
+            }
+            if showNotes {
+                if !views.isEmpty { views.append(RXNativeHairlineView()) }
+                let cap = NSTextField(labelWithString: String(localized: "Notes").uppercased()); cap.font = .systemFont(ofSize: 10, weight: .medium); cap.textColor = RXNativeColor.inkSecondary
+                let body = NSTextField(wrappingLabelWithString: read.trimmedComment); body.font = RXNativeFont.body; body.textColor = RXNativeColor.ink; body.isSelectable = true
+                views.append(cap); views.append(body)
+            }
+            return makeBox(views)
+        }
+
+        private func makeCPUCard(_ status: ServerStatus, history: [Double]) -> NSView {
+            let s = status.processor.summary
+            let bigText = RXFormat.percent(Double(s.sumUsed))
+            let big = NSTextField(labelWithString: bigText); big.font = .monospacedDigitSystemFont(ofSize: 30, weight: .semibold)
+            animateMetric(big, key: "cpu.total", value: bigText)
+            let pct = NSTextField(labelWithString: "%"); pct.font = .systemFont(ofSize: 12); pct.textColor = RXNativeColor.inkSecondary
+            let bigRow = NSStackView(views: [big, pct]); bigRow.orientation = .horizontal; bigRow.alignment = .firstBaseline; bigRow.spacing = 2
+            bigRow.widthAnchor.constraint(equalToConstant: 78).isActive = true
+            let top = NSStackView(views: [
+                bigRow,
+                makeFact("Sys", RXFormat.percent(Double(s.sumSystem)), unit: "%", dot: RXNativeColor.danger, metricKey: "cpu.sys"),
+                makeFact("User", RXFormat.percent(Double(s.sumUser)), unit: "%", dot: RXNativeColor.success, metricKey: "cpu.user"),
+                makeFact("IO wait", RXFormat.percent(Double(s.sumIOWait)), unit: "%", dot: .systemPurple, metricKey: "cpu.io"),
+                makeFact("Nice", RXFormat.percent(Double(s.sumNice)), unit: "%", dot: .systemYellow, metricKey: "cpu.nice"),
+            ])
+            top.orientation = .horizontal; top.alignment = .top; top.distribution = .fill; top.spacing = 6
+            let pills = InspectorHistoryPillsNSView(values: history)
+            let bottom = NSStackView(views: [
+                makeFact(String(localized: "Cores"), "\(status.cores)", metricKey: "cpu.cores"),
+                makeFact(String(localized: "Idle"), RXFormat.percent(max(0, 100 - Double(s.sumUsed))), unit: "%", metricKey: "cpu.idle"),
+                makeFact(String(localized: "Uptime"), RXFormat.duration(status.system.uptimeSec)),
+                makeFact(String(localized: "Load"), String(format: "%.2f", Double(status.system.load1)), metricKey: "cpu.load"),
+            ])
+            bottom.orientation = .horizontal; bottom.distribution = .fillEqually
+            return makeBox([top, pills, bottom])
+        }
+
+        private func makeMemoryCard(_ status: ServerStatus) -> NSView {
+            let m = status.memory
+            let free = RXFormat.bytes(m.memFree * 1000)
+            let used = RXFormat.bytes(status.memoryUsedKB * 1000)
+            let cache = RXFormat.bytes(status.memoryCacheKB * 1000)
+            let ring = InspectorRingNSView(fraction: status.memoryUsedPercent / 100, cache: m.memTotal > 0 ? status.memoryCacheKB / m.memTotal : 0)
+            let row = NSStackView(views: [
+                makeFact(String(localized: "Free"), free.value, unit: free.unit, metricKey: "mem.free"),
+                makeFact(String(localized: "Used"), used.value, unit: used.unit, dot: RXNativeColor.success, metricKey: "mem.used"),
+                makeFact(String(localized: "Cache"), cache.value, unit: cache.unit, dot: RXNativeColor.inkTertiary, metricKey: "mem.cache"),
+                ring,
+            ])
+            row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 8
+            var views: [NSView] = [row]
+            if m.swapTotal > 0 {
+                let swUsed = max(0, m.swapTotal - m.swapFree)
+                let sw = RXFormat.bytes(swUsed * 1000)
+                let fact = makeFact(String(localized: "Swap"), sw.value, unit: "\(sw.unit) of \(RXFormat.bytesString(m.swapTotal * 1000))", metricKey: "mem.swap")
+                let bar = InspectorMiniBarNSView(fraction: swUsed / m.swapTotal)
+                bar.widthAnchor.constraint(equalToConstant: 110).isActive = true
+                let sr = NSStackView(views: [fact, NSView(), bar]); sr.orientation = .horizontal; sr.alignment = .centerY
+                views.append(sr)
+            }
+            return makeBox(views)
+        }
+
+        private func makeNetworkCard(_ status: ServerStatus) -> NSView {
+            let physical = status.network.elements.filter { !NetworkFilter.isVirtual($0.device) }
+            let virtual = status.network.elements.filter { NetworkFilter.isVirtual($0.device) }
+            func trafficLine(_ elems: [ServerStatus.NetworkInfo.NetworkInfoElement], prefix: String) -> NSView {
+                let up = Double(elems.map(\.txBytesPerSec).reduce(0, +))
+                let dn = Double(elems.map(\.rxBytesPerSec).reduce(0, +))
+                let upT = Double(elems.map(\.txBytesTotal).reduce(0, +))
+                let dnT = Double(elems.map(\.rxBytesTotal).reduce(0, +))
+                let ring = InspectorShareRingNSView(up: upT, down: dnT)
+                let r = NSStackView(views: [
+                    makeFact("↑/s", RXFormat.rate(up).value, unit: RXFormat.rate(up).unit, metricKey: "net.\(prefix).upRate"),
+                    makeFact("↓/s", RXFormat.rate(dn).value, unit: RXFormat.rate(dn).unit, metricKey: "net.\(prefix).dnRate"),
+                    makeFact("↑", RXFormat.bytes(upT).value, unit: RXFormat.bytes(upT).unit, dot: .systemOrange, metricKey: "net.\(prefix).upTotal"),
+                    makeFact("↓", RXFormat.bytes(dnT).value, unit: RXFormat.bytes(dnT).unit, dot: RXNativeColor.success, metricKey: "net.\(prefix).dnTotal"),
+                    ring,
+                ])
+                r.orientation = .horizontal; r.alignment = .centerY; r.spacing = 6
+                return r
+            }
+            var views: [NSView] = []
+            // Skip duplicate aggregate row when only one physical interface exists.
+            if physical.count > 1 {
+                views.append(trafficLine(physical, prefix: "all"))
+            }
+            for (index, el) in physical.enumerated() {
+                if !views.isEmpty || index > 0 {
+                    views.append(RXNativeHairlineView())
+                }
+                let name = NSTextField(labelWithString: el.device); name.font = RXNativeFont.mono
+                let addr = NSTextField(labelWithString: status.addresses[el.device] ?? ""); addr.font = RXNativeFont.mono; addr.textColor = RXNativeColor.inkSecondary; addr.isSelectable = true
+                let hr = NSStackView(views: [name, NSView(), addr]); hr.orientation = .horizontal
+                views.append(hr)
+                views.append(trafficLine([el], prefix: el.device))
+            }
+            if !virtual.isEmpty {
+                let toggle = NSButton(title: "\(showVirtualInterfaces ? "▾" : "▸") Virtual Interfaces (\(virtual.count))", target: self, action: #selector(toggleVirtual))
+                toggle.isBordered = false; toggle.font = .systemFont(ofSize: 10.5, weight: .semibold); toggle.contentTintColor = RXNativeColor.inkSecondary
+                views.append(toggle)
+                if showVirtualInterfaces {
+                    for el in virtual {
+                        let lbl = NSTextField(labelWithString: "\(el.device)   ↑ \(RXFormat.rateString(Double(el.txBytesPerSec)))  ↓ \(RXFormat.rateString(Double(el.rxBytesPerSec)))")
+                        lbl.font = RXNativeFont.mono; lbl.textColor = RXNativeColor.inkSecondary
+                        views.append(lbl)
+                    }
+                }
+            }
+            return makeBox(views)
+        }
+
+        private func makeDiskCard(_ disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, io: ServerStatus.DiskIOInfo.Device?) -> NSView {
+            let mount = NSTextField(labelWithString: disk.mountPoint); mount.font = .monospacedSystemFont(ofSize: 13.5, weight: .bold)
+            let usageText = "\(disk.used) / \(disk.size)"
+            let usage = NSTextField(labelWithString: usageText); usage.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
+            animateMetric(usage, key: "disk.\(disk.mountPoint).usage", value: usageText)
+            let freeText = "\(Int(disk.percent))% used · \(disk.free) free"
+            let free = NSTextField(labelWithString: freeText); free.font = .systemFont(ofSize: 10); free.textColor = RXNativeColor.inkSecondary
+            animateMetric(free, key: "disk.\(disk.mountPoint).free", value: freeText)
+            let right = NSStackView(views: [usage, free]); right.orientation = .vertical; right.alignment = .trailing; right.spacing = 2
+            let pill = InspectorFillPillNSView(fraction: Double(disk.percent) / 100)
+            let top = NSStackView(views: [mount, NSView(), right, pill]); top.orientation = .horizontal; top.alignment = .centerY; top.spacing = 8
+            var views: [NSView] = [top]
+            if let io {
+                let rText = String(format: "R  %@/s · %@ · %d IOPS · %.1f ms", RXFormat.bytesString(Double(io.readBytesPerSec)), RXFormat.bytesString(Double(io.readBytesTotal)), io.readOpsPerSec, io.readWaitMs)
+                let wText = String(format: "W  %@/s · %@ · %d IOPS · %.1f ms", RXFormat.bytesString(Double(io.writeBytesPerSec)), RXFormat.bytesString(Double(io.writeBytesTotal)), io.writeOpsPerSec, io.writeWaitMs)
+                let r = NSTextField(labelWithString: rText)
+                let w = NSTextField(labelWithString: wText)
+                r.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); r.textColor = RXNativeColor.inkSecondary
+                w.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); w.textColor = RXNativeColor.inkSecondary
+                animateMetric(r, key: "disk.\(disk.mountPoint).r", value: rText)
+                animateMetric(w, key: "disk.\(disk.mountPoint).w", value: wText)
+                views.append(r); views.append(w)
+            }
+            return makeBox(views)
+        }
+
+        private func renderProcesses() {
+            let model = ProcessModel.of(machine)
+            if !model.loaded {
+                emptyLabel.stringValue = String(localized: "Loading processes…")
+                emptyLabel.isHidden = false
+                return
+            }
+            procHeaderRow.isHidden = false
+            procScroll.isHidden = false
+            switch procSort {
+            case .cpu: cachedProcs = model.rows.sorted { $0.cpu > $1.cpu }
+            case .memory: cachedProcs = model.rows.sorted { $0.rssKB > $1.rssKB }
+            case .name: cachedProcs = model.rows.sorted { $0.command.localizedStandardCompare($1.command) == .orderedAscending }
+            }
+            procTable.reloadData()
+        }
+
+        private func renderContainers(session: MonitorSession) {
+            let model = ContainerModel.of(machine)
+            if !model.loaded {
+                emptyLabel.stringValue = String(localized: "Loading containers…")
+                emptyLabel.isHidden = false
+                return
+            }
+            if let problem = model.problem {
+                emptyLabel.stringValue = problem
+                emptyLabel.isHidden = false
+                return
+            }
+            scrollView.isHidden = false
+            clearStack()
+            for container in model.containers {
+                let name = NSTextField(labelWithString: container.name); name.font = RXNativeFont.bodyStrong
+                let status = NSTextField(labelWithString: container.status); status.font = .systemFont(ofSize: 11)
+                status.textColor = container.running && !container.unhealthy ? RXNativeColor.inkSecondary : RXNativeColor.danger
+                let more = NSButton()
+                more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: String(localized: "Actions"))
+                more.isBordered = false
+                more.target = self
+                more.action = #selector(containerMenuClicked(_:))
+                more.identifier = .init(container.id)
+                let head = NSStackView(views: [name, NSView(), status, more]); head.orientation = .horizontal; head.alignment = .centerY
+                let metrics = NSTextField(labelWithString: "CPU \(container.cpu.isEmpty ? "—" : container.cpu)  ·  Mem \(container.memory.components(separatedBy: " / ").first ?? "—")  ·  IO \(container.blockIO.isEmpty ? "—" : container.blockIO)")
+                metrics.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); metrics.textColor = RXNativeColor.inkSecondary
+                _ = session
+                addToStack(makeBox([head, metrics]))
+            }
+        }
+
+        private func renderActivity() {
+            let entries = Array(log.entries(for: machine).reversed())
+            if entries.isEmpty {
+                emptyLabel.stringValue = String(localized: "No agent activity\nWhat agents run or change here, through Tamio or reported by them, shows here.")
+                emptyLabel.isHidden = false
+                return
+            }
+            scrollView.isHidden = false
+            clearStack()
+            for entry in entries {
+                let isExp = expandedActivity.contains(entry.id)
+                let title = NSTextField(wrappingLabelWithString: entry.summary); title.font = RXNativeFont.bodyStrong
+                let when = NSTextField(labelWithString: RXFormat.relative(entry.date)); when.font = RXNativeFont.help; when.textColor = RXNativeColor.inkSecondary
+                when.setContentHuggingPriority(.required, for: .horizontal)
+                let head = NSStackView(views: [title, NSView(), when]); head.orientation = .horizontal; head.alignment = .top
+                let metaText = [entry.client, entry.device, entry.outcome].filter { !$0.isEmpty }.joined(separator: " · ")
+                let meta = NSTextField(wrappingLabelWithString: metaText); meta.font = RXNativeFont.help
+                meta.textColor = entry.outcome.hasPrefix("declined") ? RXNativeColor.warning : RXNativeColor.inkSecondary
+                var views: [NSView] = [head, meta]
+                if !entry.detail.isEmpty {
+                    let lines = entry.detail.split(separator: "\n").count
+                    if isExp || lines <= 3 {
+                        let detail = NSTextField(wrappingLabelWithString: entry.detail); detail.font = RXNativeFont.mono; detail.isSelectable = true
+                        views.append(detail)
                     } else {
-                        Button("Start") { act("start", container) }
-                    }
-                    Divider()
-                    Button("Logs") { openTerminal(running: "docker logs -f --tail 200 \(container.name)") }
-                    Button("Shell") { openTerminal(running: "docker exec -it \(container.name) sh -c 'command -v bash >/dev/null && exec bash || exec sh'") }
-                        .disabled(!container.running)
-                    Button("Copy ID") { actions.copy(container.id) }
-                } label: {
-                    Label("Actions", rx: "ellipsis")
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-                .fixedSize()
-            }
-            HStack(alignment: .center, spacing: RX.Space.s3) {
-                RingGauge(fraction: (Double(container.cpu.replacingOccurrences(of: "%", with: "")) ?? 0) / 100, empty: !container.running)
-                    .scaleEffect(0.8)
-                    .frame(width: 38, height: 38)
-                column("Mem", container.memory.components(separatedBy: " / ").first ?? "—")
-                column("Block R / W", container.blockIO)
-                column("Net ↓ / ↑", container.netIO)
-            }
-        }
-        .padding(RX.Space.s3)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.rxSurfaceSunken))
-    }
-
-    func column(_ title: LocalizedStringKey, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).textCase(.uppercase).font(.system(size: 10, weight: .medium)).foregroundStyle(.rxInkSecondary)
-            Text(value.isEmpty ? "—" : value).font(.system(size: 12, weight: .semibold).monospacedDigit()).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    func refresh() async {
-        await model.refresh(session)
-    }
-
-    func act(_ verb: String, _ container: Container) {
-        Task {
-            _ = await session.run("docker \(verb) \(container.name) 2>&1", timeout: 60)
-            await refresh()
-        }
-    }
-
-    func openTerminal(running command: String) {
-        actions.openTerminalRunning(machine, command)
-    }
-}
-
-// MARK: - Agent activity
-
-/// One entry: who, what, where, when, and how it went.
-public struct AgentActivityRow: View {
-    let entry: AgentActivity
-    var showsHosts = false
-    @State private var expanded = false
-
-    public init(entry: AgentActivity, showsHosts: Bool = false) {
-        self.entry = entry
-        self.showsHosts = showsHosts
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: RX.Space.s2) {
-                Image(rx: (entry.steps?.count ?? 0) > 1 ? "list.bullet" : entry.tool == "report" ? "text.bubble" : entry.tool.hasPrefix("run_") ? "terminal" : "pencil")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.rxAccent)
-                    .frame(width: 14)
-                Text(verbatim: entry.summary)
-                    .font(.rxBodyStrong)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: RX.Space.s2)
-                Text(verbatim: RXFormat.relative(entry.date))
-                    .font(.rxHelp)
-                    .foregroundStyle(.rxInkSecondary)
-                    .fixedSize()
-            }
-            Text(verbatim: [entry.client, entry.device, showsHosts ? entry.hostNames.joined(separator: ", ") : nil, entry.outcome]
-                .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.rxHelp)
-                .foregroundStyle(entry.outcome.hasPrefix("declined") ? Color.rxWarning : Color.rxInkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            // Whole or not at all: a short detail shows; a long one, or a
-            // task's steps, waits for a click. Expanded, a task lists its
-            // steps instead.
-            let lines = entry.detail.split(separator: "\n").count
-            if !entry.detail.isEmpty, !(expanded && (entry.steps?.count ?? 0) > 1) {
-                if expanded || lines <= 3 {
-                    Text(verbatim: entry.detail)
-                        .font(.rxCode)
-                        .foregroundStyle(.rxInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                } else {
-                    Label(
-                        (entry.steps?.count ?? 0) > 1 ? String(localized: "Show \(entry.steps?.count ?? 0) steps") : String(localized: "Show \(lines) lines"),
-                        systemImage: "chevron.right"
-                    )
-                    .font(.rxHelp)
-                    .foregroundStyle(.rxAccent)
-                }
-            }
-            if expanded, let steps = entry.steps, steps.count > 1 {
-                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "\(index + 1). \(step.summary) · \(step.outcome)")
-                            .font(.rxHelp)
-                            .foregroundStyle(step.outcome.hasPrefix("declined") || step.results.contains { $0.exitCode != 0 }
-                                ? Color.rxWarning : Color.rxInkSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(verbatim: AgentActivity.line(step))
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.rxInk)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        let more = NSTextField(labelWithString: "▸ \(String(localized: "Show \(lines) lines"))")
+                        more.font = RXNativeFont.help; more.textColor = RXNativeColor.accent
+                        views.append(more)
                     }
                 }
-            } else if expanded {
-                ForEach(entry.results, id: \.host) { result in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "\(result.host) · \(result.exitCode.map { String(localized: "exit \($0)") } ?? String(localized: "no exit code"))")
-                            .font(.rxHelp)
-                            .foregroundStyle(result.exitCode == 0 ? Color.rxInkSecondary : Color.rxDanger)
-                        if !result.tail.isEmpty {
-                            Text(result.tail.split(separator: "\n").suffix(6).joined(separator: "\n"))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.rxInkSecondary)
-                                .textSelection(.enabled)
-                        }
+                let card = makeBox(views)
+                let click = NSClickGestureRecognizer(target: self, action: #selector(activityBoxClicked(_:)))
+                card.identifier = .init(entry.id.uuidString)
+                card.addGestureRecognizer(click)
+                addToStack(card)
+            }
+        }
+
+        private func addToStack(_ view: NSView) {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+
+        // MARK: NSTableViewDataSource / Delegate
+
+        func numberOfRows(in _: NSTableView) -> Int { cachedProcs.count }
+
+        func tableView(_: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard cachedProcs.indices.contains(row), let id = tableColumn?.identifier.rawValue else { return nil }
+            let item = cachedProcs[row]
+            let tf = NSTextField(labelWithString: "")
+            tf.lineBreakMode = .byTruncatingTail
+            switch id {
+            case "cmd": tf.stringValue = item.command; tf.font = RXNativeFont.mono; tf.toolTip = item.command
+            case "cpu": tf.stringValue = String(format: "%.1f", item.cpu); tf.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular); tf.alignment = .right
+            default: tf.stringValue = RXFormat.bytesString(item.rssKB * 1024); tf.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular); tf.alignment = .right
+            }
+            return tf
+        }
+
+        // MARK: Actions
+
+        @objc private func closeTapped() { onClose() }
+        private func selectTab(_ id: String) {
+            guard let next = Tab(rawValue: id), next != tab else { return }
+            tab = next
+            seg.configure(items: tabItems, selectedID: next.rawValue, animated: true)
+            startPollingIfNeeded()
+            renderTab()
+        }
+
+        @objc private func sortClicked(_ sender: NSButton) {
+            procSort = sender.tag == 0 ? .name : (sender.tag == 1 ? .cpu : .memory)
+            renderProcesses()
+        }
+
+        @objc private func toggleVirtual() { showVirtualInterfaces.toggle(); renderTab() }
+
+        @objc private func renewedTapped() {
+            var updated = store.machineGroup[machine]
+            updated.advanceRenewalCycle()
+            store.machineGroup.insert(updated)
+        }
+
+        @objc private func activityBoxClicked(_ sender: NSClickGestureRecognizer) {
+            guard let raw = sender.view?.identifier?.rawValue, let id = UUID(uuidString: raw) else { return }
+            if expandedActivity.contains(id) { expandedActivity.remove(id) } else { expandedActivity.insert(id) }
+            renderActivity()
+        }
+
+        @objc private func containerMenuClicked(_ sender: NSButton) {
+            guard let cid = sender.identifier?.rawValue,
+                  let container = ContainerModel.of(machine).containers.first(where: { $0.id == cid }),
+                  let session = live.session(for: machine)
+            else { return }
+            let menu = NSMenu()
+            func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
+                let it = InspectorMenuAction(title: title, handler: action); it.isEnabled = enabled; menu.addItem(it)
+            }
+            if container.running {
+                add(String(localized: "Restart")) { Task { _ = await session.run("docker restart \(container.name) 2>&1", timeout: 60); await ContainerModel.of(self.machine).refresh(session) } }
+                add(String(localized: "Stop")) { Task { _ = await session.run("docker stop \(container.name) 2>&1", timeout: 60); await ContainerModel.of(self.machine).refresh(session) } }
+            } else {
+                add(String(localized: "Start")) { Task { _ = await session.run("docker start \(container.name) 2>&1", timeout: 60); await ContainerModel.of(self.machine).refresh(session) } }
+            }
+            menu.addItem(.separator())
+            add(String(localized: "Logs")) { self.actions.openTerminalRunning(self.machine, "docker logs -f --tail 200 \(container.name)") }
+            add(String(localized: "Shell"), enabled: container.running) { self.actions.openTerminalRunning(self.machine, "docker exec -it \(container.name) sh -c 'command -v bash >/dev/null && exec bash || exec sh'") }
+            add(String(localized: "Copy ID")) { self.actions.copy(container.id) }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+        }
+    }
+
+    extension ServerInspectorNSView: NSMenuDelegate {
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            let row = procTable.clickedRow
+            guard cachedProcs.indices.contains(row), let session = live.session(for: machine) else { return }
+            let item = cachedProcs[row]
+            menu.addItem(InspectorMenuAction(title: String(localized: "Copy PID")) { [weak self] in self?.actions.copy("\(item.pid)") })
+            menu.addItem(.separator())
+            for sig in ["TERM", "KILL"] {
+                let title = sig == "KILL" ? String(localized: "Kill -9…") : String(localized: "Kill…")
+                menu.addItem(InspectorMenuAction(title: title) { [weak self] in
+                    guard let self else { return }
+                    self.actions.confirm(String(localized: "Send SIG\(sig) to \(item.pid)?"), item.command, sig == "KILL" ? String(localized: "Kill -9") : String(localized: "Kill"), true) { ok in
+                        guard ok else { return }
+                        Task { _ = await session.run("kill -\(sig) \(item.pid) 2>&1"); await ProcessModel.of(self.machine).refresh(session) }
                     }
+                })
+            }
+        }
+    }
+
+    private final class InspectorFlippedView: NSView { override var isFlipped: Bool { true } }
+
+    private final class InspectorMenuAction: NSMenuItem {
+        private let handler: () -> Void
+        init(title: String, handler: @escaping () -> Void) {
+            self.handler = handler
+            super.init(title: title, action: #selector(fire), keyEquivalent: "")
+            target = self
+        }
+        @available(*, unavailable) required init(coder _: NSCoder) { fatalError() }
+        @objc private func fire() { handler() }
+    }
+
+    private final class InspectorHistoryPillsNSView: NSView {
+        private let values: [Double]
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 22) }
+        init(values: [Double]) { self.values = values; super.init(frame: .zero); wantsLayer = true }
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+        override func draw(_: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 8 else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let count = max(1, Int(bounds.width / 7))
+                let shown = Array(values.suffix(count))
+                for i in 0 ..< count {
+                    let offset = i - (count - shown.count)
+                    let val = offset >= 0 ? shown[offset] : 0
+                    let h = 6 + CGFloat(min(val, 100)) / 100 * 14
+                    let rect = CGRect(x: CGFloat(i) * 7, y: 0, width: 4, height: h)
+                    let color = (offset >= 0 && val > 1) ? RXNativeColor.usage(val, base: RXNativeColor.success) : RXNativeColor.hairline
+                    ctx.setFillColor(color.cgColor)
+                    ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 2, cornerHeight: 2, transform: nil))
+                    ctx.fillPath()
                 }
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { expanded.toggle() }
     }
-}
+
+    private final class InspectorRingNSView: NSView {
+        private let fraction: Double; private let cache: Double
+        init(fraction: Double, cache: Double) { self.fraction = fraction; self.cache = cache; super.init(frame: .zero); wantsLayer = true; NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 36), heightAnchor.constraint(equalToConstant: 36)]) }
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+        override func draw(_: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let c = CGPoint(x: bounds.midX, y: bounds.midY); let r = min(bounds.width, bounds.height) * 0.5 - 3
+                ctx.setLineWidth(4.5); ctx.setStrokeColor(RXNativeColor.hairline.cgColor)
+                ctx.addArc(center: c, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false); ctx.strokePath()
+                if cache > 0.005 {
+                    ctx.setStrokeColor(RXNativeColor.inkTertiary.cgColor)
+                    ctx.addArc(center: c, radius: r, startAngle: .pi / 2, endAngle: .pi / 2 - .pi * 2 * CGFloat(min(1, fraction + cache)), clockwise: true); ctx.strokePath()
+                }
+                if fraction > 0.005 {
+                    ctx.setStrokeColor(RXNativeColor.usage(fraction * 100, base: RXNativeColor.success).cgColor)
+                    ctx.addArc(center: c, radius: r, startAngle: .pi / 2, endAngle: .pi / 2 - .pi * 2 * CGFloat(min(1, fraction)), clockwise: true); ctx.strokePath()
+                }
+            }
+        }
+    }
+
+    private final class InspectorShareRingNSView: NSView {
+        private let up: Double; private let down: Double
+        init(up: Double, down: Double) { self.up = up; self.down = down; super.init(frame: .zero); wantsLayer = true; NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 32), heightAnchor.constraint(equalToConstant: 32)]) }
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+        override func draw(_: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let c = CGPoint(x: bounds.midX, y: bounds.midY); let r = min(bounds.width, bounds.height) * 0.5 - 3
+                ctx.setLineWidth(4.5); ctx.setStrokeColor(RXNativeColor.hairline.cgColor)
+                ctx.addArc(center: c, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false); ctx.strokePath()
+                let total = up + down
+                guard total > 0 else { return }
+                let split = .pi / 2 - .pi * 2 * CGFloat(up / total)
+                ctx.setStrokeColor(NSColor.systemOrange.cgColor)
+                ctx.addArc(center: c, radius: r, startAngle: .pi / 2, endAngle: split, clockwise: true); ctx.strokePath()
+                ctx.setStrokeColor(RXNativeColor.success.cgColor)
+                ctx.addArc(center: c, radius: r, startAngle: split, endAngle: .pi / 2 - .pi * 2, clockwise: true); ctx.strokePath()
+            }
+        }
+    }
+
+    private final class InspectorFillPillNSView: NSView {
+        private let fraction: Double
+        init(fraction: Double) { self.fraction = min(max(fraction, 0), 1); super.init(frame: .zero); wantsLayer = true; NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 14), heightAnchor.constraint(equalToConstant: 34)]) }
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+        override func draw(_: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                ctx.setFillColor(RXNativeColor.hairline.cgColor)
+                ctx.addPath(CGPath(roundedRect: bounds, cornerWidth: 4, cornerHeight: 4, transform: nil)); ctx.fillPath()
+                let h = max(3, bounds.height * CGFloat(fraction))
+                ctx.setFillColor(RXNativeColor.usage(fraction * 100, base: RXNativeColor.success).cgColor)
+                ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: bounds.width, height: h), cornerWidth: 4, cornerHeight: 4, transform: nil)); ctx.fillPath()
+            }
+        }
+    }
+
+    private final class InspectorMiniBarNSView: NSView {
+        private let fraction: Double
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 6) }
+        init(fraction: Double) { self.fraction = min(max(fraction, 0), 1); super.init(frame: .zero); wantsLayer = true }
+        @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
+        override func draw(_: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                ctx.setFillColor(RXNativeColor.hairline.cgColor)
+                ctx.addPath(CGPath(roundedRect: bounds, cornerWidth: 3, cornerHeight: 3, transform: nil)); ctx.fillPath()
+                if fraction > 0.005 {
+                    let w = max(4, bounds.width * CGFloat(fraction))
+                    ctx.setFillColor(RXNativeColor.usage(fraction * 100, base: RXNativeColor.success).cgColor)
+                    ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: bounds.height), cornerWidth: 3, cornerHeight: 3, transform: nil)); ctx.fillPath()
+                }
+            }
+        }
+    }
+#endif

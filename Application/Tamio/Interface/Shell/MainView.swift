@@ -21,7 +21,7 @@ struct MainView: View {
     /// Settings is built when it is first opened and kept from then on: its
     /// categories are many rows each, and coming back shows what is there.
     @State private var settingsOpened = false
-    @AppStorage(RXGlass.key) private var glass = true
+    @AppStorage(RXGlass.key) private var glass = false
     @State private var windowWidth: CGFloat = MainWindow.minimumSize.width
 
     var body: some View {
@@ -44,7 +44,7 @@ struct MainView: View {
         ZStack(alignment: .topLeading) {
             RXWindowBackground()
                 .ignoresSafeArea()
-            SidebarPanel()
+            SidebarPanel(glass: glass)
             detail
                 .padding(.leading, router.sidebarOpen ? MainWindow.sidebarSpan : 0)
                 // The width the content has with the sidebar open, whatever
@@ -66,7 +66,7 @@ struct MainView: View {
         // drop the toolbar for the in-window navigation bars.
         .overlay {
             if store.globalProgressInPresent {
-                ProgressHUD()
+                MacProgressHUDBridge()
                     .transition(.opacity)
             }
         }
@@ -296,6 +296,39 @@ private struct ToolbarEdgeMask: View {
     }
 }
 
+/// Pure AppKit indeterminate progress pill replacing SwiftUI `ProgressHUD`.
+private struct MacProgressHUDBridge: NSViewRepresentable {
+    func makeNSView(context _: Context) -> NSView {
+        let overlay = NSView()
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.18).cgColor
+
+        let card = RXNativeCardView()
+        card.cornerRadius = RX.Radius.card
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.startAnimation(nil)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(spinner)
+        overlay.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 76),
+            card.heightAnchor.constraint(equalToConstant: 76),
+            spinner.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+        ])
+        return overlay
+    }
+
+    func updateNSView(_: NSView, context _: Context) {}
+}
+
 /// Shows and hides the sidebar, from the start of the toolbar, beside the
 /// window's buttons, where it stays whether the sidebar is open or not.
 struct SidebarToggle: View {
@@ -315,6 +348,7 @@ struct SidebarToggle: View {
 /// window's buttons and the toggle, at a fixed width. It does not move; when
 /// it is hidden the content lies over it.
 private struct SidebarPanel: View {
+    let glass: Bool
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var slide = SidebarSlide.shared
 
@@ -325,7 +359,7 @@ private struct SidebarPanel: View {
             // Up past the toolbar to just under the window's top edge, so the
             // window's buttons and the toggle sit on the panel.
             .background {
-                RXCardBackground(radius: RX.Radius.card)
+                SidebarPanelChromeBridge(glass: glass)
                     .padding(.top, MainWindow.sidebarInset)
                     .ignoresSafeArea(.container, edges: .top)
             }
@@ -335,5 +369,83 @@ private struct SidebarPanel: View {
             .opacity(router.sidebarOpen || slide.sliding ? 1 : 0)
             .allowsHitTesting(router.sidebarOpen && !slide.sliding)
             .accessibilityHidden(!router.sidebarOpen)
+    }
+}
+
+private struct SidebarPanelChromeBridge: NSViewRepresentable {
+    let glass: Bool
+
+    func makeNSView(context _: Context) -> SidebarPanelChromeNSView {
+        let view = SidebarPanelChromeNSView()
+        view.setGlass(glass)
+        return view
+    }
+
+    func updateNSView(_ nsView: SidebarPanelChromeNSView, context _: Context) {
+        nsView.setGlass(glass)
+    }
+}
+
+private final class SidebarPanelChromeNSView: NSView {
+    private let effectView = NSVisualEffectView()
+    private let solidCard = RXNativeCardView()
+    private var glass = true
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = RX.Radius.card
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
+        layer?.masksToBounds = true
+
+        effectView.material = .sidebar
+        effectView.blendingMode = .behindWindow
+        effectView.state = .followsWindowActiveState
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+
+        solidCard.cornerRadius = RX.Radius.card
+        solidCard.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(effectView)
+        addSubview(solidCard)
+        NSLayoutConstraint.activate([
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            solidCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            solidCard.trailingAnchor.constraint(equalTo: trailingAnchor),
+            solidCard.topAnchor.constraint(equalTo: topAnchor),
+            solidCard.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        updateAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func setGlass(_ enabled: Bool) {
+        glass = enabled
+        effectView.isHidden = !enabled
+        solidCard.isHidden = enabled
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            if glass {
+                layer?.borderColor = NSColor.white.withAlphaComponent(isDark ? 0.14 : 0.65).cgColor
+                layer?.borderWidth = 0.5
+            } else {
+                layer?.borderWidth = 0
+            }
+        }
     }
 }

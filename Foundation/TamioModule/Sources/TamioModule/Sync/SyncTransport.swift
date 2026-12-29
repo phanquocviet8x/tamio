@@ -135,9 +135,14 @@ final class CloudKeyValueTransport: SyncTransport {
                 guard file != nil, timer == nil else { return }
                 seen = read()
                 timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                    guard let self else { return }
-                    let now = read()
-                    if now != seen { seen = now; changed?() }
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let now = self.read()
+                        if now != self.seen {
+                            self.seen = now
+                            self.changed?()
+                        }
+                    }
                 }
             }
         }

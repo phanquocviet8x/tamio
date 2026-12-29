@@ -19,9 +19,9 @@ public enum RXGlass {
     public static let key = "sb.moe.tamio.glass"
 
     /// What the terminal's background opacity starts from with glass on; a
-    /// value set under Terminal takes its place. Low, so the terminal is the
-    /// same glass as the window around it, with a wash of its theme's colour.
-    public static let terminalOpacity = "0.3"
+    /// value set under Terminal takes its place. Kept high enough that dark
+    /// themes keep their contrast and resemble the Settings preview.
+    public static let terminalOpacity = "0.82"
 
     #if os(macOS)
         /// The window's blur with glass on: the clearest of AppKit's, which
@@ -44,7 +44,7 @@ public enum RXGlass {
     /// and uses native material/Liquid Glass on floating chrome instead.
     public static var isOn: Bool {
         #if os(macOS)
-            UserDefaults.standard.object(forKey: key) as? Bool ?? true
+            UserDefaults.standard.object(forKey: key) as? Bool ?? false
         #else
             false
         #endif
@@ -52,11 +52,7 @@ public enum RXGlass {
 }
 
 private struct RXGlassKey: EnvironmentKey {
-    #if os(macOS)
-        static let defaultValue = true
-    #else
-        static let defaultValue = false
-    #endif
+    static let defaultValue = false
 }
 
 private struct RXOpenWidthKey: EnvironmentKey {

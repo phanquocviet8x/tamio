@@ -155,7 +155,7 @@ public extension Image {
         /// made from its label's image by AppKit, which finds a custom symbol
         /// only this way (by name it found nothing, and drew a blank), and then
         /// sizes it as it does an SF Symbol.
-        static func appKitImage(_ systemName: String) -> NSImage? {
+        public static func appKitImage(_ systemName: String) -> NSImage? {
             guard let name = lucide[systemName], inMainBundle else { return nil }
             if let image = images[name] { return image }
             let image = NSImage(symbolName: "lucide.\(name)", bundle: .main, variableValue: 1)?

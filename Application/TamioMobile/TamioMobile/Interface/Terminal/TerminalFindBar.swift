@@ -2,15 +2,17 @@
 //  TerminalFindBar.swift
 //  TamioMobile
 //
-//  Terminal Find dock inspired by iGhostVT's TerminalSearch + FindDock (MIT):
-//  drives Ghostty's native `search:` / `navigate_search:next` /
-//  `navigate_search:previous` / `end_search` binding actions while displaying
-//  live match counts and recent search history in a floating glass bar.
+//  Pure UIKit Terminal Find dock driving Ghostty's native `search:`,
+//  `navigate_search:next`, `navigate_search:previous`, and `end_search` binding
+//  actions while displaying live match counts and recent search pills inside a
+//  floating frosted-glass bar. Keeps a thin `UIViewRepresentable` bridge.
 //
 
+import Combine
 import SwiftUI
 import TamioDesign
 import TamioTerminal
+import UIKit
 
 @MainActor
 final class TerminalFindState: ObservableObject {
@@ -94,125 +96,303 @@ final class TerminalFindState: ObservableObject {
 struct TerminalFindBar: View {
     @ObservedObject var state: TerminalFindState
     let terminal: TamioTerminalView
-    @FocusState private var fieldFocused: Bool
+    var isDarkBackground = true
 
     var body: some View {
-        VStack(spacing: 6) {
-            if state.query.isEmpty, !state.recentQueries.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(state.recentQueries, id: \.self) { recent in
-                            Button {
-                                state.query = recent
-                                state.applyQuery(on: terminal)
-                            } label: {
-                                Text(recent)
-                                    .font(.rxCaption)
-                                    .foregroundStyle(.rxInkSecondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .barGlass(in: Capsule(), interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, RX.Space.s3)
-                }
-            }
+        TerminalFindBarBridge(state: state, terminal: terminal, isDarkBackground: isDarkBackground)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
 
-            GlassBarContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    HStack(spacing: RX.Space.s2) {
-                        Image(rx: "magnifyingglass")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.rxInkSecondary)
+private struct TerminalFindBarBridge: UIViewRepresentable {
+    let state: TerminalFindState
+    let terminal: TamioTerminalView
+    let isDarkBackground: Bool
 
-                        TextField("Find in terminal", text: $state.query)
-                            .font(.rxBody)
-                            .textInputAutocapitalization(.never)
-                            .disableAutocorrection(true)
-                            .submitLabel(.search)
-                            .focused($fieldFocused)
-                            .onSubmit {
-                                state.next(on: terminal)
-                            }
-                            .onChange(of: state.query) { _, _ in
-                                state.applyQuery(on: terminal)
-                            }
+    func makeUIView(context _: Context) -> TerminalFindBarUIView {
+        let view = TerminalFindBarUIView(state: state, terminal: terminal, isDarkBackground: isDarkBackground)
+        view.focusField()
+        return view
+    }
 
-                        if !state.query.isEmpty {
-                            Text(state.matchCount >= 999 ? "999+" : "\(state.matchCount)")
-                                .font(.rxCaption.monospacedDigit())
-                                .foregroundStyle(state.matchCount == 0 ? Color.rxWarning : Color.rxInkSecondary)
-                                .padding(.horizontal, 6)
+    func updateUIView(_ uiView: TerminalFindBarUIView, context _: Context) {
+        uiView.update(state: state, terminal: terminal, isDarkBackground: isDarkBackground)
+    }
+}
 
-                            Button {
-                                state.query = ""
-                                state.applyQuery(on: terminal)
-                            } label: {
-                                Image(rx: "xmark.circle.fill")
-                                    .foregroundStyle(.rxInkTertiary)
-                                    .frame(width: 28, height: 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(String(localized: "Clear Search"))
-                        }
+@MainActor
+final class TerminalFindBarUIView: UIView, UITextFieldDelegate {
+    private var state: TerminalFindState
+    private var terminal: TamioTerminalView
+    private var cancellables = Set<AnyCancellable>()
+    private var isUpdatingFromField = false
 
-                        Divider().frame(height: 18)
+    private let outerStack = UIStackView()
+    private let historyScroll = UIScrollView()
+    private let historyStack = UIStackView()
+    private let field = UITextField()
+    private let countLabel = UILabel()
+    private let clearButton = UIButton(type: .system)
+    private let prevButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
 
-                        Button { state.previous(on: terminal) } label: {
-                            Image(rx: "chevron.up")
-                                .frame(width: 32, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(state.query.isEmpty)
-                        .keyboardShortcut("g", modifiers: [.command, .shift])
-                        .accessibilityLabel(String(localized: "Previous Match"))
+    init(state: TerminalFindState, terminal: TamioTerminalView, isDarkBackground: Bool = true) {
+        self.state = state
+        self.terminal = terminal
+        super.init(frame: .zero)
+        overrideUserInterfaceStyle = isDarkBackground ? .dark : .light
+        setupUI()
+        bind()
+        refresh()
+    }
 
-                        Button { state.next(on: terminal) } label: {
-                            Image(rx: "chevron.down")
-                                .frame(width: 32, height: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(state.query.isEmpty)
-                        .keyboardShortcut("g", modifiers: .command)
-                        .accessibilityLabel(String(localized: "Next Match"))
-                    }
-                    .padding(.horizontal, RX.Space.s3)
-                    .frame(height: 44)
-                    .barGlass(in: Capsule(), interactive: false)
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-                    Button {
-                        closeFindBar()
-                    } label: {
-                        Image(rx: "xmark")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.rxInk)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                            .barGlass(in: Circle(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .accessibilityLabel(String(localized: "Close Find"))
-                }
-                .padding(.horizontal, RX.Space.s3)
-            }
+    override var intrinsicContentSize: CGSize {
+        let target = CGSize(width: bounds.width > 0 ? bounds.width : 360, height: UIView.layoutFittingCompressedSize.height)
+        return systemLayoutSizeFitting(target, withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+    }
+
+    func update(state: TerminalFindState, terminal: TamioTerminalView, isDarkBackground: Bool) {
+        self.terminal = terminal
+        overrideUserInterfaceStyle = isDarkBackground ? .dark : .light
+        if self.state !== state {
+            self.state = state
+            bind()
         }
-        .padding(.bottom, RX.Space.s2)
-        .onAppear {
-            fieldFocused = true
+        refresh()
+    }
+
+    func focusField() {
+        DispatchQueue.main.async { [weak self] in
+            self?.field.becomeFirstResponder()
         }
     }
 
-    private func closeFindBar() {
-        fieldFocused = false
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        withAnimation(.snappy(duration: 0.2)) {
-            state.dismiss(on: terminal)
+    private func setupUI() {
+        backgroundColor = .clear
+
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        outerStack.axis = .vertical
+        outerStack.spacing = 6
+
+        historyScroll.showsHorizontalScrollIndicator = false
+        historyScroll.alwaysBounceHorizontal = true
+        historyScroll.translatesAutoresizingMaskIntoConstraints = false
+        historyStack.axis = .horizontal
+        historyStack.spacing = 6
+        historyStack.translatesAutoresizingMaskIntoConstraints = false
+        historyScroll.addSubview(historyStack)
+        NSLayoutConstraint.activate([
+            historyScroll.heightAnchor.constraint(equalToConstant: 28),
+            historyStack.topAnchor.constraint(equalTo: historyScroll.topAnchor),
+            historyStack.bottomAnchor.constraint(equalTo: historyScroll.bottomAnchor),
+            historyStack.leadingAnchor.constraint(equalTo: historyScroll.leadingAnchor, constant: 12),
+            historyStack.trailingAnchor.constraint(equalTo: historyScroll.trailingAnchor, constant: -12),
+            historyStack.heightAnchor.constraint(equalTo: historyScroll.heightAnchor),
+        ])
+
+        let blurPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blurPill.layer.cornerRadius = 22
+        blurPill.layer.cornerCurve = .continuous
+        blurPill.clipsToBounds = true
+        blurPill.layer.borderWidth = 0.5
+        blurPill.layer.borderColor = UIColor.separator.withAlphaComponent(0.45).cgColor
+        blurPill.translatesAutoresizingMaskIntoConstraints = false
+
+        let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
+        searchIcon.tintColor = RXNativeColor.inkSecondary
+        searchIcon.preferredSymbolConfiguration = .init(pointSize: 13, weight: .regular)
+        searchIcon.contentMode = .scaleAspectFit
+        searchIcon.setContentHuggingPriority(.required, for: .horizontal)
+        searchIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        field.placeholder = String(localized: "Find in terminal")
+        field.font = RXNativeFont.body
+        field.textColor = RXNativeColor.ink
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.returnKeyType = .search
+        field.delegate = self
+        field.addTarget(self, action: #selector(textChanged), for: .editingChanged)
+
+        countLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        clearButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        clearButton.tintColor = RXNativeColor.inkTertiary
+        clearButton.accessibilityLabel = String(localized: "Clear Search")
+        clearButton.addTarget(self, action: #selector(clearTapped), for: .touchUpInside)
+        clearButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+
+        let divider = UIView()
+        divider.backgroundColor = UIColor.separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            divider.heightAnchor.constraint(equalToConstant: 18),
+        ])
+
+        prevButton.setImage(UIImage(systemName: "chevron.up"), for: .normal)
+        prevButton.tintColor = RXNativeColor.ink
+        prevButton.accessibilityLabel = String(localized: "Previous Match")
+        prevButton.addTarget(self, action: #selector(prevTapped), for: .touchUpInside)
+        prevButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
+
+        nextButton.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+        nextButton.tintColor = RXNativeColor.ink
+        nextButton.accessibilityLabel = String(localized: "Next Match")
+        nextButton.addTarget(self, action: #selector(nextTapped), for: .touchUpInside)
+        nextButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
+
+        let pillRow = UIStackView(arrangedSubviews: [searchIcon, field, countLabel, clearButton, divider, prevButton, nextButton])
+        pillRow.axis = .horizontal
+        pillRow.alignment = .center
+        pillRow.spacing = 6
+        pillRow.translatesAutoresizingMaskIntoConstraints = false
+        blurPill.contentView.addSubview(pillRow)
+        NSLayoutConstraint.activate([
+            blurPill.heightAnchor.constraint(equalToConstant: 44),
+            pillRow.leadingAnchor.constraint(equalTo: blurPill.contentView.leadingAnchor, constant: 12),
+            pillRow.trailingAnchor.constraint(equalTo: blurPill.contentView.trailingAnchor, constant: -8),
+            pillRow.topAnchor.constraint(equalTo: blurPill.contentView.topAnchor),
+            pillRow.bottomAnchor.constraint(equalTo: blurPill.contentView.bottomAnchor),
+        ])
+
+        let closeBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        closeBlur.layer.cornerRadius = 22
+        closeBlur.clipsToBounds = true
+        closeBlur.layer.borderWidth = 0.5
+        closeBlur.layer.borderColor = UIColor.separator.withAlphaComponent(0.45).cgColor
+        closeBlur.translatesAutoresizingMaskIntoConstraints = false
+
+        closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
+        closeButton.tintColor = RXNativeColor.ink
+        closeButton.accessibilityLabel = String(localized: "Close Find")
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeBlur.contentView.addSubview(closeButton)
+        NSLayoutConstraint.activate([
+            closeBlur.widthAnchor.constraint(equalToConstant: 44),
+            closeBlur.heightAnchor.constraint(equalToConstant: 44),
+            closeButton.topAnchor.constraint(equalTo: closeBlur.contentView.topAnchor),
+            closeButton.bottomAnchor.constraint(equalTo: closeBlur.contentView.bottomAnchor),
+            closeButton.leadingAnchor.constraint(equalTo: closeBlur.contentView.leadingAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: closeBlur.contentView.trailingAnchor),
+        ])
+
+        let barRow = UIStackView(arrangedSubviews: [blurPill, closeBlur])
+        barRow.axis = .horizontal
+        barRow.alignment = .center
+        barRow.spacing = 8
+        barRow.isLayoutMarginsRelativeArrangement = true
+        barRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12)
+
+        outerStack.addArrangedSubview(historyScroll)
+        outerStack.addArrangedSubview(barRow)
+        addSubview(outerStack)
+        NSLayoutConstraint.activate([
+            outerStack.topAnchor.constraint(equalTo: topAnchor),
+            outerStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            outerStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            outerStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    private func bind() {
+        cancellables.removeAll()
+        state.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.refresh() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func refresh() {
+        if !isUpdatingFromField, field.text != state.query {
+            field.text = state.query
         }
+        let empty = state.query.isEmpty
+        countLabel.isHidden = empty
+        clearButton.isHidden = empty
+        if !empty {
+            countLabel.rxSetNumericText(state.matchCount >= 999 ? "999+" : "\(state.matchCount)")
+            countLabel.textColor = state.matchCount == 0 ? RXNativeColor.warning : RXNativeColor.inkSecondary
+        }
+        prevButton.isEnabled = !empty
+        nextButton.isEnabled = !empty
+
+        for v in historyStack.arrangedSubviews {
+            historyStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        let showHistory = empty && !state.recentQueries.isEmpty
+        historyScroll.isHidden = !showHistory
+        if showHistory {
+            for (index, term) in state.recentQueries.enumerated() {
+                var cfg = UIButton.Configuration.filled()
+                cfg.title = term
+                cfg.baseBackgroundColor = RXNativeColor.surface.withAlphaComponent(0.92)
+                cfg.baseForegroundColor = RXNativeColor.inkSecondary
+                cfg.cornerStyle = .capsule
+                cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+                cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                    var out = incoming
+                    out.font = RXNativeFont.caption
+                    return out
+                }
+                let btn = UIButton(configuration: cfg)
+                btn.tag = index
+                btn.addTarget(self, action: #selector(recentTapped(_:)), for: .touchUpInside)
+                historyStack.addArrangedSubview(btn)
+            }
+        }
+        invalidateIntrinsicContentSize()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(input: "g", modifierFlags: .command, action: #selector(nextTapped)),
+            UIKeyCommand(input: "g", modifierFlags: [.command, .shift], action: #selector(prevTapped)),
+            UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeTapped)),
+        ]
+    }
+
+    func textFieldShouldReturn(_: UITextField) -> Bool {
+        state.next(on: terminal)
+        return true
+    }
+
+    @objc private func textChanged() {
+        isUpdatingFromField = true
+        state.query = field.text ?? ""
+        state.applyQuery(on: terminal)
+        isUpdatingFromField = false
+    }
+
+    @objc private func clearTapped() {
+        state.query = ""
+        state.applyQuery(on: terminal)
+        field.text = ""
+        field.becomeFirstResponder()
+    }
+
+    @objc private func prevTapped() { state.previous(on: terminal) }
+    @objc private func nextTapped() { state.next(on: terminal) }
+
+    @objc private func closeTapped() {
+        field.resignFirstResponder()
+        state.dismiss(on: terminal)
+    }
+
+    @objc private func recentTapped(_ sender: UIButton) {
+        guard sender.tag >= 0, sender.tag < state.recentQueries.count else { return }
+        state.query = state.recentQueries[sender.tag]
+        state.applyQuery(on: terminal)
+        field.becomeFirstResponder()
     }
 }

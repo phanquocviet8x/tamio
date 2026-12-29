@@ -56,13 +56,16 @@ final class TerminalContext: TamioModule.TerminalContext {
     /// Mirrors iGhostVT's `SessionStatusOverlay` states so slow connections or
     /// shells show a clear Liquid Glass pill instead of a blank black screen.
     @Published private(set) var bannerState: ConnectionBannerState = .connecting
+    @Published private(set) var commandQuery: String = ""
+    @Published private(set) var commandSuggestions: [TerminalCommandSuggestion] = []
+    private var dismissedSuggestionQuery: String?
     private var outputWatchdog: Task<Void, Never>?
     private var receivedShellByte = false
 
     @Published var isInteractionLocked = false {
         didSet {
             let locked = isInteractionLocked
-            nonisolated(unsafe) let term = termInterface
+            let term = termInterface
             Task { @MainActor in
                 term.setInteractionLocked(locked)
             }
@@ -72,7 +75,7 @@ final class TerminalContext: TamioModule.TerminalContext {
     @Published var isSoftwareKeyboardLocked = false {
         didSet {
             let locked = isSoftwareKeyboardLocked
-            nonisolated(unsafe) let term = termInterface
+            let term = termInterface
             Task { @MainActor in
                 term.setSoftwareKeyboardLocked(locked)
             }
@@ -91,9 +94,46 @@ final class TerminalContext: TamioModule.TerminalContext {
 
     private func configureSurface() {
         termInterface.setTerminalFontSize(with: TamioStore.shared.terminalFontSize)
+        termInterface.setupFontSizeChain { size in
+            Task { @MainActor in
+                let clamped = min(64, max(4, size))
+                if TamioStore.shared.terminalFontSize != clamped {
+                    TamioStore.shared.terminalFontSize = clamped
+                }
+                TerminalFontPreference.saveDefault(clamped, immediately: false)
+            }
+        }
         armFirstByteWatch()
-        nonisolated(unsafe) weak var weakSelf = self
-        nonisolated(unsafe) let term = termInterface
+        if remoteType != .local {
+            onCommandInputChanged = { [weak self] query in
+                guard let self else { return }
+                guard CommandHistoryStore.isEnabled, !self.closed, !query.isEmpty else {
+                    if !self.commandQuery.isEmpty || !self.commandSuggestions.isEmpty {
+                        self.commandQuery = ""
+                        self.commandSuggestions = []
+                    }
+                    if query.isEmpty { self.dismissedSuggestionQuery = nil }
+                    return
+                }
+                if self.dismissedSuggestionQuery == query { return }
+                if self.dismissedSuggestionQuery != nil, query != self.dismissedSuggestionQuery {
+                    self.dismissedSuggestionQuery = nil
+                }
+                let matches = CommandHistoryStore.shared.suggestions(for: query, in: self.historyScopeKey)
+                    .map {
+                        TerminalCommandSuggestion(
+                            command: $0.command,
+                            count: $0.count,
+                            isPrefix: $0.isPrefix,
+                            matchedIndices: $0.matchedIndices
+                        )
+                    }
+                self.commandQuery = query
+                self.commandSuggestions = matches
+            }
+        }
+        nonisolated(unsafe) weak let weakSelf = self
+        let term = termInterface
         Task { @MainActor in
             term.setInputAccessoryItems(KeyboardBarStore.shared.items)
             weakSelf?.startStartupWatchdog()
@@ -101,7 +141,7 @@ final class TerminalContext: TamioModule.TerminalContext {
     }
 
     private func armFirstByteWatch() {
-        nonisolated(unsafe) weak var weakSelf = self
+        nonisolated(unsafe) weak let weakSelf = self
         surfaceBridge.onOutput = { [weak surfaceBridge] chunk in
             // Ignore our own bracketed bootstrap status lines (`[i] ...`) when
             // deciding whether the remote shell has produced its first byte.
@@ -125,7 +165,7 @@ final class TerminalContext: TamioModule.TerminalContext {
         receivedShellByte = false
         armFirstByteWatch()
         bannerState = .connecting
-        nonisolated(unsafe) weak var weakSelf = self
+        nonisolated(unsafe) weak let weakSelf = self
         outputWatchdog = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard let self = weakSelf, !Task.isCancelled else { return }
@@ -164,6 +204,28 @@ final class TerminalContext: TamioModule.TerminalContext {
     @MainActor
     func applyKeyboardBar() {
         termInterface.setInputAccessoryItems(KeyboardBarStore.shared.items)
+    }
+
+    @MainActor
+    func dismissCommandSuggestions() {
+        dismissedSuggestionQuery = commandQuery.isEmpty ? nil : commandQuery
+        commandSuggestions = []
+    }
+
+    @MainActor
+    func acceptCommandSuggestion(_ picked: TerminalCommandSuggestion) {
+        guard !closed else { return }
+        let typed = commandQuery
+        if picked.isPrefix, picked.command.lowercased().hasPrefix(typed.lowercased()) {
+            let suffix = String(picked.command.dropFirst(typed.count))
+            insertBuffer(suffix)
+        } else {
+            insertBuffer("\u{15}" + picked.command)
+        }
+        dismissedSuggestionQuery = nil
+        commandQuery = ""
+        commandSuggestions = []
+        replaceTrackedCommandLine(picked.command)
     }
 
     @MainActor
@@ -216,7 +278,11 @@ final class IOSTerminalUIHandler: TerminalUIHandler {
         let host = UIHostingController(
             rootView: TerminalContext.DefaultPresent(context: context)
         )
-        host.modalTransitionStyle = .coverVertical
+        if let sourceProvider = ZoomSourceRegistry.take(channel: .terminal, id: context.machine.id) {
+            host.applyZoomTransition(sourceViewProvider: sourceProvider)
+        } else {
+            host.modalTransitionStyle = .coverVertical
+        }
         host.modalPresentationStyle = UIDevice.current.userInterfaceIdiom == .phone ? .fullScreen : .formSheet
         host.preferredContentSize = preferredPopOverSize
         PresentationQueue.present(next: host)

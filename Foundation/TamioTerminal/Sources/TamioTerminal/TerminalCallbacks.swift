@@ -10,6 +10,7 @@ final class TerminalCallbacks: @unchecked Sendable {
     /// A local shell's end: Ghostty asks to close the surface.
     private var close: (() -> Void)?
     private var resize: ((CGSize) -> Void)?
+    private var fontSizeChanged: ((Int) -> Void)?
     private var size = CGSize(width: 80, height: 40)
     private var requestedFontSize = 14
     private var decoder = TerminalInputDecoder()
@@ -18,6 +19,7 @@ final class TerminalCallbacks: @unchecked Sendable {
     func setTitle(_ callback: ((String) -> Void)?) { lock.withLock { title = callback } }
     func setBell(_ callback: (() -> Void)?) { lock.withLock { bell = callback } }
     func setClose(_ callback: (() -> Void)?) { lock.withLock { close = callback } }
+    func setFontSizeChanged(_ callback: ((Int) -> Void)?) { lock.withLock { fontSizeChanged = callback } }
     func setResize(_ callback: ((CGSize) -> Void)?) {
         lock.withLock { resize = callback }
         DispatchQueue.main.async { [self] in
@@ -46,6 +48,16 @@ final class TerminalCallbacks: @unchecked Sendable {
                 size = value
                 return resize
             }
+            callback?(value)
+        }
+    }
+
+    func receiveFontSize(_ value: Int) {
+        guard value > 0 else { return }
+        DispatchQueue.main.async { [self] in
+            // Drop intermediate steps superseded by a newer pinch/key step.
+            let (callback, current) = lock.withLock { (fontSizeChanged, requestedFontSize) }
+            guard current == value else { return }
             callback?(value)
         }
     }

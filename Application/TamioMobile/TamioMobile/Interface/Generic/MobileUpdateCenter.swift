@@ -10,6 +10,7 @@
 //    signer app (AltStore, SideStore, Feather, LiveContainer, TrollStore, etc.).
 //
 
+import Combine
 import SPIndicator
 import SwiftUI
 import TamioDesign
@@ -581,252 +582,129 @@ extension View {
     }
 }
 
-// MARK: - Update Banner for More Hub
-
-struct MobileUpdateNoticeCard: View {
-    @ObservedObject private var center = MobileUpdateCenter.shared
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var iconName: String {
-        switch center.state {
-        case .readyToSave: "checkmark.circle.fill"
-        default: "arrow.down.circle.fill"
-        }
-    }
-
-    private var tint: Color {
-        switch center.state {
-        case .readyToSave: .green
-        default: .rxAccent
-        }
-    }
-
-    private var headline: LocalizedStringKey {
-        switch center.state {
-        case .downloading: "Downloading IPA…"
-        case .verifying: "Verifying IPA…"
-        case .readyToSave: "IPA Ready to Save"
-        default: "New Version Available"
-        }
-    }
-
-    private func subtitle(version: String) -> String {
-        switch center.state {
-        case let .downloading(_, progress, _, _, _):
-            "Tamio \(version) · \(Int((progress * 100).rounded()))%"
-        case .readyToSave:
-            String(localized: "Tamio \(version) · Tap to save or self-sign")
-        default:
-            String(localized: "Tamio \(version) · Tap to view & download IPA")
-        }
-    }
-
-    var body: some View {
-        if let version = center.available {
-            Button {
-                HapticsPreference.impact()
-                center.checkNow()
-            } label: {
-                HStack(spacing: 12) {
-                    AppleFeatureBadge(systemImage: iconName, tint: tint, size: 36)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(headline)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(verbatim: subtitle(version: version))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(14)
-                .background(
-                    tint.opacity(colorScheme == .dark ? 0.16 : 0.09),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(tint.opacity(colorScheme == .dark ? 0.34 : 0.24), lineWidth: 0.75)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
-    }
-}
-
-// MARK: - Settings Section Helper
-
-struct MobileUpdateSettingsSection: View {
-    @ObservedObject private var center = MobileUpdateCenter.shared
-
-    private var statusText: String {
-        switch center.state {
-        case .checking:
-            return String(localized: "Checking GitHub Releases…")
-        case let .available(release):
-            return String(localized: "Tamio \(release.version) is available")
-        case let .downloading(release, progress, _, _, _):
-            let pct = Int((progress * 100).rounded())
-            return String(localized: "Downloading Tamio \(release.version) (\(pct)%)…")
-        case let .verifying(release):
-            return String(localized: "Verifying Tamio \(release.version) IPA…")
-        case let .readyToSave(release, _, _):
-            return String(localized: "Tamio \(release.version) IPA ready to save")
-        case .upToDate:
-            return String(localized: "Up to date (Tamio \(MobileUpdateCenter.currentVersion))")
-        case let .failed(message):
-            return message
-        case .idle:
-            if let version = center.available {
-                return String(localized: "Tamio \(version) is available")
-            }
-            if let last = center.lastUpdateCheck {
-                return String(localized: "Last checked \(RXFormat.relative(last))")
-            }
-            return String(localized: "Check GitHub Releases for new IPA builds")
-        }
-    }
-
-    private var badgeTint: Color {
-        switch center.state {
-        case .readyToSave, .upToDate: .green
-        case .failed: .orange
-        default: .rxAccent
-        }
-    }
-
-    private var badgeLabel: String? {
-        switch center.state {
-        case let .available(release):
-            "v\(release.version)"
-        case let .downloading(_, progress, _, _, _):
-            "\(Int((progress * 100).rounded()))%"
-        case .readyToSave:
-            String(localized: "Ready")
-        case .idle:
-            center.available.map { "v\($0)" }
-        default:
-            nil
-        }
-    }
-
-    var body: some View {
-        Section {
-            Button {
-                HapticsPreference.impact()
-                center.checkNow()
-            } label: {
-                HStack(spacing: 12) {
-                    AppleFeatureBadge(systemImage: "arrow.down.circle.fill", tint: badgeTint, size: 28)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Software Update")
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        Text(verbatim: statusText)
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if case .checking = center.state {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else if let badgeLabel {
-                        Text(verbatim: badgeLabel)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(badgeTint)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(badgeTint.opacity(0.14), in: Capsule(style: .circular))
-                    }
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.vertical, 1)
-            }
-
-            Toggle(isOn: $center.automaticallyChecksForUpdates) {
-                HStack(spacing: 12) {
-                    AppleFeatureBadge(systemImage: "arrow.triangle.2.circlepath.circle.fill", tint: .blue, size: 28)
-                    Text("Check Automatically")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Toggle(isOn: $center.automaticallyDownloadsUpdates) {
-                HStack(spacing: 12) {
-                    AppleFeatureBadge(systemImage: "icloud.and.arrow.down.fill", tint: .indigo, size: 28)
-                    Text("Download IPA Automatically")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .disabled(!center.automaticallyChecksForUpdates)
-        } header: {
-            Text("Software Update")
-        } footer: {
-            Text("Checks zxfccmm4/tamio GitHub Releases for new unsigned iOS IPA builds so you can save or share them for self-signing.")
-        }
-    }
-}
-
-// MARK: - Native iOS Software Update Sheet
+// MARK: - Pure UIKit Software Update Sheet
 
 struct MobileUpdateSheet: View {
-    @ObservedObject private var center = MobileUpdateCenter.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var savedConfirmation = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                content
-                    .frame(maxWidth: 560)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 12)
-                    .padding(.bottom, 24)
-                    .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: stateKey)
-            }
-            .appleGroupedBackground()
-            .navigationTitle("Software Update")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
-                    }
-                    .accessibilityLabel(String(localized: "Close"))
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                bottomDock
-            }
+        MobileUpdateSheetBridge(onClose: { dismiss() })
+            .ignoresSafeArea()
+    }
+}
+
+private struct MobileUpdateSheetBridge: UIViewControllerRepresentable {
+    let onClose: () -> Void
+
+    func makeUIViewController(context _: Context) -> UINavigationController {
+        UINavigationController(rootViewController: MobileUpdateSheetViewController(onClose: onClose))
+    }
+
+    func updateUIViewController(_: UINavigationController, context _: Context) {}
+}
+
+@MainActor
+final class MobileUpdateSheetViewController: UIViewController {
+    private let center = MobileUpdateCenter.shared
+    private let onClose: () -> Void
+    private var cancellable: AnyCancellable?
+    private var savedConfirmation = false
+    private var lastStateKey = ""
+
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+    private let dockView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let dockStack = UIStackView()
+
+    private var activeProgress: UIProgressView?
+    private var activePctLabel: UILabel?
+    private var activeBadgeLabel: UILabel?
+    private var activeBytesLabel: UILabel?
+    private var activeSpeedLabel: UILabel?
+
+    init(onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        title = String(localized: "Software Update")
+        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "xmark"), style: .plain, target: self, action: #selector(onCloseTapped))
+        setupLayout()
+        render(force: true)
+        cancellable = center.$state
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.render(force: false) }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let b = dockView.bounds.height
+        if abs(scrollView.contentInset.bottom - b) > 0.5 {
+            scrollView.contentInset.bottom = b
+            scrollView.verticalScrollIndicatorInsets.bottom = b
         }
+    }
+
+    private func setupLayout() {
+        scrollView.alwaysBounceVertical = true
+        scrollView.applySoftTopEdgeEffect()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+
+        contentStack.axis = .vertical
+        contentStack.spacing = 14
+        contentStack.alignment = .fill
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(contentStack)
+
+        dockView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dockView)
+        let hair = UIView()
+        hair.backgroundColor = .separator
+        hair.translatesAutoresizingMaskIntoConstraints = false
+        dockView.contentView.addSubview(hair)
+
+        dockStack.axis = .vertical
+        dockStack.spacing = 10
+        dockStack.alignment = .fill
+        dockStack.translatesAutoresizingMaskIntoConstraints = false
+        dockView.contentView.addSubview(dockStack)
+
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            contentStack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 18),
+            contentStack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -18),
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 12),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+
+            dockView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dockView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dockView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            hair.leadingAnchor.constraint(equalTo: dockView.contentView.leadingAnchor),
+            hair.trailingAnchor.constraint(equalTo: dockView.contentView.trailingAnchor),
+            hair.topAnchor.constraint(equalTo: dockView.contentView.topAnchor),
+            hair.heightAnchor.constraint(equalToConstant: 0.5),
+            dockStack.leadingAnchor.constraint(equalTo: dockView.contentView.leadingAnchor, constant: 20),
+            dockStack.trailingAnchor.constraint(equalTo: dockView.contentView.trailingAnchor, constant: -20),
+            dockStack.topAnchor.constraint(equalTo: dockView.contentView.topAnchor, constant: 12),
+            dockStack.bottomAnchor.constraint(equalTo: dockView.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+        ])
     }
 
     private var stateKey: String {
         switch center.state {
-        case .idle, .checking: "checking"
+        case .idle: "idle"
+        case .checking: "checking"
         case .upToDate: "upToDate"
         case let .available(r): "available-\(r.tagName)"
         case let .downloading(r, _, _, _, _): "downloading-\(r.tagName)"
@@ -836,1014 +714,549 @@ struct MobileUpdateSheet: View {
         }
     }
 
-    // MARK: - Content by State
+    private func render(force: Bool) {
+        let key = stateKey
+        if !force, key == lastStateKey, case let .downloading(_, progress, received, total, speed) = center.state {
+            let pct = Int((progress * 100).rounded())
+            activeProgress?.setProgress(Float(max(0, min(1, progress))), animated: true)
+            activePctLabel?.text = "\(pct)%"
+            activeBadgeLabel?.text = "\(pct)%"
+            activeBytesLabel?.text = "\(RXFormat.bytesString(Double(received))) / \(RXFormat.bytesString(Double(total)))"
+            activeSpeedLabel?.text = speed > 0 ? RXFormat.rateString(speed) : ""
+            return
+        }
+        lastStateKey = key
+        activeProgress = nil
+        activePctLabel = nil
+        activeBadgeLabel = nil
+        activeBytesLabel = nil
+        activeSpeedLabel = nil
 
-    @ViewBuilder
-    private var content: some View {
+        contentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        dockStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
         switch center.state {
         case .idle:
-            centeredHeroState(
-                badge: .symbol("arrow.down", .rxAccent),
-                haloColor: .rxAccent,
-                title: "Software Update",
-                subtitle: "Check GitHub Releases for new unsigned iOS IPA builds.",
-                metaPill: String(localized: "Current version \(MobileUpdateCenter.currentVersion)")
-            )
+            contentStack.addArrangedSubview(makeHero(spinner: false, symbol: "arrow.down", tint: RXNativeColor.accent, title: String(localized: "Software Update"), subtitle: String(localized: "Check GitHub Releases for new unsigned iOS IPA builds."), metaPill: String(localized: "Current version \(MobileUpdateCenter.currentVersion)")))
+            dockStack.addArrangedSubview(makeLinkButton(String(localized: "View Releases on GitHub"), url: MobileUpdateCenter.releasesPageURL))
+            dockStack.addArrangedSubview(makeButtonRow([
+                makeBtn(String(localized: "Check Again"), prominent: false) { [weak self] in HapticsPreference.impact(); self?.center.checkNow(force: true) },
+                makeBtn(String(localized: "Done"), prominent: true) { [weak self] in self?.onClose() },
+            ]))
 
         case .checking:
-            centeredHeroState(
-                badge: .spinner,
-                haloColor: .rxAccent,
-                title: "Checking for Updates…",
-                subtitle: "Looking for the latest Tamio IPA release on GitHub.",
-                metaPill: String(localized: "Current version \(MobileUpdateCenter.currentVersion)")
-            )
+            contentStack.addArrangedSubview(makeHero(spinner: true, symbol: nil, tint: RXNativeColor.accent, title: String(localized: "Checking for Updates…"), subtitle: String(localized: "Looking for the latest Tamio IPA release on GitHub."), metaPill: String(localized: "Current version \(MobileUpdateCenter.currentVersion)")))
+            dockStack.addArrangedSubview(makeBtn(String(localized: "Cancel"), prominent: false) { [weak self] in self?.center.cancelActiveOperation(); self?.onClose() })
 
         case let .upToDate(latestRelease):
-            VStack(spacing: 16) {
-                centeredHeroState(
-                    badge: .symbol("checkmark", .green),
-                    haloColor: .green,
-                    title: "Tamio Is Up to Date",
-                    subtitle: "Tamio \(MobileUpdateCenter.currentVersion) is the latest available release.",
-                    metaPill: upToDateMetaPill
-                )
-
-                if let latestRelease {
-                    latestBuildDownloadCard(latestRelease)
+            let pill: String = {
+                if let last = center.lastUpdateCheck {
+                    return String(localized: "Version \(MobileUpdateCenter.currentVersion) · Checked \(RXFormat.relative(last))")
                 }
+                return String(localized: "Version \(MobileUpdateCenter.currentVersion)")
+            }()
+            contentStack.addArrangedSubview(makeHero(spinner: false, symbol: "checkmark", tint: .systemGreen, title: String(localized: "Tamio Is Up to Date"), subtitle: String(localized: "Tamio \(MobileUpdateCenter.currentVersion) is the latest available release."), metaPill: pill))
+            if let latestRelease {
+                contentStack.addArrangedSubview(makeLatestDownloadCard(latestRelease))
             }
+            dockStack.addArrangedSubview(makeLinkButton(String(localized: "View Releases on GitHub"), url: MobileUpdateCenter.releasesPageURL))
+            dockStack.addArrangedSubview(makeButtonRow([
+                makeBtn(String(localized: "Check Again"), prominent: false) { [weak self] in HapticsPreference.impact(); self?.center.checkNow(force: true) },
+                makeBtn(String(localized: "Done"), prominent: true) { [weak self] in self?.onClose() },
+            ]))
 
         case let .available(release):
-            releaseContent(release, badge: BadgeSpec(localized: "New Update", symbol: "sparkles", tint: .rxAccent)) {
-                EmptyView()
-            }
+            addReleaseCards(release, badgeText: String(localized: "New Update"), symbol: "sparkles", tint: RXNativeColor.accent, statusCard: nil)
+            dockStack.addArrangedSubview(makeBtn(String(localized: "Download IPA"), symbol: "arrow.down.circle.fill", prominent: true) { [weak self] in HapticsPreference.impact(); self?.center.downloadIPA(release) })
+            dockStack.addArrangedSubview(makePlainRow(left: String(localized: "Skip This Version"), right: String(localized: "Later"), onLeft: { [weak self] in self?.center.skipVersion(release.version) }, onRight: { [weak self] in self?.onClose() }))
 
         case let .downloading(release, progress, received, total, speed):
             let pct = Int((progress * 100).rounded())
-            releaseContent(release, badge: BadgeSpec(verbatim: "\(pct)%", symbol: "arrow.down", tint: .rxAccent)) {
-                progressCard(tint: .rxAccent, activeStep: 0, isReady: false) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Downloading \(release.assetName)")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Text(verbatim: "\(pct)%")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(Color.rxAccent)
-                                .contentTransition(.numericText())
-                        }
+            let pv = UIProgressView(progressViewStyle: .default)
+            pv.setProgress(Float(max(0, min(1, progress))), animated: false)
+            activeProgress = pv
 
-                        MobileUpdateProgressBar(progress: progress)
+            let lbl = UILabel()
+            lbl.text = String(localized: "Downloading \(release.assetName)")
+            lbl.font = .preferredFont(forTextStyle: .subheadline)
+            lbl.numberOfLines = 0
+            let pctLbl = UILabel()
+            pctLbl.text = "\(pct)%"
+            pctLbl.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+            pctLbl.textColor = RXNativeColor.accent
+            pctLbl.setContentHuggingPriority(.required, for: .horizontal)
+            activePctLabel = pctLbl
+            let top = UIStackView(arrangedSubviews: [lbl, pctLbl])
+            top.axis = .horizontal
+            top.spacing = 8
 
-                        HStack(spacing: 8) {
-                            Text(verbatim: "\(RXFormat.bytesString(Double(received))) / \(RXFormat.bytesString(Double(total)))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 8)
-                            if speed > 0 {
-                                Text(verbatim: RXFormat.rateString(speed))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-            }
+            let bLbl = UILabel()
+            bLbl.text = "\(RXFormat.bytesString(Double(received))) / \(RXFormat.bytesString(Double(total)))"
+            bLbl.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            bLbl.textColor = .secondaryLabel
+            activeBytesLabel = bLbl
+            let sLbl = UILabel()
+            sLbl.text = speed > 0 ? RXFormat.rateString(speed) : ""
+            sLbl.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            sLbl.textColor = .tertiaryLabel
+            sLbl.setContentHuggingPriority(.required, for: .horizontal)
+            activeSpeedLabel = sLbl
+            let bot = UIStackView(arrangedSubviews: [bLbl, sLbl])
+            bot.axis = .horizontal
+
+            addReleaseCards(release, badgeText: "\(pct)%", symbol: "arrow.down", tint: RXNativeColor.accent, statusCard: makeStatusCard(tint: RXNativeColor.accent, step: 0, ready: false, inner: [top, pv, bot]))
+            dockStack.addArrangedSubview(makeButtonRow([
+                makeBtn(String(localized: "Cancel"), prominent: false, destructive: true) { [weak self] in self?.center.cancelActiveOperation() },
+                makeBtn(String(localized: "Continue in Background"), prominent: false) { [weak self] in self?.onClose() },
+            ]))
 
         case let .verifying(release):
-            releaseContent(release, badge: BadgeSpec(localized: "Verifying", symbol: "checkmark.shield", tint: .rxAccent)) {
-                progressCard(tint: .rxAccent, activeStep: 1, isReady: false) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Verifying SHA-256 checksum…")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                        }
-                        MobileUpdateIndeterminateBar()
-                    }
-                }
-            }
+            let spin = UIActivityIndicatorView(style: .medium)
+            spin.startAnimating()
+            let lbl = UILabel()
+            lbl.text = String(localized: "Verifying SHA-256 checksum…")
+            lbl.font = .preferredFont(forTextStyle: .subheadline)
+            let row = UIStackView(arrangedSubviews: [spin, lbl])
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 10
+            addReleaseCards(release, badgeText: String(localized: "Verifying"), symbol: "checkmark.shield", tint: RXNativeColor.accent, statusCard: makeStatusCard(tint: RXNativeColor.accent, step: 1, ready: false, inner: [row]))
+            dockStack.addArrangedSubview(makeButtonRow([
+                makeBtn(String(localized: "Cancel"), prominent: false, destructive: true) { [weak self] in self?.center.cancelActiveOperation() },
+                makeBtn(String(localized: "Continue in Background"), prominent: false) { [weak self] in self?.onClose() },
+            ]))
 
         case let .readyToSave(release, ipaURL, verifiedSHA):
-            releaseContent(release, badge: BadgeSpec(localized: "Ready", symbol: "checkmark.circle.fill", tint: .green)) {
-                progressCard(tint: .green, activeStep: 2, isReady: true) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(.green)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("IPA Ready for Self-Signing")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(verbatim: ipaURL.lastPathComponent)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            if verifiedSHA {
-                                Label("SHA-256 Verified", systemImage: "checkmark.shield.fill")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.green)
-                            }
-                            if let size = fileSize(at: ipaURL) {
-                                Label(RXFormat.bytesString(Double(size)), systemImage: "internaldrive")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Text("Save to Files or share directly to AltStore, SideStore, Feather, LiveContainer, or TrollStore to sign and install.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            var inner: [UIView] = []
+            let headIcon = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+            headIcon.tintColor = .systemGreen
+            headIcon.contentMode = .scaleAspectFit
+            headIcon.setContentHuggingPriority(.required, for: .horizontal)
+            headIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let t = UILabel()
+            t.text = String(localized: "IPA Ready for Self-Signing")
+            t.font = .preferredFont(forTextStyle: .subheadline)
+            let fn = UILabel()
+            fn.text = ipaURL.lastPathComponent
+            fn.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            fn.textColor = .secondaryLabel
+            fn.numberOfLines = 0
+            let hCol = UIStackView(arrangedSubviews: [t, fn])
+            hCol.axis = .vertical
+            hCol.spacing = 2
+            let hRow = UIStackView(arrangedSubviews: [headIcon, hCol])
+            hRow.axis = .horizontal
+            hRow.alignment = .top
+            hRow.spacing = 10
+            inner.append(hRow)
+            var badges: [String] = []
+            if verifiedSHA { badges.append(String(localized: "SHA-256 Verified")) }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: ipaURL.path), let num = attrs[.size] as? NSNumber {
+                badges.append(RXFormat.bytesString(num.doubleValue))
             }
-
-        case let .failed(message):
-            VStack(spacing: 16) {
-                centeredHeroState(
-                    badge: .symbol("exclamationmark", .orange),
-                    haloColor: .orange,
-                    title: "Update Failed",
-                    subtitle: "Tamio could not complete the software update.",
-                    metaPill: nil
-                )
-
-                Text(verbatim: message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(
-                        Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
-                    )
+            if !badges.isEmpty {
+                let meta = UILabel()
+                meta.text = badges.joined(separator: " · ")
+                meta.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                meta.textColor = verifiedSHA ? .systemGreen : .secondaryLabel
+                inner.append(meta)
             }
-        }
-    }
+            let tip = UILabel()
+            tip.text = String(localized: "Save to Files or share directly to AltStore, SideStore, Feather, LiveContainer, or TrollStore to sign and install.")
+            tip.font = .preferredFont(forTextStyle: .footnote)
+            tip.textColor = .secondaryLabel
+            tip.numberOfLines = 0
+            inner.append(tip)
 
-    private var upToDateMetaPill: String {
-        if let last = center.lastUpdateCheck {
-            return String(localized: "Version \(MobileUpdateCenter.currentVersion) · Checked \(RXFormat.relative(last))")
-        }
-        return String(localized: "Version \(MobileUpdateCenter.currentVersion)")
-    }
+            addReleaseCards(release, badgeText: String(localized: "Ready"), symbol: "checkmark.circle.fill", tint: .systemGreen, statusCard: makeStatusCard(tint: .systemGreen, step: 2, ready: true, inner: inner))
 
-    private func fileSize(at url: URL) -> Int64? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let num = attrs[.size] as? NSNumber
-        else { return nil }
-        return num.int64Value
-    }
-
-    // MARK: - Release View Components
-
-    private struct BadgeSpec {
-        enum LabelText {
-            case localized(LocalizedStringKey)
-            case verbatim(String)
-        }
-
-        let text: LabelText
-        let symbol: String
-        let tint: Color
-
-        init(localized: LocalizedStringKey, symbol: String, tint: Color) {
-            text = .localized(localized)
-            self.symbol = symbol
-            self.tint = tint
-        }
-
-        init(verbatim: String, symbol: String, tint: Color) {
-            text = .verbatim(verbatim)
-            self.symbol = symbol
-            self.tint = tint
-        }
-    }
-
-    private func releaseContent(
-        _ release: MobileUpdateCenter.ReleaseInfo,
-        badge: BadgeSpec,
-        @ViewBuilder status: () -> some View
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            releaseHeroCard(release, badge: badge)
-
-            status()
-
-            if !release.notes.isEmpty {
-                releaseNotesCard(release)
-            }
-        }
-    }
-
-    private func releaseHeroCard(_ release: MobileUpdateCenter.ReleaseInfo, badge: BadgeSpec) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    badge.tint.opacity(colorScheme == .dark ? 0.28 : 0.15),
-                                    Color.clear,
-                                ],
-                                center: .center,
-                                startRadius: 8,
-                                endRadius: 38
-                            )
-                        )
-                        .frame(width: 72, height: 72)
-
-                    Image("TamioLogo")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 13.5, style: .continuous))
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.36 : 0.14), radius: 8, y: 3)
-                }
-                .frame(width: 60, height: 60)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: release.title)
-                            .font(.headline.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Spacer(minLength: 4)
-
-                        HStack(spacing: 4) {
-                            Image(systemName: badge.symbol)
-                                .font(.system(size: 10, weight: .semibold))
-                            Group {
-                                switch badge.text {
-                                case let .localized(key): Text(key)
-                                case let .verbatim(raw): Text(verbatim: raw)
-                                }
-                            }
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                        }
-                        .foregroundStyle(badge.tint)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule(style: .circular)
-                                .fill(badge.tint.opacity(colorScheme == .dark ? 0.22 : 0.12))
-                                .overlay(
-                                    Capsule(style: .circular)
-                                        .strokeBorder(badge.tint.opacity(0.28), lineWidth: 0.5)
-                                )
-                        )
-                        .fixedSize()
-                    }
-
-                    let targetLabel = release.version == MobileUpdateCenter.currentVersion
-                        ? release.tagName
-                        : "v\(release.version)"
-                    HStack(spacing: 4) {
-                        Text(verbatim: "v\(MobileUpdateCenter.currentVersion)")
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Color.rxAccent)
-                        Text(verbatim: targetLabel)
-                            .foregroundStyle(Color.rxAccent)
-                    }
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Color.rxAccentFill, in: Capsule(style: .circular))
-                }
-            }
-
-            Divider()
-                .opacity(colorScheme == .dark ? 0.5 : 0.4)
-
-            HStack(spacing: 14) {
-                if release.assetSize > 0 {
-                    metaChip(icon: "internaldrive", text: RXFormat.bytesString(Double(release.assetSize)))
-                }
-                if let date = release.publishedAt {
-                    metaChip(icon: "clock", text: RXFormat.relative(date))
-                }
-                if release.sha256 != nil {
-                    metaChip(icon: "checkmark.shield", text: "SHA-256")
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(16)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
-    }
-
-    private func metaChip(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.tertiary)
-            Text(verbatim: text)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .fixedSize()
-    }
-
-    private func progressCard(
-        tint: Color,
-        activeStep: Int,
-        isReady: Bool,
-        @ViewBuilder content: () -> some View
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MobileUpdateStepper(activeStep: activeStep, isReady: isReady)
-            Divider()
-                .opacity(colorScheme == .dark ? 0.45 : 0.35)
-            content()
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            tint.opacity(colorScheme == .dark ? 0.14 : 0.07),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(tint.opacity(colorScheme == .dark ? 0.32 : 0.24), lineWidth: 0.75)
-        )
-    }
-
-    private func releaseNotesCard(_ release: MobileUpdateCenter.ReleaseInfo) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "doc.plaintext")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text("Release Notes")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                }
-                Spacer()
-                Link(destination: release.htmlURL) {
-                    HStack(spacing: 3) {
-                        Text("View on GitHub")
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.rxAccent)
-                }
-            }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 11)
-
-            Divider()
-                .opacity(colorScheme == .dark ? 0.5 : 0.4)
-
-            MobileReleaseNotesView(markdown: release.notes)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(15)
-        }
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
-    }
-
-    private func latestBuildDownloadCard(_ release: MobileUpdateCenter.ReleaseInfo) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                AppleFeatureBadge(systemImage: "shippingbox.fill", tint: .rxAccent, size: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: release.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    HStack(spacing: 8) {
-                        if release.assetSize > 0 {
-                            Text(verbatim: RXFormat.bytesString(Double(release.assetSize)))
-                        }
-                        if let date = release.publishedAt {
-                            Text(verbatim: "· \(RXFormat.relative(date))")
-                        }
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            Button {
-                HapticsPreference.impact()
-                center.downloadIPA(release)
-            } label: {
-                Label("Download Latest IPA", systemImage: "arrow.down.circle")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 2)
-            }
-            .appleGlassButton()
-            .controlSize(.regular)
-        }
-        .padding(15)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
-        )
-    }
-
-    // MARK: - Centered Hero States
-
-    private enum HeroBadge {
-        case spinner
-        case symbol(String, Color)
-    }
-
-    private func centeredHeroState(
-        badge: HeroBadge,
-        haloColor: Color,
-        title: LocalizedStringKey,
-        subtitle: LocalizedStringKey,
-        metaPill: String?
-    ) -> some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .bottomTrailing) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    haloColor.opacity(colorScheme == .dark ? 0.30 : 0.16),
-                                    Color.clear,
-                                ],
-                                center: .center,
-                                startRadius: 10,
-                                endRadius: 52
-                            )
-                        )
-                        .frame(width: 108, height: 108)
-
-                    Image("TamioLogo")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 74, height: 74)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.16), radius: 10, y: 4)
-                }
-
-                Group {
-                    switch badge {
-                    case .spinner:
-                        Circle()
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                            .frame(width: 28, height: 28)
-                            .overlay(ProgressView().controlSize(.small))
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75))
-                            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-                    case let .symbol(name, color):
-                        Circle()
-                            .fill(color)
-                            .frame(width: 26, height: 26)
-                            .overlay(
-                                Image(systemName: name)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(.white)
-                            )
-                            .overlay(Circle().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 2.5))
-                            .shadow(color: color.opacity(0.35), radius: 4, y: 2)
-                    }
-                }
-                .offset(x: -10, y: -10)
-            }
-            .frame(width: 108, height: 96)
-
-            VStack(spacing: 6) {
-                Text(title)
-                    .font(.title3.bold())
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let metaPill {
-                Text(verbatim: metaPill)
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule(style: .circular)
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                            .overlay(
-                                Capsule(style: .circular)
-                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.75)
-                            )
-                    )
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-    }
-
-    // MARK: - Bottom Action Dock
-
-    private var bottomDock: some View {
-        VStack(spacing: 10) {
-            dockContent
-        }
-        .frame(maxWidth: 520)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 14)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Divider().opacity(0.45)
-        }
-    }
-
-    @ViewBuilder
-    private var dockContent: some View {
-        switch center.state {
-        case .checking:
-            Button {
-                center.cancelActiveOperation()
-                dismiss()
-            } label: {
-                Text("Cancel")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-            }
-            .appleGlassButton()
-            .controlSize(.large)
-
-        case .idle, .upToDate:
-            Link(destination: MobileUpdateCenter.releasesPageURL) {
-                HStack(spacing: 4) {
-                    Text("View Releases on GitHub")
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.semibold))
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Color.rxAccent)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    HapticsPreference.impact()
-                    center.checkNow(force: true)
-                } label: {
-                    Text("Check Again")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleGlassButton()
-                .controlSize(.large)
-
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Done")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleProminentButton()
-                .tint(Color.rxAccentSolid)
-                .controlSize(.large)
-            }
-
-        case let .available(release):
-            Button {
-                HapticsPreference.impact()
-                center.downloadIPA(release)
-            } label: {
-                Label("Download IPA", systemImage: "arrow.down.circle.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-            }
-            .appleProminentButton()
-            .tint(Color.rxAccentSolid)
-            .controlSize(.large)
-
-            HStack {
-                Button("Skip This Version") {
-                    center.skipVersion(release.version)
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Button("Later") {
-                    dismiss()
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Color.rxAccent)
-            }
-            .padding(.horizontal, 4)
-
-        case .downloading, .verifying:
-            HStack(spacing: 10) {
-                Button(role: .destructive) {
-                    center.cancelActiveOperation()
-                } label: {
-                    Text("Cancel")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleGlassButton()
-                .controlSize(.large)
-
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Continue in Background")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleGlassButton()
-                .controlSize(.large)
-            }
-
-        case let .readyToSave(release, ipaURL, _):
-            Button {
+            dockStack.addArrangedSubview(makeBtn(
+                savedConfirmation ? String(localized: "Saved — Save Another Copy…") : String(localized: "Save IPA to Files…"),
+                symbol: savedConfirmation ? "checkmark.circle.fill" : "folder.badge.plus",
+                prominent: true
+            ) { [weak self] in
                 HapticsPreference.impact()
                 MobileIPAExportCoordinator.shared.saveToFiles(url: ipaURL) { saved in
                     guard saved else { return }
-                    savedConfirmation = true
+                    self?.savedConfirmation = true
+                    self?.render(force: true)
                     let indicator = SPIndicatorView(title: String(localized: "IPA Saved to Files"), preset: .done)
                     indicator.presentWindow = UIWindow.shutUpKeyWindow
                     indicator.present(haptic: .success, completion: nil)
                 }
-            } label: {
-                Label(
-                    savedConfirmation ? "Saved — Save Another Copy…" : "Save IPA to Files…",
-                    systemImage: savedConfirmation ? "checkmark.circle.fill" : "folder.badge.plus"
-                )
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-            }
-            .appleProminentButton()
-            .tint(Color.rxAccentSolid)
-            .controlSize(.large)
-
-            Button {
+            })
+            dockStack.addArrangedSubview(makeBtn(String(localized: "Share / Open in Signer…"), symbol: "square.and.arrow.up", prominent: false) {
                 HapticsPreference.impact()
                 MobileIPAExportCoordinator.shared.shareIPA(url: ipaURL)
-            } label: {
-                Label("Share / Open in Signer…", systemImage: "square.and.arrow.up")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-            }
-            .appleGlassButton()
-            .controlSize(.large)
+            })
+            dockStack.addArrangedSubview(makePlainRow(left: String(localized: "Re-download IPA"), right: String(localized: "Done"), onLeft: { [weak self] in
+                self?.center.deleteCachedIPA(for: release)
+                self?.center.downloadIPA(release)
+            }, onRight: { [weak self] in self?.onClose() }))
 
-            HStack {
-                Button("Re-download IPA") {
-                    center.deleteCachedIPA(for: release)
-                    center.downloadIPA(release)
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Button("Done") {
-                    dismiss()
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.rxAccent)
-            }
-            .padding(.horizontal, 4)
-
-        case .failed:
-            Link(destination: MobileUpdateCenter.releasesPageURL) {
-                HStack(spacing: 4) {
-                    Text("Open Releases Page")
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.semibold))
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Color.rxAccent)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    dismiss()
-                } label: {
-                    Text("Close")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleGlassButton()
-                .controlSize(.large)
-
-                Button {
-                    HapticsPreference.impact()
-                    center.checkNow(force: true)
-                } label: {
-                    Text("Retry")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                }
-                .appleProminentButton()
-                .tint(Color.rxAccentSolid)
-                .controlSize(.large)
-            }
+        case let .failed(message):
+            contentStack.addArrangedSubview(makeHero(spinner: false, symbol: "exclamationmark", tint: .systemOrange, title: String(localized: "Update Failed"), subtitle: String(localized: "Tamio could not complete the software update."), metaPill: nil))
+            let card = UIView()
+            card.backgroundColor = .secondarySystemGroupedBackground
+            card.layer.cornerRadius = 14
+            let tv = UITextView()
+            tv.text = message
+            tv.font = .preferredFont(forTextStyle: .footnote)
+            tv.textColor = .secondaryLabel
+            tv.backgroundColor = .clear
+            tv.isEditable = false
+            tv.isSelectable = true
+            tv.isScrollEnabled = false
+            tv.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(tv)
+            NSLayoutConstraint.activate([
+                tv.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+                tv.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+                tv.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+                tv.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
+            ])
+            contentStack.addArrangedSubview(card)
+            dockStack.addArrangedSubview(makeLinkButton(String(localized: "Open Releases Page"), url: MobileUpdateCenter.releasesPageURL))
+            dockStack.addArrangedSubview(makeButtonRow([
+                makeBtn(String(localized: "Close"), prominent: false) { [weak self] in self?.onClose() },
+                makeBtn(String(localized: "Retry"), prominent: true) { [weak self] in HapticsPreference.impact(); self?.center.checkNow(force: true) },
+            ]))
         }
     }
-}
 
-// MARK: - Stepper & Progress Bars
+    private func addReleaseCards(_ release: MobileUpdateCenter.ReleaseInfo, badgeText: String, symbol: String, tint: UIColor, statusCard: UIView?) {
+        let hero = UIView()
+        hero.backgroundColor = .secondarySystemGroupedBackground
+        hero.layer.cornerRadius = 18
+        hero.layer.cornerCurve = .continuous
+        let logo = UIImageView(image: UIImage(named: "TamioLogo"))
+        logo.contentMode = .scaleAspectFit
+        logo.layer.cornerRadius = 13.5
+        logo.clipsToBounds = true
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([logo.widthAnchor.constraint(equalToConstant: 56), logo.heightAnchor.constraint(equalToConstant: 56)])
 
-private struct MobileUpdateStepper: View {
-    let activeStep: Int
-    let isReady: Bool
+        let t = UILabel()
+        t.text = release.title
+        t.font = .preferredFont(forTextStyle: .headline)
+        t.numberOfLines = 0
+        let bLbl = UILabel()
+        bLbl.text = "  \(badgeText)  "
+        bLbl.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        bLbl.textColor = tint
+        bLbl.backgroundColor = tint.withAlphaComponent(0.14)
+        bLbl.layer.cornerRadius = 10
+        bLbl.clipsToBounds = true
+        bLbl.setContentHuggingPriority(.required, for: .horizontal)
+        activeBadgeLabel = bLbl
+        let top = UIStackView(arrangedSubviews: [t, bLbl])
+        top.axis = .horizontal
+        top.alignment = .top
+        top.spacing = 8
 
-    private let steps: [LocalizedStringKey] = [
-        "Download",
-        "Verify",
-        "Save IPA",
-    ]
+        let target = release.version == MobileUpdateCenter.currentVersion ? release.tagName : "v\(release.version)"
+        let ver = UILabel()
+        ver.text = " v\(MobileUpdateCenter.currentVersion) → \(target) "
+        ver.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        ver.textColor = RXNativeColor.accent
+        let col = UIStackView(arrangedSubviews: [top, ver])
+        col.axis = .vertical
+        col.alignment = .leading
+        col.spacing = 6
+        let hRow = UIStackView(arrangedSubviews: [logo, col])
+        hRow.axis = .horizontal
+        hRow.alignment = .center
+        hRow.spacing = 14
 
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(steps.indices, id: \.self) { index in
-                if index > 0 {
-                    let color: Color = {
-                        if index <= activeStep {
-                            return isReady ? Color.green.opacity(0.45) : Color.rxAccent.opacity(0.45)
-                        }
-                        return Color.primary.opacity(0.12)
-                    }()
-                    Capsule(style: .circular)
-                        .fill(color)
-                        .frame(height: 1.5)
-                        .frame(maxWidth: .infinity)
-                }
+        var metaParts: [String] = []
+        if release.assetSize > 0 { metaParts.append(RXFormat.bytesString(Double(release.assetSize))) }
+        if let date = release.publishedAt { metaParts.append(RXFormat.relative(date)) }
+        if release.sha256 != nil { metaParts.append("SHA-256") }
 
-                let isDone = index < activeStep
-                let isCurrent = index == activeStep
-                let currentTint: Color = isReady ? .green : .rxAccent
-
-                HStack(spacing: 4) {
-                    if isDone {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                    } else if isCurrent {
-                        Circle()
-                            .fill(currentTint)
-                            .frame(width: 8, height: 8)
-                            .padding(2)
-                            .background(currentTint.opacity(0.18), in: Circle())
-                    } else {
-                        Circle()
-                            .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1.25)
-                            .frame(width: 10, height: 10)
-                            .padding(1)
-                    }
-
-                    Text(steps[index])
-                        .font(.caption.weight(isCurrent || isDone ? .semibold : .medium))
-                        .foregroundStyle(isCurrent ? Color.primary : (isDone ? Color.green : Color.secondary))
-                        .fixedSize()
-                }
-            }
+        let hStack = UIStackView(arrangedSubviews: [hRow])
+        hStack.axis = .vertical
+        hStack.spacing = 10
+        if !metaParts.isEmpty {
+            let meta = UILabel()
+            meta.text = metaParts.joined(separator: " · ")
+            meta.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            meta.textColor = .secondaryLabel
+            hStack.addArrangedSubview(meta)
         }
-    }
-}
-
-private struct MobileUpdateProgressBar: View {
-    let progress: Double
-
-    var body: some View {
-        GeometryReader { proxy in
-            let clamped = max(0, min(1, progress))
-            ZStack(alignment: .leading) {
-                Capsule(style: .circular)
-                    .fill(Color.primary.opacity(0.10))
-                Capsule(style: .circular)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.rxAccentSolid, Color.rxAccent],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: max(clamped > 0 ? 6 : 0, proxy.size.width * clamped))
-                    .animation(.easeOut(duration: 0.16), value: clamped)
-            }
-        }
-        .frame(height: 7)
-    }
-}
-
-private struct MobileUpdateIndeterminateBar: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var travel = false
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let barWidth = max(56, width * 0.34)
-            ZStack(alignment: .leading) {
-                Capsule(style: .circular)
-                    .fill(Color.primary.opacity(0.10))
-                Capsule(style: .circular)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.rxAccent.opacity(0.4), Color.rxAccentSolid, Color.rxAccent.opacity(0.4)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: barWidth)
-                    .offset(x: travel ? (width - barWidth) : 0)
-            }
-        }
-        .frame(height: 5)
-        .clipShape(Capsule(style: .circular))
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
-                travel = true
-            }
-        }
-    }
-}
-
-// MARK: - Native Release Notes Markdown Renderer
-
-private struct MobileReleaseNotesView: View {
-    let markdown: String
-
-    private var blocks: [MobileReleaseNotesBlock] {
-        MobileReleaseNotesParser.parse(markdown)
+        hStack.translatesAutoresizingMaskIntoConstraints = false
+        hero.addSubview(hStack)
+        NSLayoutConstraint.activate([
+            hStack.leadingAnchor.constraint(equalTo: hero.leadingAnchor, constant: 16),
+            hStack.trailingAnchor.constraint(equalTo: hero.trailingAnchor, constant: -16),
+            hStack.topAnchor.constraint(equalTo: hero.topAnchor, constant: 16),
+            hStack.bottomAnchor.constraint(equalTo: hero.bottomAnchor, constant: -16),
+        ])
+        contentStack.addArrangedSubview(hero)
+        if let statusCard { contentStack.addArrangedSubview(statusCard) }
+        if !release.notes.isEmpty { contentStack.addArrangedSubview(makeNotesCard(release)) }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                switch block {
-                case let .heading(level, text):
-                    Text(styledInline(text))
-                        .font(level <= 2 ? .subheadline.weight(.semibold) : .footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.top, index == 0 ? 0 : 6)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                case .divider:
-                    Divider()
-                        .padding(.vertical, 4)
-
-                case let .bullet(indent, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle()
-                            .fill(indent == 0 ? Color.rxAccent.opacity(0.8) : Color.secondary.opacity(0.6))
-                            .frame(width: indent == 0 ? 5 : 3.5, height: indent == 0 ? 5 : 3.5)
-                            .offset(y: -2)
-                        Text(styledBullet(text))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.leading, CGFloat(indent) * 14)
-
-                case let .numbered(number, text):
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(verbatim: "\(number).")
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                        Text(styledInline(text))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                case let .codeBlock(code):
-                    CodeBlock(code)
-
-                case let .paragraph(text):
-                    Text(styledInline(text))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+    private func makeStatusCard(tint: UIColor, step: Int, ready: Bool, inner: [UIView]) -> UIView {
+        let card = UIView()
+        card.backgroundColor = tint.withAlphaComponent(0.09)
+        card.layer.cornerRadius = 16
+        card.layer.borderWidth = 0.75
+        card.layer.borderColor = tint.withAlphaComponent(0.28).cgColor
+        let titles = [String(localized: "Download"), String(localized: "Verify"), String(localized: "Save IPA")]
+        let sRow = UIStackView()
+        sRow.axis = .horizontal
+        sRow.distribution = .equalSpacing
+        for (i, label) in titles.enumerated() {
+            let isDone = i < step
+            let isCur = i == step
+            let l = UILabel()
+            l.text = isDone ? "✓ \(label)" : (isCur ? "● \(label)" : "○ \(label)")
+            l.font = .systemFont(ofSize: 12, weight: isDone || isCur ? .semibold : .medium)
+            l.textColor = isDone ? .systemGreen : (isCur ? (ready ? .systemGreen : .label) : .secondaryLabel)
+            sRow.addArrangedSubview(l)
         }
-        .textSelection(.enabled)
+        let stack = UIStackView(arrangedSubviews: [sRow] + inner)
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 15),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -15),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+        ])
+        return card
     }
 
-    private func styledBullet(_ raw: String) -> AttributedString {
-        if let colonRange = raw.range(of: ": "),
-           colonRange.lowerBound > raw.startIndex
-        {
-            let prefix = String(raw[..<colonRange.lowerBound])
-            let body = String(raw[colonRange.upperBound...])
-            if let tint = conventionalCommitTint(for: prefix) {
-                var head = AttributedString("\(prefix): ")
-                head.font = .system(size: 12.5, weight: .semibold, design: .monospaced)
-                head.foregroundColor = tint
-                return head + styledInline(body)
-            }
-        }
-        return styledInline(raw)
+    private func makeNotesCard(_ release: MobileUpdateCenter.ReleaseInfo) -> UIView {
+        let card = UIView()
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 16
+        let hdr = UILabel()
+        hdr.text = String(localized: "Release Notes").uppercased()
+        hdr.font = .systemFont(ofSize: 12, weight: .semibold)
+        hdr.textColor = .secondaryLabel
+        let link = makeLinkButton(String(localized: "View on GitHub"), url: release.htmlURL)
+        link.setContentHuggingPriority(.required, for: .horizontal)
+        let top = UIStackView(arrangedSubviews: [hdr, link])
+        top.axis = .horizontal
+        top.alignment = .center
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.attributedText = renderNotesAttributed(release.notes)
+        let sep = UIView()
+        sep.backgroundColor = .separator
+        sep.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        let stack = UIStackView(arrangedSubviews: [top, sep, tv])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 15),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -15),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+        ])
+        return card
     }
 
-    private func conventionalCommitTint(for prefix: String) -> Color? {
-        let base: String = {
-            if let paren = prefix.firstIndex(of: "("), prefix.hasSuffix(")") {
-                return String(prefix[..<paren])
+    private func makeLatestDownloadCard(_ release: MobileUpdateCenter.ReleaseInfo) -> UIView {
+        let card = UIView()
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 16
+        let t = UILabel()
+        t.text = release.title
+        t.font = .preferredFont(forTextStyle: .subheadline)
+        var parts: [String] = []
+        if release.assetSize > 0 { parts.append(RXFormat.bytesString(Double(release.assetSize))) }
+        if let d = release.publishedAt { parts.append(RXFormat.relative(d)) }
+        let s = UILabel()
+        s.text = parts.joined(separator: " · ")
+        s.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        s.textColor = .secondaryLabel
+        let btn = makeBtn(String(localized: "Download Latest IPA"), symbol: "arrow.down.circle", prominent: false) { [weak self] in
+            HapticsPreference.impact()
+            self?.center.downloadIPA(release)
+        }
+        let stack = UIStackView(arrangedSubviews: [t, s, btn])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 15),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -15),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private func makeHero(spinner: Bool, symbol: String?, tint: UIColor, title: String, subtitle: String, metaPill: String?) -> UIView {
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 24, left: 12, bottom: 16, right: 12)
+        let logo = UIImageView(image: UIImage(named: "TamioLogo"))
+        logo.contentMode = .scaleAspectFit
+        logo.layer.cornerRadius = 18
+        logo.clipsToBounds = true
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([logo.widthAnchor.constraint(equalToConstant: 74), logo.heightAnchor.constraint(equalToConstant: 74)])
+        let badgeHost = UIView()
+        badgeHost.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([badgeHost.widthAnchor.constraint(equalToConstant: 88), badgeHost.heightAnchor.constraint(equalToConstant: 84)])
+        badgeHost.addSubview(logo)
+        NSLayoutConstraint.activate([logo.centerXAnchor.constraint(equalTo: badgeHost.centerXAnchor), logo.centerYAnchor.constraint(equalTo: badgeHost.centerYAnchor)])
+        let badge = UIView()
+        badge.layer.cornerRadius = 13
+        badge.layer.borderWidth = 2.5
+        badge.layer.borderColor = UIColor.systemGroupedBackground.cgColor
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badgeHost.addSubview(badge)
+        NSLayoutConstraint.activate([badge.widthAnchor.constraint(equalToConstant: 26), badge.heightAnchor.constraint(equalToConstant: 26), badge.trailingAnchor.constraint(equalTo: badgeHost.trailingAnchor), badge.bottomAnchor.constraint(equalTo: badgeHost.bottomAnchor)])
+        if spinner {
+            badge.backgroundColor = .secondarySystemGroupedBackground
+            let sp = UIActivityIndicatorView(style: .medium)
+            sp.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+            sp.startAnimating()
+            sp.translatesAutoresizingMaskIntoConstraints = false
+            badge.addSubview(sp)
+            NSLayoutConstraint.activate([sp.centerXAnchor.constraint(equalTo: badge.centerXAnchor), sp.centerYAnchor.constraint(equalTo: badge.centerYAnchor)])
+        } else if let symbol {
+            badge.backgroundColor = tint
+            let img = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)))
+            img.tintColor = .white
+            img.translatesAutoresizingMaskIntoConstraints = false
+            badge.addSubview(img)
+            NSLayoutConstraint.activate([img.centerXAnchor.constraint(equalTo: badge.centerXAnchor), img.centerYAnchor.constraint(equalTo: badge.centerYAnchor)])
+        }
+        let t = UILabel()
+        t.text = title
+        t.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: 20, weight: .bold))
+        t.textAlignment = .center
+        t.numberOfLines = 0
+        let s = UILabel()
+        s.text = subtitle
+        s.font = .preferredFont(forTextStyle: .subheadline)
+        s.textColor = .secondaryLabel
+        s.textAlignment = .center
+        s.numberOfLines = 0
+        stack.addArrangedSubview(badgeHost)
+        stack.addArrangedSubview(t)
+        stack.addArrangedSubview(s)
+        if let metaPill {
+            let p = UILabel()
+            p.text = "   \(metaPill)   "
+            p.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            p.textColor = .secondaryLabel
+            p.backgroundColor = .secondarySystemGroupedBackground
+            p.layer.cornerRadius = 12
+            p.clipsToBounds = true
+            p.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+            stack.addArrangedSubview(p)
+        }
+        return stack
+    }
+
+    private func renderNotesAttributed(_ markdown: String) -> NSAttributedString {
+        let blocks = MobileReleaseNotesParser.parse(markdown)
+        let out = NSMutableAttributedString()
+        for (idx, block) in blocks.enumerated() {
+            if idx > 0 { out.append(NSAttributedString(string: "\n")) }
+            switch block {
+            case let .heading(level, text):
+                out.append(NSAttributedString(string: text + "\n", attributes: [
+                    .font: UIFont.systemFont(ofSize: level <= 2 ? 15 : 13.5, weight: .semibold),
+                    .foregroundColor: UIColor.label,
+                ]))
+            case .divider:
+                out.append(NSAttributedString(string: "────────────────\n", attributes: [.foregroundColor: UIColor.separator]))
+            case let .bullet(indent, text):
+                let pad = String(repeating: "  ", count: indent)
+                out.append(NSAttributedString(string: "\(pad)• \(text)\n", attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .footnote),
+                    .foregroundColor: UIColor.secondaryLabel,
+                ]))
+            case let .numbered(number, text):
+                out.append(NSAttributedString(string: "\(number). \(text)\n", attributes: [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: UIColor.secondaryLabel,
+                ]))
+            case let .codeBlock(code):
+                out.append(NSAttributedString(string: code + "\n", attributes: [
+                    .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                    .foregroundColor: UIColor.label,
+                    .backgroundColor: UIColor.label.withAlphaComponent(0.06),
+                ]))
+            case let .paragraph(text):
+                out.append(NSAttributedString(string: text + "\n", attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .footnote),
+                    .foregroundColor: UIColor.secondaryLabel,
+                ]))
             }
-            return prefix
+        }
+        return out
+    }
+
+    private func makeBtn(_ title: String, symbol: String? = nil, prominent: Bool, destructive: Bool = false, action: @escaping () -> Void) -> UIButton {
+        let btn = UIButton(type: .system)
+        var cfg: UIButton.Configuration = {
+            if #available(iOS 26.0, *) { return prominent ? .prominentGlass() : .glass() }
+            return prominent ? .filled() : .tinted()
         }()
-        let cleaned = base.hasSuffix("!") ? String(base.dropLast()) : base
-        switch cleaned {
-        case "feat": return .rxAccent
-        case "fix": return .orange
-        case "perf": return .green
-        case "refactor", "ci", "chore", "docs", "style", "test", "build": return .primary
-        default: return nil
-        }
+        cfg.title = title
+        if let symbol { cfg.image = UIImage(systemName: symbol); cfg.imagePadding = 6 }
+        cfg.cornerStyle = .capsule
+        cfg.buttonSize = .large
+        if prominent { cfg.baseBackgroundColor = RXNativeColor.accentSolid }
+        if destructive { cfg.baseForegroundColor = .systemRed }
+        btn.configuration = cfg
+        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return btn
     }
 
-    private func styledInline(_ raw: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace
-        )
-        guard var attributed = try? AttributedString(markdown: raw, options: options) else {
-            return AttributedString(raw)
-        }
-        for run in attributed.runs {
-            let range = run.range
-            if let intent = run.inlinePresentationIntent {
-                if intent.contains(.code) {
-                    attributed[range].font = .system(size: 12, weight: .medium, design: .monospaced)
-                    attributed[range].foregroundColor = .primary
-                    attributed[range].backgroundColor = Color.primary.opacity(0.08)
-                } else if intent.contains(.stronglyEmphasized) {
-                    attributed[range].foregroundColor = .primary
-                }
-            }
-            if run.link != nil {
-                attributed[range].foregroundColor = .rxAccent
-            }
-        }
-        return attributed
+    private func makeButtonRow(_ buttons: [UIButton]) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: buttons)
+        row.axis = .horizontal
+        row.distribution = .fillEqually
+        row.spacing = 10
+        return row
     }
+
+    private func makePlainRow(left: String, right: String, onLeft: @escaping () -> Void, onRight: @escaping () -> Void) -> UIStackView {
+        let l = UIButton(type: .system)
+        l.setTitle(left, for: .normal)
+        l.setTitleColor(.secondaryLabel, for: .normal)
+        l.addAction(UIAction { _ in onLeft() }, for: .touchUpInside)
+        let r = UIButton(type: .system)
+        r.setTitle(right, for: .normal)
+        r.setTitleColor(RXNativeColor.accent, for: .normal)
+        r.addAction(UIAction { _ in onRight() }, for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [l, UIView(), r])
+        row.axis = .horizontal
+        return row
+    }
+
+    private func makeLinkButton(_ title: String, url: URL) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.setTitle("\(title) ↗", for: .normal)
+        btn.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+        btn.setTitleColor(RXNativeColor.accent, for: .normal)
+        btn.addAction(UIAction { _ in UIApplication.shared.open(url) }, for: .touchUpInside)
+        return btn
+    }
+
+    @objc private func onCloseTapped() { onClose() }
 }
 
 private enum MobileReleaseNotesBlock: Sendable {

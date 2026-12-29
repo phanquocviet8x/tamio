@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 #if os(macOS)
     import AppKit
+#elseif targetEnvironment(macCatalyst)
+    import UIKit
 #endif
 
 /// An entirely in-memory playground. No Process, FileManager or SSH backend is used.
@@ -225,8 +227,6 @@ final class ConfigSandbox: ObservableObject {
         }
     }
 #elseif targetEnvironment(macCatalyst)
-    import UIKit
-
     /// The prompt's input line: Return runs, ↑/↓ walk history, Tab completes,
     /// Esc cancels, ⌃L clears.
     struct ConfigCommandInput: UIViewRepresentable {

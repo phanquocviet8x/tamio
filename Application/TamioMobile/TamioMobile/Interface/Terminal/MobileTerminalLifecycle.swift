@@ -13,6 +13,7 @@
 import Foundation
 import Network
 import TamioAssistant
+import TamioTerminal
 import UIKit
 
 enum MobileTerminalPreferences {
@@ -97,7 +98,10 @@ enum BackgroundGraceController {
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { beginIfNeeded() }
+                MainActor.assumeIsolated {
+                    TerminalFontPreference.flushPendingSave()
+                    beginIfNeeded()
+                }
             },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { end() }

@@ -847,80 +847,151 @@ private struct MacAssistantCanvasBody: View {
     }
 }
 
-// MARK: - Isolated Live SSH Strip (Main Assistant Dock)
+// MARK: - Isolated Live SSH Strip (Pure AppKit)
 
 private struct MacAssistantLiveSSHStrip: View {
     let session: ConversationSession
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var pulse = false
 
     var body: some View {
         let activeOp = session.approvalGate.hasPendingRequest ? nil : session.activeSSHOperation
-        Group {
-            if let op = activeOp {
-                HStack(alignment: .top, spacing: 9) {
-                    ZStack {
-                        if !reduceMotion, scenePhase == .active {
-                            Circle()
-                                .fill(Color.rxAccent.opacity(0.28))
-                                .frame(width: 14, height: 14)
-                                .scaleEffect(pulse ? 1.35 : 0.85)
-                                .opacity(pulse ? 0.15 : 0.85)
-                                .onAppear {
-                                    withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                                        pulse = true
-                                    }
-                                }
-                                .onDisappear { pulse = false }
-                        }
-                        Circle()
-                            .fill(Color.rxAccent)
-                            .frame(width: 7, height: 7)
-                    }
-                    .frame(width: 14, height: 14)
-                    .padding(.top, 1)
-
-                    Text("Running on SSH")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.rxAccent)
-                        .fixedSize()
-                        .padding(.top, 1)
-
-                    if let host = op.hosts.first {
-                        Text(op.hosts.count > 1 ? "\(host) +\(op.hosts.count - 1)" : host)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.rxInkSecondary)
-                            .fixedSize()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                    }
-
-                    if let cmd = op.command, !cmd.isEmpty {
-                        AssistantBoundedScrollView(maxHeight: 48, showsIndicators: false) {
-                            Text("$ \(cmd)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.rxInk)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .help("$ \(cmd)")
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(RXCardBackground(radius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.rxAccent.opacity(0.28), lineWidth: 0.75)
-                )
+        if let op = activeOp {
+            MacAssistantLiveSSHStripBridge(hosts: op.hosts, command: op.command)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: activeOp?.id)
+    }
+}
+
+private struct MacAssistantLiveSSHStripBridge: NSViewRepresentable {
+    let hosts: [String]
+    let command: String?
+
+    func makeNSView(context _: Context) -> MacAssistantLiveSSHStripNSView {
+        MacAssistantLiveSSHStripNSView()
+    }
+
+    func updateNSView(_ nsView: MacAssistantLiveSSHStripNSView, context _: Context) {
+        nsView.configure(hosts: hosts, command: command)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacAssistantLiveSSHStripNSView, context _: Context) -> CGSize? {
+        let raw = proposal.width ?? 480
+        guard raw.isFinite, raw > 0 else { return nil }
+        let w = max(240, raw)
+        nsView.frame = NSRect(x: 0, y: 0, width: w, height: 60)
+        let h = nsView.fittingSize.height
+        return CGSize(width: w, height: min(84, max(32, h)))
+    }
+}
+
+@MainActor
+private final class MacAssistantLiveSSHStripNSView: NSView {
+    private let pulseRing = NSView()
+    private let dot = NSView()
+    private let hostBadge = NSView()
+    private let hostLabel = NSTextField(labelWithString: "")
+    private let cmdScroll = NSScrollView()
+    private let cmdLabel = NSTextField(wrappingLabelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = RXNativeColor.surface.cgColor
+        layer?.borderWidth = 0.75
+        layer?.borderColor = RXNativeColor.accent.withAlphaComponent(0.28).cgColor
+        setupUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        let dotWrap = NSView()
+        dotWrap.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotWrap.widthAnchor.constraint(equalToConstant: 14), dotWrap.heightAnchor.constraint(equalToConstant: 14)])
+        pulseRing.wantsLayer = true
+        pulseRing.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.28).cgColor
+        pulseRing.layer?.cornerRadius = 7
+        pulseRing.frame = NSRect(x: 0, y: 0, width: 14, height: 14)
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = RXNativeColor.accent.cgColor
+        dot.layer?.cornerRadius = 3.5
+        dot.frame = NSRect(x: 3.5, y: 3.5, width: 7, height: 7)
+        dotWrap.addSubview(pulseRing)
+        dotWrap.addSubview(dot)
+
+        let caption = NSTextField(labelWithString: String(localized: "Running on SSH"))
+        caption.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        caption.textColor = RXNativeColor.accent
+        caption.setContentHuggingPriority(.required, for: .horizontal)
+
+        hostBadge.wantsLayer = true
+        hostBadge.layer?.cornerRadius = 8
+        hostBadge.layer?.backgroundColor = RXNativeColor.ink.withAlphaComponent(0.06).cgColor
+        hostLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        hostLabel.textColor = RXNativeColor.inkSecondary
+        hostLabel.translatesAutoresizingMaskIntoConstraints = false
+        hostBadge.addSubview(hostLabel)
+        NSLayoutConstraint.activate([
+            hostLabel.leadingAnchor.constraint(equalTo: hostBadge.leadingAnchor, constant: 6),
+            hostLabel.trailingAnchor.constraint(equalTo: hostBadge.trailingAnchor, constant: -6),
+            hostLabel.topAnchor.constraint(equalTo: hostBadge.topAnchor, constant: 2),
+            hostLabel.bottomAnchor.constraint(equalTo: hostBadge.bottomAnchor, constant: -2),
+        ])
+
+        cmdLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        cmdLabel.textColor = RXNativeColor.ink
+        cmdLabel.isSelectable = true
+        cmdLabel.translatesAutoresizingMaskIntoConstraints = false
+        cmdScroll.drawsBackground = false
+        cmdScroll.borderType = .noBorder
+        cmdScroll.hasVerticalScroller = false
+        cmdScroll.documentView = cmdLabel
+        cmdScroll.translatesAutoresizingMaskIntoConstraints = false
+        cmdScroll.heightAnchor.constraint(lessThanOrEqualToConstant: 48).isActive = true
+
+        let row = NSStackView(views: [dotWrap, caption, hostBadge, cmdScroll, NSView()])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = 9
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+        ])
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pulseRing.layer?.removeAnimation(forKey: "pulse")
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 0.85
+        anim.toValue = 0.15
+        anim.duration = 0.95
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        pulseRing.layer?.add(anim, forKey: "pulse")
+    }
+
+    func configure(hosts: [String], command: String?) {
+        if let host = hosts.first {
+            hostBadge.isHidden = false
+            hostLabel.stringValue = hosts.count > 1 ? "\(host) +\(hosts.count - 1)" : host
+        } else {
+            hostBadge.isHidden = true
+        }
+        if let command, !command.isEmpty {
+            cmdScroll.isHidden = false
+            cmdLabel.stringValue = "$ \(command)"
+            toolTip = "$ \(command)"
+        } else {
+            cmdScroll.isHidden = true
+            toolTip = nil
+        }
     }
 }

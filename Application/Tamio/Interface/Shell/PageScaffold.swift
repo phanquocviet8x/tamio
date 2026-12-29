@@ -14,6 +14,7 @@ import TamioModule
 
 struct PageScaffold<Leading: View, Trailing: View, Header: View, Content: View>: View {
     let scrolls: Bool
+    let fullBleedContent: Bool
     let search: Binding<String>?
     let searchPrompt: LocalizedStringKey
     let primary: ToolbarAction?
@@ -25,6 +26,7 @@ struct PageScaffold<Leading: View, Trailing: View, Header: View, Content: View>:
 
     init(
         scrolls: Bool = true,
+        fullBleedContent: Bool = false,
         search: Binding<String>? = nil,
         searchPrompt: LocalizedStringKey = "Search",
         primary: ToolbarAction? = nil,
@@ -35,6 +37,7 @@ struct PageScaffold<Leading: View, Trailing: View, Header: View, Content: View>:
         @ViewBuilder content: () -> Content
     ) {
         self.scrolls = scrolls
+        self.fullBleedContent = fullBleedContent
         self.search = search
         self.searchPrompt = searchPrompt
         self.primary = primary
@@ -60,6 +63,16 @@ struct PageScaffold<Leading: View, Trailing: View, Header: View, Content: View>:
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transformEnvironment(\.rxOpenWidth) { $0 -= RX.Space.s6 * 2 }
                 }
+            } else if fullBleedContent {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                        .padding(.horizontal, RX.Space.s6)
+                    content
+                        .padding(.top, RX.Space.s5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .padding(.top, RX.Space.s3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     header
@@ -82,6 +95,7 @@ struct PageScaffold<Leading: View, Trailing: View, Header: View, Content: View>:
 extension PageScaffold where Header == EmptyView {
     init(
         scrolls: Bool = true,
+        fullBleedContent: Bool = false,
         search: Binding<String>? = nil,
         searchPrompt: LocalizedStringKey = "Search",
         primary: ToolbarAction? = nil,
@@ -90,7 +104,7 @@ extension PageScaffold where Header == EmptyView {
         @ViewBuilder trailing: () -> Trailing,
         @ViewBuilder content: () -> Content
     ) {
-        self.init(scrolls: scrolls, search: search, searchPrompt: searchPrompt, primary: primary, trailingMetrics: trailingMetrics, leading: leading, trailing: trailing, header: { EmptyView() }, content: content)
+        self.init(scrolls: scrolls, fullBleedContent: fullBleedContent, search: search, searchPrompt: searchPrompt, primary: primary, trailingMetrics: trailingMetrics, leading: leading, trailing: trailing, header: { EmptyView() }, content: content)
     }
 }
 

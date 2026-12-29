@@ -2,13 +2,13 @@
 //  SidebarView.swift
 //  Tamio (macOS)
 //
-//  Home · Manage · Sessions (one row per server with open sessions, and under
-//  it a row per terminal when it has several; the page's toolbar switches
-//  between its Terminal, Files and Monitor), with Settings
-//  pinned to the bottom-left corner. Drawn to the measurements of an AppKit
-//  source list, which UIKit's sidebar list does not share.
+//  Pure AppKit source-list sidebar matching AppKit's exact row heights,
+//  icon centres, rounded grey selection pill, mouse-down selection, and
+//  context menus, with zero SwiftUI row re-renders.
 //
 
+import AppKit
+import Combine
 import MachineStatusView
 import SwiftUI
 import TamioAssistant
@@ -16,173 +16,40 @@ import TamioDesign
 import TamioModule
 
 struct SidebarView: View {
-    @EnvironmentObject var store: TamioStore
-    @ObservedObject var router = AppRouter.shared
-    @ObservedObject var terminals = TerminalManager.shared
-    @ObservedObject var monitors = MonitorCenter.shared
-    @ObservedObject var transfers = FileTransferManager.shared
-    @ObservedObject var agentBridge = AgentBridge.shared
-
-    /// A place (Home, Servers…) or a server with open sessions. Selecting a
-    /// server shows the tool it showed last; the toolbar switcher changes tools.
-    enum Item: Hashable {
-        case place(Route)
-        case owner(SessionOwner)
-        /// One of a server's terminals, when it has several.
-        case terminal(UUID)
-    }
-
-    var selection: Binding<Item?> {
-        Binding(get: {
-            if case let .terminal(id) = router.route, let owner = router.owner(of: router.route),
-               router.terminals(of: owner).count > 1
-            {
-                return .terminal(id)
-            }
-            if router.route.isSession {
-                return router.owner(of: router.route).map(Item.owner)
-            }
-            return .place(router.route)
-        }, set: { item in
-            switch item {
-            case let .place(route): router.route = route
-            case let .owner(owner): router.show(owner)
-            case let .terminal(id): router.route = .terminal(id)
-            case nil: break
-            }
-        })
-    }
-
-    /// Changes whenever a session opens or closes; drives the row animation.
-    private var sessionIDs: [UUID] {
-        terminals.sessionContexts.map(\.id) + transfers.transfers.map(\.id) + monitors.sessions.map(\.id)
-    }
-
     var body: some View {
-        let metrics = SidebarMetrics.current
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                place(.home, "Home", icon: .home)
-                SidebarRow(isSelected: selection.wrappedValue == .place(.assistant)) {
-                    selection.wrappedValue = .place(.assistant)
-                } label: {
-                    HStack(spacing: 0) {
-                        SidebarLabel("Assistant", icon: .assistant)
-                        AssistantSidebarStatusIndicator()
-                    }
-                }
-                .accessibilityLabel(Text("Assistant"))
-                SidebarRow(isSelected: selection.wrappedValue == .place(.mcp)) {
-                    selection.wrappedValue = .place(.mcp)
-                } label: {
-                    HStack(spacing: 0) {
-                        SidebarLabel("MCP", icon: .mcp)
-                        Circle()
-                            .fill(agentBridge.isRunning ? Color.rxSuccess : Color.rxInkTertiary)
-                            .frame(width: 6, height: 6)
-                            .padding(.trailing, 10)
-                    }
-                }
-                .accessibilityLabel(Text("MCP"))
-
-                SidebarHeader("Manage")
-                place(.servers, "Servers", icon: .servers, badge: store.machineGroup.count)
-                place(.identities, "Identities", icon: .identities, badge: store.identityGroup.shared.count)
-                place(.snippets, "Snippets", icon: .snippets, badge: store.snippetGroup.count)
-                place(.portForward, "Port Forward", icon: .portForward, badge: store.portForwardGroup.count)
-
-                if !sessionIDs.isEmpty {
-                    SidebarHeader("Sessions")
-                    ForEach(router.openOwners, id: \.self) { owner in
-                        SidebarRow(isSelected: selection.wrappedValue == .owner(owner)) {
-                            selection.wrappedValue = .owner(owner)
-                        } label: {
-                            OwnerSidebarRow(owner: owner)
-                        }
-                        .accessibilityLabel(ownerTitle(owner))
-                        .transition(.opacity)
-                        // Several terminals: one row each, under the server.
-                        let terminals = router.terminals(of: owner)
-                        if terminals.count > 1 {
-                            ForEach(terminals) { context in
-                                SidebarRow(isSelected: selection.wrappedValue == .terminal(context.id)) {
-                                    selection.wrappedValue = .terminal(context.id)
-                                } label: {
-                                    TerminalSidebarRow(context: context)
-                                }
-                                .accessibilityLabel(context.sidebarTitle)
-                                .transition(.opacity)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, SidebarMetrics.inset)
-        }
-        .animation(.easeInOut(duration: 0.25), value: sessionIDs)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Settings stays pinned to the bottom-left corner, drawn exactly like
-            // the rows above; a new version's notice sits just over it.
-            VStack(alignment: .leading, spacing: RX.Space.s2) {
-                KeyNotice()
-                UpdateNotice()
-                place(.settings, "Settings", icon: .settings)
-                    .help(Text("Settings (⌘,)"))
-                    .frame(height: 48, alignment: .top)
-            }
-            .padding(.horizontal, SidebarMetrics.inset)
-        }
-        .environment(\.sidebarMetrics, metrics)
-        .pausesHitTestingWhileSidebarSlides()
-    }
-
-    /// A session row's name: the server's, or the Quick Connect command's.
-    private func ownerTitle(_ owner: SessionOwner) -> String {
-        switch owner {
-        case let .server(id): store.machineGroup[id].name
-        case let .command(id): terminals.sessionContexts.first { $0.id == id }?.displayName ?? String(localized: "Terminal")
-        }
-    }
-
-    private func place(_ route: Route, _ title: LocalizedStringKey, icon: SidebarIcon, badge: Int = 0) -> some View {
-        SidebarRow(isSelected: selection.wrappedValue == .place(route)) {
-            selection.wrappedValue = .place(route)
-        } label: {
-            SidebarLabel(title, icon: icon, badge: badge)
-        }
-        .accessibilityLabel(Text(title))
+        SidebarViewBridge()
     }
 }
 
-// MARK: - Rows
+private struct SidebarViewBridge: NSViewControllerRepresentable {
+    func makeNSViewController(context _: Context) -> SidebarViewController {
+        SidebarViewController()
+    }
 
-/// The sizes AppKit gives a source list, for each "Sidebar icon size" of System
-/// Settings. UIKit's sidebar list is taller and highlights the selection in the
-/// accent colour, so the rows are drawn here to the Mac's measurements.
+    func updateNSViewController(_: SidebarViewController, context _: Context) {}
+}
+
+// MARK: - Shared Types (preserved for callers)
+
 struct SidebarMetrics: Equatable {
     var rowHeight: CGFloat
     var fontSize: CGFloat
     var iconSize: CGFloat
-    /// From the leading edge of the row to the centre of its icon.
     var iconCenter: CGFloat
-    /// From the leading edge of the row to its title.
     var titleLeading: CGFloat
-    /// Where a row without an icon starts its text: the icons' leading edge.
     var nameLeading: CGFloat { iconCenter - iconSize / 2 }
 
-    /// Rows stop this far from the edges of the sidebar.
     static let inset: CGFloat = 10
 
     static let small = SidebarMetrics(rowHeight: 25, fontSize: 10, iconSize: 15, iconCenter: 18.5, titleLeading: 36)
     static let medium = SidebarMetrics(rowHeight: 32, fontSize: 13, iconSize: 17, iconCenter: 19.25, titleLeading: 36.5)
     static let large = SidebarMetrics(rowHeight: 40, fontSize: 15, iconSize: 19.5, iconCenter: 20.25, titleLeading: 38.5)
 
-    /// "Sidebar icon size" in System Settings › Appearance.
     static var current: SidebarMetrics {
         switch UserDefaults.standard.integer(forKey: "NSTableViewDefaultSizeMode") {
-        case 1: .small
-        case 3: .large
-        default: .medium
+        case 1: return .small
+        case 3: return .large
+        default: return .medium
         }
     }
 }
@@ -201,53 +68,12 @@ extension EnvironmentValues {
         set { self[SidebarMetricsKey.self] = newValue }
     }
 
-    /// Whether the sidebar row a view sits in is the selected one.
     var isSidebarRowSelected: Bool {
         get { self[SidebarSelectedKey.self] }
         set { self[SidebarSelectedKey.self] = newValue }
     }
 }
 
-/// One selectable row: the grey rounded highlight of a Mac source list, selected
-/// on mouse down like one.
-private struct SidebarRow<Label: View>: View {
-    let isSelected: Bool
-    let select: () -> Void
-    @ViewBuilder let label: Label
-    @Environment(\.sidebarMetrics) private var metrics
-
-    var body: some View {
-        label
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: metrics.rowHeight)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.155))
-                }
-            }
-            .contentShape(Rectangle())
-            .environment(\.isSidebarRowSelected, isSelected)
-            .onTapGesture(perform: select)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            // VoiceOver's press, which a tap gesture alone does not answer.
-            .accessibilityAction { select() }
-    }
-}
-
-private extension View {
-    /// The whole row as the hit area, so a context menu attached after this
-    /// opens from a right-click anywhere on the row, not only on its text.
-    func sidebarRowShape(_ metrics: SidebarMetrics) -> some View {
-        frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: metrics.rowHeight)
-            .contentShape(Rectangle())
-    }
-}
-
-/// The sidebar's icons, by the SF Symbol each stands for: drawn as Tamio's
-/// icons (Lucide's, in TamioDesign), like every other icon in the app.
 enum SidebarIcon: String {
     case home = "house"
     case assistant = "sparkles"
@@ -263,6 +89,15 @@ enum SidebarIcon: String {
 
     var image: Image { Image(rx: rawValue) }
 
+    @MainActor
+    func nsImage(size: CGFloat) -> NSImage? {
+        let base = RXIcon.appKitImage(rawValue) ?? NSImage(systemSymbolName: rawValue, accessibilityDescription: nil)
+        let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        let configured = base?.withSymbolConfiguration(cfg) ?? base
+        configured?.isTemplate = true
+        return configured
+    }
+
     init(_ tool: ServerTool) {
         switch tool {
         case .terminal: self = .terminal
@@ -272,114 +107,334 @@ enum SidebarIcon: String {
     }
 }
 
-/// Icon, title, and a count at the trailing edge. The icon is a step softer
-/// than the title, and full ink on the selected row.
-struct SidebarLabel<Title: View>: View {
-    let icon: SidebarIcon
-    let badge: Int
-    let title: Title
-    @Environment(\.sidebarMetrics) private var metrics
-    @Environment(\.isSidebarRowSelected) private var isSelected
+// MARK: - Pure AppKit Sidebar Controller
 
-    init(icon: SidebarIcon, badge: Int = 0, @ViewBuilder title: () -> Title) {
-        self.icon = icon
-        self.badge = badge
-        self.title = title()
+@MainActor
+private final class SidebarViewController: NSViewController {
+    private enum Selection: Equatable {
+        case place(Route)
+        case owner(SessionOwner)
+        case terminal(UUID)
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            icon.image
-                .font(.system(size: metrics.iconSize * 0.92))
-                .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.8))
-                .frame(width: metrics.iconCenter * 2)
-                .frame(width: metrics.titleLeading, alignment: .leading)
-            title
-                .font(.system(size: metrics.fontSize, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if badge > 0 {
-                Text("\(badge)")
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(Color.primary.opacity(isSelected ? 0.5 : 0.4))
-                    .padding(.trailing, 10)
+    private let store = TamioStore.shared
+    private let router = AppRouter.shared
+    private let terminals = TerminalManager.shared
+    private let monitors = MonitorCenter.shared
+    private let transfers = FileTransferManager.shared
+    private let agentBridge = AgentBridge.shared
+    private let updateCenter = UpdateCenter.shared
+    private let assistant = ServerAssistant.shared
+
+    private let scrollView = NSScrollView()
+    private let docView = FlippedDocumentView()
+    private let listStack = NSStackView()
+    private let bottomStack = NSStackView()
+    private let keyNoticeView = SidebarKeyNoticeView()
+    private let updateNoticeView = SidebarUpdateNoticeView()
+    private let settingsRowContainer = NSView()
+
+    private var cancellables = Set<AnyCancellable>()
+    private var assistantPulseTimer: Bool = false
+    private var rebuildScheduled = false
+    private var lastListSignature = ""
+
+    private var currentSelection: Selection? {
+        if case let .terminal(id) = router.route,
+           let owner = router.owner(of: router.route),
+           router.terminals(of: owner).count > 1
+        {
+            return .terminal(id)
+        }
+        if router.route.isSession {
+            return router.owner(of: router.route).map(Selection.owner)
+        }
+        return .place(router.route)
+    }
+
+    override func loadView() {
+        let root = SlideBlockingView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        listStack.orientation = .vertical
+        listStack.alignment = .leading
+        listStack.spacing = 0
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        docView.addSubview(listStack)
+        scrollView.documentView = docView
+
+        bottomStack.orientation = .vertical
+        bottomStack.alignment = .leading
+        bottomStack.spacing = RX.Space.s2
+        bottomStack.translatesAutoresizingMaskIntoConstraints = false
+
+        settingsRowContainer.translatesAutoresizingMaskIntoConstraints = false
+        settingsRowContainer.heightAnchor.constraint(equalToConstant: 48).isActive = true
+
+        bottomStack.addArrangedSubview(keyNoticeView)
+        bottomStack.addArrangedSubview(updateNoticeView)
+        bottomStack.addArrangedSubview(settingsRowContainer)
+
+        root.addSubview(scrollView)
+        root.addSubview(bottomStack)
+
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomStack.topAnchor, constant: -4),
+
+            docView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            docView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+            docView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            docView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+
+            listStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: SidebarMetrics.inset),
+            listStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -SidebarMetrics.inset),
+            listStack.topAnchor.constraint(equalTo: docView.topAnchor),
+            listStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -8),
+
+            bottomStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: SidebarMetrics.inset),
+            bottomStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -SidebarMetrics.inset),
+            bottomStack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            keyNoticeView.widthAnchor.constraint(equalTo: bottomStack.widthAnchor),
+            updateNoticeView.widthAnchor.constraint(equalTo: bottomStack.widthAnchor),
+            settingsRowContainer.widthAnchor.constraint(equalTo: bottomStack.widthAnchor),
+        ])
+
+        view = root
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        updateNoticeView.onTap = { [weak self] in
+            self?.updateCenter.checkNow()
+        }
+        bindObservers()
+        rebuild(force: true)
+    }
+
+    private func bindObservers() {
+        let publishers: [AnyPublisher<Void, Never>] = [
+            store.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            router.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            terminals.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            monitors.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            transfers.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            agentBridge.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            updateCenter.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(publishers)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.scheduleRebuild() }
+            .store(in: &cancellables)
+        observeAssistant()
+    }
+
+    private func observeAssistant() {
+        withObservationTracking {
+            _ = assistant.pendingApprovalConversationIDs.isEmpty
+            _ = assistant.executingConversationIDs.isEmpty
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.scheduleRebuild()
+                self.observeAssistant()
             }
         }
     }
-}
 
-extension SidebarLabel where Title == Text {
-    init(_ title: LocalizedStringKey, icon: SidebarIcon, badge: Int = 0) {
-        self.init(icon: icon, badge: badge) { Text(title) }
+    private func scheduleRebuild() {
+        guard !rebuildScheduled else { return }
+        rebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.rebuildScheduled = false
+            self.rebuild(force: false)
+        }
     }
-}
 
-/// Above Settings when the keychain refused the master key: the store is
-/// there but cannot be read or written until the key is handed over, which
-/// otherwise looks like an app with nothing in it.
-private struct KeyNotice: View {
-    var body: some View {
-        if !TamioStore.savesChanges {
-            HStack(alignment: .top, spacing: RX.Space.s2) {
-                Image(rx: "lock.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.rxDanger)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Servers can't be shown")
-                        .font(.rxBodyStrong)
-                        .foregroundStyle(.rxInk)
-                    Text("Tamio couldn't read its key from your keychain. Quit Tamio, open it again, and click Allow when asked.")
-                        .font(.rxHelp)
-                        .foregroundStyle(.rxInkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+    private func rebuild(force: Bool) {
+        let metrics = SidebarMetrics.current
+        let selection = currentSelection
+        let openOwners = router.openOwners
+        let hasApproval = !assistant.pendingApprovalConversationIDs.isEmpty
+        let isRunning = !assistant.executingConversationIDs.isEmpty
+        let mcpRunning = agentBridge.isRunning
+
+        keyNoticeView.isHidden = TamioStore.savesChanges
+        updateNoticeView.update(center: updateCenter)
+
+        let signature = [
+            "\(metrics.rowHeight)",
+            "\(selection.debugDescription)",
+            "\(store.machineGroup.count)",
+            "\(store.identityGroup.shared.count)",
+            "\(store.snippetGroup.count)",
+            "\(store.portForwardGroup.count)",
+            "\(store.machineRedacted)",
+            "\(mcpRunning)",
+            "\(hasApproval)",
+            "\(isRunning)",
+            openOwners.map { owner in
+                let routes = router.routes(of: owner).map { "\($0)" }.joined(separator: ",")
+                let terms = router.terminals(of: owner).map { "\($0.id)|\($0.closed)|\($0.sidebarTitle)" }.joined(separator: ",")
+                return "\(ownerTitle(owner)):\(routes):\(terms)"
+            }.joined(separator: ";"),
+        ].joined(separator: "|")
+
+        guard force || signature != lastListSignature else { return }
+        lastListSignature = signature
+
+        for sub in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        // Primary places
+        addPlace(.home, String(localized: "Home"), icon: .home, metrics: metrics, selected: selection == .place(.home))
+
+        let assistantTrailing: NSView? = {
+            if hasApproval {
+                let iv = NSImageView()
+                iv.image = NSImage(systemSymbolName: "checkmark.shield.fill", accessibilityDescription: nil)
+                iv.contentTintColor = .systemOrange
+                iv.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+                iv.toolTip = String(localized: "AI Assistant is waiting for approval")
+                return iv
+            } else if isRunning {
+                let dot = SidebarDotView(color: RXNativeColor.accent, size: 6, pulse: true)
+                dot.toolTip = String(localized: "AI Assistant is running")
+                return dot
+            }
+            return nil
+        }()
+        addPlace(.assistant, String(localized: "Assistant"), icon: .assistant, metrics: metrics, selected: selection == .place(.assistant), trailingView: assistantTrailing)
+
+        let mcpDot = SidebarDotView(color: mcpRunning ? RXNativeColor.success : RXNativeColor.inkTertiary, size: 6, pulse: false)
+        addPlace(.mcp, String(localized: "MCP"), icon: .mcp, metrics: metrics, selected: selection == .place(.mcp), trailingView: mcpDot)
+
+        // Manage
+        addHeader(String(localized: "Manage"))
+        addPlace(.servers, String(localized: "Servers"), icon: .servers, badge: store.machineGroup.count, metrics: metrics, selected: selection == .place(.servers))
+        addPlace(.identities, String(localized: "Identities"), icon: .identities, badge: store.identityGroup.shared.count, metrics: metrics, selected: selection == .place(.identities))
+        addPlace(.snippets, String(localized: "Snippets"), icon: .snippets, badge: store.snippetGroup.count, metrics: metrics, selected: selection == .place(.snippets))
+        addPlace(.portForward, String(localized: "Port Forward"), icon: .portForward, badge: store.portForwardGroup.count, metrics: metrics, selected: selection == .place(.portForward))
+
+        // Sessions
+        if !openOwners.isEmpty {
+            addHeader(String(localized: "Sessions"))
+            for owner in openOwners {
+                addOwnerRow(owner, metrics: metrics, selected: selection == .owner(owner))
+                let ownerTerminals = router.terminals(of: owner)
+                if ownerTerminals.count > 1 {
+                    for context in ownerTerminals {
+                        addTerminalRow(context, metrics: metrics, selected: selection == .terminal(context.id))
+                    }
                 }
             }
-            .padding(.horizontal, RX.Space.s3)
-            .padding(.vertical, RX.Space.s2)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.rxDanger.opacity(0.12))
-            )
-            .accessibilityElement(children: .combine)
         }
+
+        // Settings pinned row
+        for sub in settingsRowContainer.subviews { sub.removeFromSuperview() }
+        let settingsRow = SidebarRowView(height: metrics.rowHeight, isSelected: selection == .place(.settings))
+        settingsRow.configurePlace(
+            title: String(localized: "Settings"),
+            icon: .settings,
+            badge: 0,
+            metrics: metrics,
+            isSelected: selection == .place(.settings),
+            trailingView: nil
+        )
+        settingsRow.toolTip = String(localized: "Settings (⌘,)")
+        settingsRow.onSelect = { [weak self] in self?.router.route = .settings }
+        settingsRow.translatesAutoresizingMaskIntoConstraints = false
+        settingsRowContainer.addSubview(settingsRow)
+        NSLayoutConstraint.activate([
+            settingsRow.leadingAnchor.constraint(equalTo: settingsRowContainer.leadingAnchor),
+            settingsRow.trailingAnchor.constraint(equalTo: settingsRowContainer.trailingAnchor),
+            settingsRow.topAnchor.constraint(equalTo: settingsRowContainer.topAnchor),
+        ])
     }
-}
 
-/// "Manage", "Sessions": the small grey heading over a group of rows.
-private struct SidebarHeader: View {
-    let title: LocalizedStringKey
-
-    init(_ title: LocalizedStringKey) {
-        self.title = title
+    private func addPlace(
+        _ route: Route,
+        _ title: String,
+        icon: SidebarIcon,
+        badge: Int = 0,
+        metrics: SidebarMetrics,
+        selected: Bool,
+        trailingView: NSView? = nil
+    ) {
+        let row = SidebarRowView(height: metrics.rowHeight, isSelected: selected)
+        row.configurePlace(title: title, icon: icon, badge: badge, metrics: metrics, isSelected: selected, trailingView: trailingView)
+        row.onSelect = { [weak self] in self?.router.route = route }
+        addRow(row)
     }
 
-    var body: some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Color.primary.opacity(0.26))
-            .padding(.leading, 4)
-            .padding(.bottom, 3)
-            .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .bottomLeading)
-            .accessibilityAddTraits(.isHeader)
+    private func addHeader(_ title: String) {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .labelColor.withAlphaComponent(0.26)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            container.heightAnchor.constraint(equalToConstant: 32),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
+        ])
+        addRow(container)
     }
-}
 
-/// A server with open sessions (or a Quick Connect terminal): its name, with
-/// no symbol before it so a long name has the room, then small symbols for
-/// the tools that are open.
-private struct OwnerSidebarRow: View {
-    let owner: SessionOwner
-    @EnvironmentObject var store: TamioStore
-    @ObservedObject var terminals = TerminalManager.shared
-    @ObservedObject var transfers = FileTransferManager.shared
-    @ObservedObject var monitors = MonitorCenter.shared
-    @Environment(\.sidebarMetrics) private var metrics
-    @Environment(\.isSidebarRowSelected) private var isSelected
+    private func addOwnerRow(_ owner: SessionOwner, metrics: SidebarMetrics, selected: Bool) {
+        let rawTitle = ownerTitle(owner)
+        let displayed = store.machineRedacted == .all ? "••••••" : rawTitle
+        let routes = router.routes(of: owner)
+        let openTools = ServerTool.allCases.filter { tool in
+            routes.contains { route in
+                switch (tool, route) {
+                case (.terminal, .terminal), (.files, .transfer), (.monitor, .monitor): return true
+                default: return false
+                }
+            }
+        }
+        let isServer: Bool
+        if case .server = owner { isServer = true } else { isServer = false }
 
-    private var routes: [Route] { AppRouter.shared.routes(of: owner) }
+        let row = SidebarRowView(height: metrics.rowHeight, isSelected: selected)
+        row.configureOwner(title: displayed, openTools: isServer ? openTools : [], metrics: metrics, isSelected: selected)
+        row.toolTip = String(localized: "\(rawTitle) · \(openTools.map(\.title).joined(separator: ", ")) open")
+        row.onSelect = { [weak self] in self?.router.show(owner) }
+        row.menuProvider = { [weak self] in self?.makeOwnerMenu(owner, title: rawTitle) }
+        addRow(row)
+    }
 
-    private var title: String {
+    private func addTerminalRow(_ context: TerminalManager.Context, metrics: SidebarMetrics, selected: Bool) {
+        let row = SidebarRowView(height: metrics.rowHeight, isSelected: selected)
+        row.configureTerminal(title: context.sidebarTitle, closed: context.closed, metrics: metrics, isSelected: selected)
+        row.toolTip = context.navigationSubtitle.isEmpty ? context.sidebarTitle : context.navigationSubtitle
+        row.onSelect = { [weak self] in self?.router.route = .terminal(context.id) }
+        row.menuProvider = { [weak self] in self?.makeTerminalMenu(context) }
+        addRow(row)
+    }
+
+    private func addRow(_ view: NSView) {
+        listStack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+    }
+
+    private func ownerTitle(_ owner: SessionOwner) -> String {
         switch owner {
         case let .server(id):
             let machine = store.machineGroup[id]
@@ -389,69 +444,36 @@ private struct OwnerSidebarRow: View {
         }
     }
 
-    private var openTools: [ServerTool] {
-        ServerTool.allCases.filter { tool in
-            routes.contains { route in
-                switch (tool, route) {
-                case (.terminal, .terminal), (.files, .transfer), (.monitor, .monitor): true
-                default: false
-                }
-            }
+    private func makeOwnerMenu(_ owner: SessionOwner, title: String) -> NSMenu {
+        let menu = NSMenu()
+        let routes = router.routes(of: owner)
+        if let terminal = router.terminals(of: owner).first {
+            let dup = makeMenuItem(String(localized: "Duplicate Terminal")) { terminal.duplicate() }
+            menu.addItem(dup)
+            menu.addItem(.separator())
         }
-    }
-
-    var body: some View {
-        HStack(spacing: RX.Space.s2) {
-            RedactableText(title, redacted: store.machineRedacted == .all)
-                .font(.system(size: metrics.fontSize, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.leading, metrics.nameLeading)
-            Spacer(minLength: 4)
-            if case .server = owner {
-                HStack(spacing: 3) {
-                    ForEach(openTools) { tool in
-                        SidebarIcon(tool).image
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.trailing, 10)
-                .accessibilityHidden(true)
-            }
-        }
-        .sidebarRowShape(metrics)
-        // The whole name, for one too long for the row.
-        .help(String(localized: "\(title) · \(openTools.map(\.title).joined(separator: ", ")) open"))
-        .contextMenu { menu }
-    }
-
-    @ViewBuilder var menu: some View {
-        if let terminal = AppRouter.shared.terminals(of: owner).first {
-            Button("Duplicate Terminal") { terminal.duplicate() }
-            Divider()
-        }
-        ForEach(routes, id: \.self) { route in
+        for route in routes {
             switch route {
             case let .terminal(id):
                 if let context = terminals.sessionContexts.first(where: { $0.id == id }) {
-                    if context.closed { Button("Reconnect \(context.sidebarTitle)") { context.reconnect() } }
-                    Button("Close \(context.sidebarTitle)") { TerminalSessionActions.close(context) }
+                    if context.closed {
+                        menu.addItem(makeMenuItem(String(localized: "Reconnect \(context.sidebarTitle)")) { context.reconnect() })
+                    }
+                    menu.addItem(makeMenuItem(String(localized: "Close \(context.sidebarTitle)")) { TerminalSessionActions.close(context) })
                 }
             case let .transfer(id):
                 if let context = transfers.transfers.first(where: { $0.id == id }) {
-                    Button("Close Files") { FileTransferSessionActions.close(context) }
+                    menu.addItem(makeMenuItem(String(localized: "Close Files")) { FileTransferSessionActions.close(context) })
                 }
             case let .monitor(id):
-                Button("Close Monitor") { MonitorCenter.shared.end(id) }
+                menu.addItem(makeMenuItem(String(localized: "Close Monitor")) { MonitorCenter.shared.end(id) })
             default:
-                EmptyView()
+                break
             }
         }
         if routes.count > 1 {
-            Divider()
-            Button("Close All") {
+            menu.addItem(.separator())
+            menu.addItem(makeMenuItem(String(localized: "Close All")) {
                 Dialogs.requiresConfirmation(
                     message: String(localized: "Close everything open on \(title)?"),
                     confirmTitle: String(localized: "Close All"),
@@ -459,73 +481,408 @@ private struct OwnerSidebarRow: View {
                 ) { confirmed in
                     if confirmed { AppRouter.shared.closeAll(owner) }
                 }
+            })
+        }
+        return menu
+    }
+
+    private func makeTerminalMenu(_ context: TerminalManager.Context) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(makeMenuItem(String(localized: "Duplicate Terminal")) { context.duplicate() })
+        if context.closed {
+            menu.addItem(makeMenuItem(String(localized: "Reconnect")) { context.reconnect() })
+        }
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem(String(localized: "Close Terminal")) { TerminalSessionActions.close(context) })
+        return menu
+    }
+
+    private func makeMenuItem(_ title: String, action: @escaping () -> Void) -> NSMenuItem {
+        let item = SidebarMenuActionItem(title: title, handler: action)
+        return item
+    }
+}
+
+// MARK: - AppKit Helper Views
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class SlideBlockingView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if SidebarSlide.shared.sliding { return nil }
+        return super.hitTest(point)
+    }
+}
+
+private final class SidebarMenuActionItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder _: NSCoder) { fatalError() }
+
+    @objc private func invoke() { handler() }
+}
+
+private final class SidebarDotView: NSView {
+    init(color: NSColor, size: CGFloat, pulse: Bool) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = color.cgColor
+        layer?.cornerRadius = size * 0.5
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size),
+        ])
+        if pulse, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = 0.45
+            anim.toValue = 1.0
+            anim.duration = 0.9
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            layer?.add(anim, forKey: "pulse")
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+}
+
+@MainActor
+private final class SidebarRowView: NSView {
+    var onSelect: (() -> Void)?
+    var menuProvider: (() -> NSMenu?)?
+
+    private let isSelected: Bool
+
+    init(height: CGFloat, isSelected: Bool) {
+        self.isSelected = isSelected
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: height).isActive = true
+        updateHighlight()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateHighlight()
+    }
+
+    private func updateHighlight() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isSelected ? NSColor.labelColor.withAlphaComponent(0.155).cgColor : nil
+        }
+    }
+
+    override func mouseDown(with _: NSEvent) {
+        onSelect?()
+    }
+
+    override func menu(for _: NSEvent) -> NSMenu? {
+        menuProvider?()
+    }
+
+    func configurePlace(
+        title: String,
+        icon: SidebarIcon,
+        badge: Int,
+        metrics: SidebarMetrics,
+        isSelected: Bool,
+        trailingView: NSView?
+    ) {
+        let iconView = NSImageView()
+        iconView.image = icon.nsImage(size: metrics.iconSize * 0.92)
+        iconView.contentTintColor = .labelColor.withAlphaComponent(isSelected ? 1.0 : 0.8)
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: metrics.fontSize, weight: isSelected ? .semibold : .regular)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(label)
+
+        var trailingAnchorRef = trailingAnchor
+        var trailingConstant: CGFloat = -10
+
+        if let trailingView {
+            trailingView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(trailingView)
+            NSLayoutConstraint.activate([
+                trailingView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                trailingView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            trailingAnchorRef = trailingView.leadingAnchor
+            trailingConstant = -6
+        } else if badge > 0 {
+            let badgeLabel = NSTextField(labelWithString: "\(badge)")
+            badgeLabel.font = .systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular)
+            badgeLabel.textColor = .labelColor.withAlphaComponent(isSelected ? 0.5 : 0.4)
+            badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+            badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(badgeLabel)
+            NSLayoutConstraint.activate([
+                badgeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                badgeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            trailingAnchorRef = badgeLabel.leadingAnchor
+            trailingConstant = -4
+        }
+
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: leadingAnchor, constant: metrics.iconCenter),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: metrics.iconSize),
+            iconView.heightAnchor.constraint(equalToConstant: metrics.iconSize),
+
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: metrics.titleLeading),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorRef, constant: trailingConstant),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    func configureOwner(
+        title: String,
+        openTools: [ServerTool],
+        metrics: SidebarMetrics,
+        isSelected: Bool
+    ) {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: metrics.fontSize, weight: isSelected ? .semibold : .regular)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        var trailingRef = trailingAnchor
+        var trailingConst: CGFloat = -10
+        if !openTools.isEmpty {
+            let icons = NSStackView()
+            icons.orientation = .horizontal
+            icons.spacing = 3
+            icons.translatesAutoresizingMaskIntoConstraints = false
+            for tool in openTools {
+                let iv = NSImageView()
+                iv.image = SidebarIcon(tool).nsImage(size: 11)
+                iv.contentTintColor = .secondaryLabelColor
+                iv.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    iv.widthAnchor.constraint(equalToConstant: 12),
+                    iv.heightAnchor.constraint(equalToConstant: 12),
+                ])
+                icons.addArrangedSubview(iv)
             }
+            addSubview(icons)
+            NSLayoutConstraint.activate([
+                icons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                icons.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            trailingRef = icons.leadingAnchor
+            trailingConst = -4
+        }
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: metrics.nameLeading),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingRef, constant: trailingConst),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    func configureTerminal(
+        title: String,
+        closed: Bool,
+        metrics: SidebarMetrics,
+        isSelected: Bool
+    ) {
+        let dot = SidebarDotView(color: closed ? RXNativeColor.inkTertiary : RXNativeColor.success, size: 6, pulse: false)
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: metrics.fontSize - 1, weight: isSelected ? .semibold : .regular)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(dot)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: metrics.nameLeading + RX.Space.s3),
+            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+}
+
+private final class SidebarKeyNoticeView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)
+        icon.contentTintColor = RXNativeColor.danger
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let title = NSTextField(labelWithString: String(localized: "Servers can't be shown"))
+        title.font = RXNativeFont.bodyStrong
+        title.textColor = RXNativeColor.ink
+
+        let body = NSTextField(wrappingLabelWithString: String(localized: "Tamio couldn't read its key from your keychain. Quit Tamio, open it again, and click Allow when asked."))
+        body.font = RXNativeFont.help
+        body.textColor = RXNativeColor.inkSecondary
+
+        let textStack = NSStackView(views: [title, body])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+
+        let row = NSStackView(views: [icon, textStack])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = RX.Space.s2
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s3),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s3),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: RX.Space.s2),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -RX.Space.s2),
+        ])
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = RXNativeColor.danger.withAlphaComponent(0.12).cgColor
         }
     }
 }
 
-/// One of a server's terminals, under the server's row: the shell's title.
-private struct TerminalSidebarRow: View {
-    @ObservedObject var context: TerminalManager.Context
-    @Environment(\.sidebarMetrics) private var metrics
-    @Environment(\.isSidebarRowSelected) private var isSelected
+@MainActor
+private final class SidebarUpdateNoticeView: NSView {
+    var onTap: (() -> Void)?
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(context.closed ? Color.rxInkTertiary : Color.rxSuccess)
-                .frame(width: 6, height: 6)
-            Text(context.sidebarTitle)
-                .font(.system(size: metrics.fontSize - 1, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .fixedSize()
-                .help(context.navigationSubtitle.isEmpty ? context.sidebarTitle : context.navigationSubtitle)
-            Spacer(minLength: 4)
-        }
-        // Under the server's name, a step in.
-        .padding(.leading, metrics.nameLeading + RX.Space.s3)
-        .sidebarRowShape(metrics)
-        .contextMenu {
-            Button("Duplicate Terminal") { context.duplicate() }
-            if context.closed { Button("Reconnect") { context.reconnect() } }
-            Divider()
-            Button("Close Terminal") { TerminalSessionActions.close(context) }
-        }
+    private let iconView = NSImageView()
+    private let headlineLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private var isReady = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        toolTip = String(localized: "Show what is new and update")
+
+        iconView.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        headlineLabel.font = RXNativeFont.bodyStrong
+        headlineLabel.textColor = RXNativeColor.ink
+
+        subtitleLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        subtitleLabel.textColor = RXNativeColor.inkSecondary
+
+        let textStack = NSStackView(views: [headlineLabel, subtitleLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+
+        let row = NSStackView(views: [iconView, textStack])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = RX.Space.s2
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s3),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s3),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: RX.Space.s2),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -RX.Space.s2),
+        ])
+        updateColors()
     }
-}
 
-/// Isolated live AI activity badge in the sidebar so streaming/execution ticks
-/// never re-render the surrounding sidebar rows.
-private struct AssistantSidebarStatusIndicator: View {
-    @State private var assistant = ServerAssistant.shared
-    @State private var pulse = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-    var body: some View {
-        let hasApproval = !assistant.pendingApprovalConversationIDs.isEmpty
-        let isRunning = !assistant.executingConversationIDs.isEmpty
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
 
-        if hasApproval {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.orange)
-                .padding(.trailing, 10)
-                .help(String(localized: "AI Assistant is waiting for approval"))
-        } else if isRunning {
-            Circle()
-                .fill(Color.rxAccent)
-                .frame(width: 6, height: 6)
-                .scaleEffect(!reduceMotion && pulse ? 1.3 : 0.8)
-                .opacity(!reduceMotion && pulse ? 1 : 0.45)
-                .padding(.trailing, 10)
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                        pulse = true
-                    }
-                }
-                .onDisappear { pulse = false }
-                .help(String(localized: "AI Assistant is running"))
+    override func mouseDown(with _: NSEvent) {
+        onTap?()
+    }
+
+    func update(center: UpdateCenter) {
+        guard let version = center.available else {
+            isHidden = true
+            return
+        }
+        isHidden = false
+        if case .readyToRelaunch = center.state {
+            isReady = true
+            iconView.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+        } else {
+            isReady = false
+            iconView.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+        }
+        switch center.state {
+        case .downloading:
+            headlineLabel.stringValue = String(localized: "Downloading update…")
+        case .installing:
+            headlineLabel.stringValue = String(localized: "Preparing update…")
+        case .readyToRelaunch:
+            headlineLabel.stringValue = String(localized: "Ready to restart")
+        case .relaunching:
+            headlineLabel.stringValue = String(localized: "Restarting…")
+        default:
+            headlineLabel.stringValue = String(localized: "New version available")
+        }
+        if case let .downloading(_, progress, _, _, _) = center.state {
+            subtitleLabel.stringValue = "Tamio \(version) · \(Int((progress * 100).rounded()))%"
+        } else {
+            subtitleLabel.stringValue = "Tamio \(version)"
+        }
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let accent = isReady ? RXNativeColor.success : RXNativeColor.accent
+            iconView.contentTintColor = accent
+            layer?.backgroundColor = accent.withAlphaComponent(0.14).cgColor
         }
     }
 }

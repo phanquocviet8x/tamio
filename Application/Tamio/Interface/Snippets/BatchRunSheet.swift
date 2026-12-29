@@ -2,13 +2,15 @@
 //  BatchRunSheet.swift
 //  Tamio (macOS)
 //
-//  Running one snippet on several servers: per-server state and time on the left
-//  (Done `success`, Running `accent`, Failed `danger`), that server's output on the
-//  right, overall progress, Stop and Done.
+//  Pure AppKit batch snippet runner: left `NSTableView` showing per-server
+//  state and elapsed time, right Ghostty terminal surfaces mounted directly
+//  via `makePlatformView()`, progress bar, Stop, and Done. Keeps a thin
+//  `NSViewControllerRepresentable` wrapper for `SheetPresenter`.
 //
 
-import Combine
+import AppKit
 import SwiftUI
+import TamioDesign
 import TamioModule
 import TamioTerminal
 
@@ -17,123 +19,239 @@ struct BatchRunSheet: View {
     let machines: [RDMachine.ID]
     let close: () -> Void
 
-    @StateObject private var context: BatchSnippetExecContext
-    @State private var selection: RDMachine.ID?
-    @State private var tick = Date()
-    /// Set once the sheet has drawn every server as finished.
-    @State private var settled = false
+    var body: some View {
+        BatchRunSheetBridge(snippet: snippet, machines: machines, close: close)
+            .frame(width: 820, height: 454)
+    }
+}
 
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+private struct BatchRunSheetBridge: NSViewControllerRepresentable {
+    let snippet: RDSnippet
+    let machines: [RDMachine.ID]
+    let close: () -> Void
+
+    func makeNSViewController(context _: Context) -> BatchRunSheetViewController {
+        BatchRunSheetViewController(snippet: snippet, machines: machines, close: close)
+    }
+
+    func updateNSViewController(_: BatchRunSheetViewController, context _: Context) {}
+}
+
+@MainActor
+final class BatchRunSheetViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private let snippet: RDSnippet
+    private let machines: [RDMachine.ID]
+    private let close: () -> Void
+    private let context: BatchSnippetExecContext
+
+    private var selection: RDMachine.ID?
+    private var settled = false
+    private var tick = Date()
+    private var flushTask: Task<Void, Never>?
+    private var statusTask: Task<Void, Never>?
+
+    private var terminalEntries: [(machine: RDMachine.ID, bufferID: UUID, view: TamioTerminalView, hostView: NSView)] = []
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let tableView = NSTableView()
+    private let outputContainer = NSView()
+    private let progressBar = NSProgressIndicator()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let stopBtn = RXNativeButton(title: String(localized: "Stop"), style: .destructive)
+    private let doneBtn = RXNativeButton(title: String(localized: "Done"), style: .primary)
 
     init(snippet: RDSnippet, machines: [RDMachine.ID], close: @escaping () -> Void) {
         self.snippet = snippet
         self.machines = machines
         self.close = close
-        _context = StateObject(wrappedValue: BatchSnippetExecContext(snippet: snippet, machines: machines))
-        _selection = State(initialValue: machines.first)
+        context = BatchSnippetExecContext(snippet: snippet, machines: machines)
+        selection = machines.first
+        super.init(nibName: nil, bundle: nil)
     }
 
-    var completedCount: Int { context.safeAccessCompletedMachines.count }
-    var finished: Bool { completedCount >= machines.count }
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-    var body: some View {
-        SheetScaffold("Run \(snippet.name)") {
-            VStack(alignment: .leading, spacing: RX.Space.s3) {
-                HStack(alignment: .top, spacing: RX.Space.s3) {
-                    serverList
-                        .frame(width: 220)
-                    output
+    private var completedCount: Int { context.safeAccessCompletedMachines.count }
+    private var finished: Bool { completedCount >= machines.count }
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 454))
+        root.wantsLayer = true
+        view = root
+        setupUI()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        context.start()
+        startPolling()
+        refreshStatus()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        flushTask?.cancel()
+        statusTask?.cancel()
+        flushTask = nil
+        statusTask = nil
+    }
+
+    private func setupUI() {
+        titleLabel.stringValue = String(localized: "Run \(snippet.name)")
+        titleLabel.font = RXNativeFont.sheetTitle
+        titleLabel.textColor = RXNativeColor.ink
+
+        // Left server list card
+        let listCard = RXNativeCardView()
+        listCard.cornerRadius = RX.Radius.lg
+        listCard.translatesAutoresizingMaskIntoConstraints = false
+        listCard.widthAnchor.constraint(equalToConstant: 220).isActive = true
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("server"))
+        col.width = 200
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = RX.tableRowHeight
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        let listScroll = NSScrollView()
+        listScroll.drawsBackground = false
+        listScroll.hasVerticalScroller = true
+        listScroll.borderType = .noBorder
+        listScroll.documentView = tableView
+        listScroll.translatesAutoresizingMaskIntoConstraints = false
+        listCard.addSubview(listScroll)
+        NSLayoutConstraint.activate([
+            listScroll.leadingAnchor.constraint(equalTo: listCard.leadingAnchor, constant: 6),
+            listScroll.trailingAnchor.constraint(equalTo: listCard.trailingAnchor, constant: -6),
+            listScroll.topAnchor.constraint(equalTo: listCard.topAnchor, constant: 6),
+            listScroll.bottomAnchor.constraint(equalTo: listCard.bottomAnchor, constant: -6),
+        ])
+
+        // Right terminal container
+        outputContainer.wantsLayer = true
+        outputContainer.layer?.cornerRadius = RX.Radius.lg
+        outputContainer.layer?.cornerCurve = .continuous
+        outputContainer.layer?.borderWidth = 1
+        outputContainer.layer?.borderColor = RXNativeColor.hairline.cgColor
+        outputContainer.layer?.masksToBounds = true
+        outputContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        for machine in machines {
+            let term = TamioTerminalView()
+            let platformView = term.makePlatformView()
+            platformView.translatesAutoresizingMaskIntoConstraints = false
+            platformView.isHidden = (machine != selection)
+            outputContainer.addSubview(platformView)
+            NSLayoutConstraint.activate([
+                platformView.leadingAnchor.constraint(equalTo: outputContainer.leadingAnchor),
+                platformView.trailingAnchor.constraint(equalTo: outputContainer.trailingAnchor),
+                platformView.topAnchor.constraint(equalTo: outputContainer.topAnchor),
+                platformView.bottomAnchor.constraint(equalTo: outputContainer.bottomAnchor),
+            ])
+            terminalEntries.append((machine: machine, bufferID: UUID(), view: term, hostView: platformView))
+        }
+
+        let bodyRow = NSStackView(views: [listCard, outputContainer])
+        bodyRow.orientation = .horizontal
+        bodyRow.alignment = .top
+        bodyRow.spacing = RX.Space.s3
+        bodyRow.translatesAutoresizingMaskIntoConstraints = false
+        listCard.heightAnchor.constraint(equalToConstant: 320).isActive = true
+        outputContainer.heightAnchor.constraint(equalToConstant: 320).isActive = true
+
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.style = .bar
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+
+        statusLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        statusLabel.textColor = RXNativeColor.inkSecondary
+
+        stopBtn.target = self
+        stopBtn.action = #selector(onStop)
+
+        doneBtn.keyEquivalent = "\r"
+        doneBtn.target = self
+        doneBtn.action = #selector(onDone)
+
+        let footer = NSStackView(views: [statusLabel, NSView(), stopBtn, doneBtn])
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = RX.Space.s2
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        let rootStack = NSStackView(views: [titleLabel, bodyRow, progressBar, footer])
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = RX.Space.s3
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
+            rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
+            bodyRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            progressBar.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            footer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+        ])
+
+        if !machines.isEmpty {
+            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+    }
+
+    private func startPolling() {
+        flushTask?.cancel()
+        statusTask?.cancel()
+        flushTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, !self.settled {
+                self.flushBuffers()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            self?.flushBuffers()
+        }
+        statusTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, !self.settled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                self.tick = Date()
+                self.refreshStatus()
+                if self.finished {
+                    self.settled = true
+                    self.flushBuffers()
+                    break
                 }
-                .frame(height: 320)
-                RXProgressBar(machines.isEmpty ? 1 : Double(completedCount) / Double(machines.count))
             }
-        } footer: {
-            Text(String(localized: "\(completedCount) of \(machines.count) finished"))
-                .font(.rxBody.monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-            Spacer()
-            if !finished {
-                Button("Stop") { context.stopAll() }
-                    .buttonStyle(.rx)
-            }
-            Button("Done") {
-                if finished {
-                    close()
-                } else {
-                    Dialogs.requiresConfirmation(
-                        message: String(localized: "Stop running \(snippet.name)?"),
-                        confirmTitle: String(localized: "Stop and Close"),
-                        destructive: true
-                    ) { confirmed in
-                        guard confirmed else { return }
-                        context.stopAll()
-                        close()
-                    }
-                }
-            }
-            .buttonStyle(.rxPrimary)
-            .keyboardShortcut(.defaultAction)
-        }
-        .frame(width: 820)
-        .onAppear { context.start() }
-        .onReceive(timer) { date in
-            // The running times, and one last pass that draws every server as
-            // done; after that nothing changes, and ticking would only redraw
-            // the whole sheet twice a second until it is closed.
-            guard !settled else { return }
-            tick = date
-            if finished { settled = true }
         }
     }
 
-    var serverList: some View {
-        ScrollView {
-            VStack(spacing: 2) {
-                ForEach(machines, id: \.self) { machine in
-                    let state = context.state(for: machine)
-                    Button {
-                        selection = machine
-                    } label: {
-                        HStack(spacing: RX.Space.s2) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(context.names[machine] ?? String(localized: "Unknown server"))
-                                    .font(.rxBody)
-                                    .foregroundStyle(.rxInk)
-                                    .lineLimit(1)
-                                stateLabel(state)
-                            }
-                            Spacer()
-                            Text(duration(state))
-                                .font(.system(size: 12).monospacedDigit())
-                                .foregroundStyle(.rxInkSecondary)
-                        }
-                        .padding(.horizontal, RX.Space.s2)
-                        .frame(height: RX.tableRowHeight)
-                        .rxRowBackground(selected: selection == machine)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+    private func flushBuffers() {
+        for entry in terminalEntries {
+            let incoming = context.requestBuffer(for: entry.bufferID, machine: entry.machine)
+            if !incoming.isEmpty {
+                entry.view.write(incoming)
             }
-            .padding(RX.Space.s2)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                .strokeBorder(Color.rxHairline, lineWidth: 1)
-        )
-    }
-
-    @ViewBuilder
-    func stateLabel(_ state: BatchSnippetExecContext.MachineState) -> some View {
-        switch state {
-        case .waiting: EmptyView()
-        case .running: ProgressView().controlSize(.mini)
-        case .done: Image(rx: "checkmark").foregroundStyle(.rxSuccess).accessibilityLabel("Done")
-        case .failed: Image(rx: "xmark").foregroundStyle(.rxDanger).accessibilityLabel("Failed")
         }
     }
 
-    func duration(_ state: BatchSnippetExecContext.MachineState) -> String {
+    private func refreshStatus() {
+        let total = max(1, machines.count)
+        let done = completedCount
+        progressBar.doubleValue = machines.isEmpty ? 1 : Double(done) / Double(total)
+        statusLabel.rxSetNumericText(String(localized: "\(done) of \(machines.count) finished"))
+        stopBtn.isHidden = finished
+        tableView.reloadData(forRowIndexes: IndexSet(integersIn: 0 ..< machines.count), columnIndexes: IndexSet(integer: 0))
+    }
+
+    private func durationString(_ state: BatchSnippetExecContext.MachineState) -> String {
         let seconds: TimeInterval
         switch state {
         case .waiting: return ""
@@ -143,43 +261,127 @@ struct BatchRunSheet: View {
         return String(format: "%.1f s", max(0, seconds))
     }
 
-    var output: some View {
-        ZStack {
-            ForEach(machines, id: \.self) { machine in
-                BatchOutputView(machine: machine)
-                    .opacity(selection == machine ? 1 : 0)
-                    .allowsHitTesting(selection == machine)
+    func numberOfRows(in _: NSTableView) -> Int { machines.count }
+
+    func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("batchRow")
+        let cell: BatchServerRowView
+        if let reused = tableView.makeView(withIdentifier: id, owner: self) as? BatchServerRowView {
+            cell = reused
+        } else {
+            cell = BatchServerRowView()
+            cell.identifier = id
+        }
+        let machine = machines[row]
+        let name = context.names[machine] ?? String(localized: "Unknown server")
+        let state = context.state(for: machine)
+        cell.configure(name: name, state: state, duration: durationString(state))
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_: Notification) {
+        let idx = tableView.selectedRow
+        guard idx >= 0, idx < machines.count else { return }
+        selection = machines[idx]
+        for entry in terminalEntries {
+            entry.hostView.isHidden = (entry.machine != selection)
+        }
+    }
+
+    @objc private func onStop() {
+        context.stopAll()
+    }
+
+    @objc private func onDone() {
+        if finished {
+            close()
+        } else {
+            Dialogs.requiresConfirmation(
+                message: String(localized: "Stop running \(snippet.name)?"),
+                confirmTitle: String(localized: "Stop and Close"),
+                destructive: true
+            ) { [weak self] confirmed in
+                guard confirmed, let self else { return }
+                self.context.stopAll()
+                self.close()
             }
         }
-        // The terminal paints its own background, light or dark with the
-        // theme; only the corners and the hairline are ours.
-        .clipShape(RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                .strokeBorder(Color.rxHairline, lineWidth: 1)
-        )
-        .environmentObject(context)
     }
 }
 
-/// One server's output in a terminal surface.
-private struct BatchOutputView: View {
-    let machine: RDMachine.ID
-    @EnvironmentObject var context: BatchSnippetExecContext
+@MainActor
+private final class BatchServerRowView: NSTableCellView {
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let stateIcon = NSImageView()
+    private let spinner = NSProgressIndicator()
+    private let durationLabel = NSTextField(labelWithString: "")
 
-    private let timer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-    // State keeps one terminal per server across view updates.
-    @State private var terminalId = UUID()
-    @State private var terminalView = TamioTerminalView()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        nameLabel.font = RXNativeFont.body
+        nameLabel.textColor = RXNativeColor.ink
+        nameLabel.lineBreakMode = .byTruncatingTail
 
-    var body: some View {
-        terminalView
-            .onReceive(timer) { _ in
-                // A drained buffer returns nothing; writing it would only churn.
-                let incoming = context.requestBuffer(for: terminalId, machine: machine)
-                if !incoming.isEmpty {
-                    terminalView.write(incoming)
-                }
-            }
+        stateIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stateIcon.widthAnchor.constraint(equalToConstant: 12),
+            stateIcon.heightAnchor.constraint(equalToConstant: 12),
+        ])
+
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        spinner.isDisplayedWhenStopped = false
+
+        durationLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        durationLabel.textColor = RXNativeColor.inkSecondary
+        durationLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let leftBottom = NSStackView(views: [spinner, stateIcon])
+        leftBottom.orientation = .horizontal
+        leftBottom.alignment = .centerY
+        leftBottom.spacing = 4
+
+        let left = NSStackView(views: [nameLabel, leftBottom])
+        left.orientation = .vertical
+        left.alignment = .leading
+        left.spacing = 1
+
+        let row = NSStackView(views: [left, NSView(), durationLabel])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = RX.Space.s2
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(name: String, state: BatchSnippetExecContext.MachineState, duration: String) {
+        nameLabel.stringValue = name
+        durationLabel.rxSetNumericText(duration)
+        switch state {
+        case .waiting:
+            spinner.stopAnimation(nil)
+            stateIcon.isHidden = true
+        case .running:
+            stateIcon.isHidden = true
+            spinner.startAnimation(nil)
+        case .done:
+            spinner.stopAnimation(nil)
+            stateIcon.isHidden = false
+            stateIcon.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: String(localized: "Done"))
+            stateIcon.contentTintColor = RXNativeColor.success
+        case .failed:
+            spinner.stopAnimation(nil)
+            stateIcon.isHidden = false
+            stateIcon.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Failed"))
+            stateIcon.contentTintColor = RXNativeColor.danger
+        }
     }
 }

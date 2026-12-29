@@ -2,14 +2,14 @@
 //  ServerEditorDialog.swift
 //  Tamio (macOS)
 //
-//  New / Edit Server, a dialog over the window: Address; General (Label,
-//  Group, Tags); SSH user and port; Credentials: a password for this server,
-//  an SSH key from Identities (or a new one, added there), or none, for a
-//  server that trusts the connection itself; Advanced (SFTP start folder,
-//  startup snippet, comment, last banner). A password is kept as the
-//  server's private identity, never listed in Identities.
+//  Pure AppKit New / Edit Server dialog: Address; General (Label, Group, Tags,
+//  Region with live IP detection); SSH (Username, Port); Credentials (Password,
+//  SSH key, None); Notes & VPS Renewal; collapsible Advanced (SFTP start folder,
+//  startup snippet, comment, ProxyCommand, Jump host, Shell integration, AI &
+//  MCP access, last banner). Keeps a thin `NSViewControllerRepresentable` bridge.
 //
 
+import AppKit
 import NSRemoteShell
 import SwiftUI
 import TamioDesign
@@ -21,8 +21,6 @@ struct ServerDraft: Equatable {
     enum Credential: Hashable {
         case password
         case key
-        /// No password or key: the server lets the user in on the connection
-        /// alone, as Tailscale SSH does.
         case none
     }
 
@@ -30,18 +28,15 @@ struct ServerDraft: Equatable {
     var label = ""
     var group = ""
     var tags = ""
-    /// Explicit ISO 3166 alpha-2 region code override; `nil` auto-detects from label/host/group/tags/IP.
     var regionCode: String?
     var port = "22"
     var username = ""
     var credential: Credential = .password
     var password = ""
-    /// The SSH key, an identity from Identities.
     var key: RDIdentity.ID?
     var startFolder = ""
     var startupSnippet: RDSnippet.ID?
     var comment = ""
-    /// A command the connection goes through, as in ssh_config's ProxyCommand.
     var proxyCommand = ""
     var jumpHostID: RDMachine.ID?
     var shellIntegration = false
@@ -56,178 +51,783 @@ struct ServerDraft: Equatable {
 
 struct ServerEditorDialog: View {
     let target: ServerEditorTarget
-
     @EnvironmentObject var store: TamioStore
-    @ObservedObject private var router = AppRouter.shared
-
-    @State private var draft = ServerDraft()
-    @State private var loaded = ServerDraft()
-    @State private var banner = ""
-    @State private var showsPassword = false
-    @State private var showsAdvanced = false
-    @State private var connecting = false
     @State private var addsKey = false
-    @State private var detectingRegion = false
-    @State private var addressError: String?
-    @State private var credentialsError: String?
-    @FocusState private var addressFocused: Bool
+    @State private var createdKeyID: RDIdentity.ID?
 
     static let width: CGFloat = 540
 
-    var machine: RDMachine.ID? { target.machine }
-    var isNew: Bool { machine == nil }
-    var portIsValid: Bool { UInt16(draft.port).map { $0 > 0 } ?? false }
-    var canSave: Bool { !trimmedAddress.isEmpty && portIsValid }
-    var trimmedAddress: String { draft.address.trimmingCharacters(in: .whitespaces) }
-    /// The user to sign in as; root when left empty.
-    var trimmedUsername: String {
-        let typed = draft.username.trimmingCharacters(in: .whitespaces)
-        return typed.isEmpty ? RDMachine.defaultUsername : typed
-    }
-
-    var isDirty: Bool { draft != loaded }
-
-    var existingGroups: [String] {
-        Set(store.machineGroup.machines.map(\.group)).filter { !$0.isEmpty }.sorted()
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Hairline()
-            ScrollView {
-                VStack(alignment: .leading, spacing: RX.Space.s5) {
-                    addressSection
-                    generalSection
-                    sshSection
-                    credentialsSection
-                    notesAndRenewalSection
-                    advancedSection
-                }
-                .padding(RX.Space.s5)
-            }
-            Hairline()
-            footer
-        }
-        .frame(width: Self.width)
-        .frame(maxHeight: 760)
-        .background(Color.rxSurface)
+        ServerEditorBridge(
+            target: target,
+            createdKeyID: $createdKeyID,
+            onRequestNewKey: { addsKey = true }
+        )
+        .frame(width: Self.width, height: 680)
         .clipShape(RoundedRectangle(cornerRadius: RX.Radius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: RX.Radius.card, style: .continuous)
                 .strokeBorder(Color.rxHairline, lineWidth: 0.5)
         )
         .shadow(color: .black.opacity(0.22), radius: 40, y: 16)
-        .onAppear(perform: load)
-        .onReceive(NotificationCenter.default.publisher(for: .serverEditorWantsClose)) { _ in requestClose() }
-        // Esc closes the dialog even from inside a text field, which keeps
-        // the key otherwise.
-        .onKeyPress(.escape) {
-            requestClose()
-            return .handled
+        .sheet(isPresented: $addsKey) {
+            IdentityEditorSheet { created in
+                addsKey = false
+                if let created { createdKeyID = created }
+            }
+            .environmentObject(store)
+        }
+    }
+}
+
+private struct ServerEditorBridge: NSViewControllerRepresentable {
+    let target: ServerEditorTarget
+    @Binding var createdKeyID: RDIdentity.ID?
+    let onRequestNewKey: () -> Void
+
+    func makeNSViewController(context _: Context) -> ServerEditorVC {
+        let vc = ServerEditorVC(target: target)
+        vc.onRequestNewKey = onRequestNewKey
+        return vc
+    }
+
+    func updateNSViewController(_ vc: ServerEditorVC, context _: Context) {
+        vc.onRequestNewKey = onRequestNewKey
+        if let createdKeyID {
+            vc.applyCreatedKey(createdKeyID)
+            DispatchQueue.main.async { self.createdKeyID = nil }
+        }
+    }
+}
+
+@MainActor
+private final class ServerEditorVC: NSViewController, NSTextFieldDelegate {
+    private let target: ServerEditorTarget
+    private let store = TamioStore.shared
+    private let router = AppRouter.shared
+
+    private var draft = ServerDraft()
+    private var loaded = ServerDraft()
+    private var banner = ""
+    private var showsPassword = false
+    private var showsAdvanced = false
+    private var connecting = false
+    private var detectingRegion = false
+    private var addressError: String?
+    private var credentialsError: String?
+    private nonisolated(unsafe) var closeObserver: NSObjectProtocol?
+
+    var onRequestNewKey: (() -> Void)?
+
+    private let scrollView = NSScrollView()
+    private let docView = EditorFlippedView()
+    private let formStack = NSStackView()
+
+    private let addressField = NSTextField()
+    private let addressErrorLabel = NSTextField(wrappingLabelWithString: "")
+    private let labelField = NSTextField()
+    private let groupField = NSTextField()
+    private let groupMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let tagsField = NSTextField()
+    private let regionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let detectBtn = RXNativeButton(style: .secondary, size: .small, systemImage: "location.magnifyingglass")
+    private let detectSpinner = NSProgressIndicator()
+
+    private let usernameField = NSTextField()
+    private let portField = NSTextField()
+    private let portErrorLabel = NSTextField(labelWithString: "1–65535")
+
+    private let credPicker = RXMailCategoryPickerView(compact: true, scrollEnabled: false)
+    private let credBodyStack = NSStackView()
+    private let credErrorLabel = NSTextField(wrappingLabelWithString: "")
+    private weak var passwordTextField: NSTextField?
+    private weak var passwordSecureField: NSSecureTextField?
+    private var keyIDs: [RDIdentity.ID] = []
+
+    private let notesField = NSTextField()
+    private let renewalSwitch = NSSwitch()
+    private let renewalDetailsStack = NSStackView()
+    private let renewalDatePicker = NSDatePicker()
+    private let renewalCyclePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let renewalCurrencyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let renewalPriceField = NSTextField()
+    private let renewalPriceSuffix = NSTextField(labelWithString: "")
+    private let renewalRemindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+
+    private let advToggleBtn = NSButton()
+    private let advBodyStack = NSStackView()
+    private let startFolderField = NSTextField()
+    private let snippetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var snippetIDs: [RDSnippet.ID?] = []
+    private let proxyField = NSTextField()
+    private let jumpPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var jumpIDs: [RDMachine.ID?] = []
+    private let shellIntSwitch = NSSwitch()
+    private let agentAccessPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+
+    private let connectSpinner = NSProgressIndicator()
+    private let connectStatusLabel = NSTextField(labelWithString: String(localized: "Connecting…"))
+    private let saveBtn = RXNativeButton(title: String(localized: "Save"), style: .secondary)
+    private let connectBtn = RXNativeButton(title: String(localized: "Connect"), style: .primary)
+
+    private static let labelWidth: CGFloat = 110
+    private let remindOptions = [3, 7, 14, 30]
+
+    private var machine: RDMachine.ID? { target.machine }
+    private var isNew: Bool { machine == nil }
+    private var trimmedAddress: String { draft.address.trimmingCharacters(in: .whitespaces) }
+    private var portIsValid: Bool { UInt16(draft.port).map { $0 > 0 } ?? false }
+    private var canSave: Bool { !trimmedAddress.isEmpty && portIsValid }
+    private var isDirty: Bool { draft != loaded }
+    private var trimmedUsername: String {
+        let typed = draft.username.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? RDMachine.defaultUsername : typed
+    }
+
+    private var keys: [RDIdentity] {
+        store.identityGroup.shared.filter { !$0.privateKey.isEmpty || $0.usesAgent }
+    }
+
+    private var existingGroups: [String] {
+        Set(store.machineGroup.machines.map(\.group)).filter { !$0.isEmpty }.sorted()
+    }
+
+    init(target: ServerEditorTarget) {
+        self.target = target
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: ServerEditorDialog.width, height: 680))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = RXNativeColor.surface.cgColor
+        view = root
+        loadDraft()
+        setupUI()
+        syncAllControls()
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: .serverEditorWantsClose,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.requestClose()
         }
     }
 
-    // MARK: - Sections
-
-    var header: some View {
-        HStack {
-            Text(isNew ? String(localized: "New Server") : String(localized: "Edit Server"))
-                .font(.rxSheetTitle)
-            Spacer()
-            Button(action: requestClose) {
-                Label("Close", rx: "xmark")
-            }
-            .buttonStyle(.rx(.plain, iconOnly: true))
-            .keyboardShortcut(.cancelAction)
-            .help(String(localized: "Close (Esc)"))
-        }
-        .padding(.horizontal, RX.Space.s5)
-        .frame(height: 52)
-    }
-
-    var addressSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: RX.Space.s3) {
-                TextField("IP or hostname", text: $draft.address)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14, design: .monospaced))
-                    .disableAutocorrection(true)
-                    .focused($addressFocused)
-                    .onSubmit(connect)
-                    .accessibilityLabel("Address")
-            }
-            .padding(.horizontal, RX.Space.s3)
-            .frame(height: 38)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.rxSurfaceSunken))
-            if let addressError {
-                HelpText(addressError, isError: true)
-            }
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if isNew {
+            view.window?.makeFirstResponder(addressField)
         }
     }
 
-    var generalSection: some View {
-        section("General") {
-            row("Label") {
-                TextField(trimmedAddress.isEmpty ? "prod-web-01" : trimmedAddress, text: $draft.label)
-                    .textFieldStyle(.rx)
+    deinit {
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+    }
+
+    func applyCreatedKey(_ id: RDIdentity.ID) {
+        draft.credential = .key
+        draft.key = id
+        updateCredPicker(animated: true)
+        rebuildCredentialsBody()
+    }
+
+    // MARK: UI Setup
+
+    private func setupUI() {
+        let title = NSTextField(labelWithString: isNew ? String(localized: "New Server") : String(localized: "Edit Server"))
+        title.font = RXNativeFont.sheetTitle
+        title.textColor = RXNativeColor.ink
+
+        let closeBtn = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Close")) ?? NSImage(), target: self, action: #selector(requestClose))
+        closeBtn.isBordered = false
+        closeBtn.contentTintColor = RXNativeColor.inkSecondary
+        closeBtn.keyEquivalent = "\u{1b}"
+        closeBtn.toolTip = String(localized: "Close (Esc)")
+
+        let header = NSStackView(views: [title, NSView(), closeBtn])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let topLine = RXNativeHairlineView()
+        topLine.translatesAutoresizingMaskIntoConstraints = false
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        formStack.orientation = .vertical
+        formStack.alignment = .leading
+        formStack.spacing = RX.Space.s5
+        formStack.translatesAutoresizingMaskIntoConstraints = false
+
+        buildAddressSection()
+        buildGeneralSection()
+        buildSSHSection()
+        buildCredentialsSection()
+        buildNotesAndRenewalSection()
+        buildAdvancedSection()
+
+        docView.addSubview(formStack)
+        scrollView.documentView = docView
+
+        let bottomLine = RXNativeHairlineView()
+        bottomLine.translatesAutoresizingMaskIntoConstraints = false
+
+        connectSpinner.style = .spinning
+        connectSpinner.controlSize = .small
+        connectSpinner.isDisplayedWhenStopped = false
+        connectStatusLabel.font = RXNativeFont.body
+        connectStatusLabel.textColor = RXNativeColor.inkSecondary
+        connectStatusLabel.isHidden = true
+
+        saveBtn.target = self
+        saveBtn.action = #selector(saveAndClose)
+        saveBtn.keyEquivalent = "s"
+        saveBtn.keyEquivalentModifierMask = .command
+        saveBtn.toolTip = String(localized: "Save without connecting (⌘S)")
+
+        connectBtn.target = self
+        connectBtn.action = #selector(connectTapped)
+        connectBtn.keyEquivalent = "\r"
+        connectBtn.toolTip = String(localized: "Check the connection, save, and open a terminal (↩)")
+
+        let footer = NSStackView(views: [connectSpinner, connectStatusLabel, NSView(), saveBtn, connectBtn])
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = RX.Space.s2
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(header)
+        view.addSubview(topLine)
+        view.addSubview(scrollView)
+        view.addSubview(bottomLine)
+        view.addSubview(footer)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: RX.Space.s5),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -RX.Space.s5),
+            header.heightAnchor.constraint(equalToConstant: 52),
+
+            topLine.topAnchor.constraint(equalTo: header.bottomAnchor),
+            topLine.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topLine.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topLine.heightAnchor.constraint(equalToConstant: 1),
+
+            scrollView.topAnchor.constraint(equalTo: topLine.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomLine.topAnchor),
+
+            docView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            docView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            docView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+            docView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+
+            formStack.topAnchor.constraint(equalTo: docView.topAnchor, constant: RX.Space.s5),
+            formStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor, constant: RX.Space.s5),
+            formStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor, constant: -RX.Space.s5),
+            formStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor, constant: -RX.Space.s5),
+
+            bottomLine.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bottomLine.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomLine.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            bottomLine.heightAnchor.constraint(equalToConstant: 1),
+
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: RX.Space.s5),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -RX.Space.s5),
+            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 56),
+        ])
+    }
+
+    private func buildAddressSection() {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 10
+        box.layer?.backgroundColor = RXNativeColor.surfaceSunken.cgColor
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        addressField.isBordered = false
+        addressField.drawsBackground = false
+        addressField.focusRingType = .none
+        addressField.placeholderString = String(localized: "IP or hostname")
+        addressField.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        addressField.textColor = RXNativeColor.ink
+        addressField.delegate = self
+        addressField.target = self
+        addressField.action = #selector(connectTapped)
+        addressField.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(addressField)
+        NSLayoutConstraint.activate([
+            box.heightAnchor.constraint(equalToConstant: 38),
+            addressField.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: RX.Space.s3),
+            addressField.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -RX.Space.s3),
+            addressField.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
+
+        addressErrorLabel.font = RXNativeFont.help
+        addressErrorLabel.textColor = RXNativeColor.danger
+        addressErrorLabel.maximumNumberOfLines = 0
+        addressErrorLabel.isHidden = true
+
+        let stack = NSStackView(views: [box, addressErrorLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        formStack.addArrangedSubview(stack)
+        stack.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+        box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    private func buildGeneralSection() {
+        let sec = makeSection(String(localized: "General"))
+
+        labelField.placeholderString = "prod-web-01"
+        labelField.delegate = self
+        addRow(String(localized: "Label"), control: labelField, to: sec)
+
+        groupField.placeholderString = String(localized: "None")
+        groupField.delegate = self
+        groupMenu.translatesAutoresizingMaskIntoConstraints = false
+        groupMenu.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        groupMenu.toolTip = String(localized: "Choose an existing group")
+        let groupRow = NSStackView(views: [groupField, groupMenu])
+        groupRow.orientation = .horizontal
+        groupRow.spacing = RX.Space.s1
+        addRow(String(localized: "Group"), control: groupRow, to: sec)
+
+        tagsField.placeholderString = "prod, tokyo"
+        tagsField.delegate = self
+        addRow(String(localized: "Tags"), control: tagsField, to: sec)
+
+        regionPopup.target = self
+        regionPopup.action = #selector(regionChanged(_:))
+        detectBtn.toolTip = String(localized: "Detect region from server IP")
+        detectBtn.target = self
+        detectBtn.action = #selector(detectRegion)
+        detectSpinner.style = .spinning
+        detectSpinner.controlSize = .small
+        detectSpinner.isDisplayedWhenStopped = false
+        let regionRow = NSStackView(views: [regionPopup, detectBtn, detectSpinner, NSView()])
+        regionRow.orientation = .horizontal
+        regionRow.alignment = .centerY
+        regionRow.spacing = RX.Space.s2
+        addRow(String(localized: "Region"), control: regionRow, to: sec)
+
+        formStack.addArrangedSubview(sec)
+        sec.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+    }
+
+    private func buildSSHSection() {
+        let sec = makeSection("SSH")
+        usernameField.placeholderString = RDMachine.defaultUsername
+        usernameField.font = RXNativeFont.mono
+        usernameField.delegate = self
+        addRow(String(localized: "Username"), control: usernameField, to: sec)
+
+        portField.placeholderString = "22"
+        portField.font = RXNativeFont.mono
+        portField.delegate = self
+        portField.translatesAutoresizingMaskIntoConstraints = false
+        portField.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        portErrorLabel.font = RXNativeFont.help
+        portErrorLabel.textColor = RXNativeColor.danger
+        portErrorLabel.isHidden = true
+        let portRow = NSStackView(views: [portField, portErrorLabel, NSView()])
+        portRow.orientation = .horizontal
+        portRow.alignment = .centerY
+        portRow.spacing = RX.Space.s2
+        addRow(String(localized: "Port"), control: portRow, to: sec)
+
+        formStack.addArrangedSubview(sec)
+        sec.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+    }
+
+    private func buildCredentialsSection() {
+        let sec = makeSection(String(localized: "Credentials"))
+        credPicker.onSelect = { [weak self] id in
+            self?.credentialTypeSelected(id)
+        }
+        let credRow = NSStackView(views: [credPicker, NSView()])
+        credRow.orientation = .horizontal
+        credRow.alignment = .centerY
+        addRow(String(localized: "Sign in with"), control: credRow, to: sec)
+
+        credBodyStack.orientation = .vertical
+        credBodyStack.alignment = .leading
+        credBodyStack.spacing = RX.Space.s2
+        sec.addArrangedSubview(credBodyStack)
+        credBodyStack.widthAnchor.constraint(equalTo: sec.widthAnchor).isActive = true
+
+        credErrorLabel.font = RXNativeFont.help
+        credErrorLabel.textColor = RXNativeColor.danger
+        credErrorLabel.maximumNumberOfLines = 0
+        credErrorLabel.isHidden = true
+        addNote(credErrorLabel, to: sec)
+
+        formStack.addArrangedSubview(sec)
+        sec.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+    }
+
+    private func buildNotesAndRenewalSection() {
+        let sec = makeSection(String(localized: "Notes & VPS Renewal"))
+        notesField.placeholderString = String(localized: "Optional notes (shown on card & inspector)")
+        notesField.delegate = self
+        addRow(String(localized: "Notes"), control: notesField, to: sec)
+
+        renewalSwitch.target = self
+        renewalSwitch.action = #selector(toggleRenewal(_:))
+        addRow(String(localized: "Renewal reminder"), control: renewalSwitch, to: sec)
+
+        renewalDetailsStack.orientation = .vertical
+        renewalDetailsStack.alignment = .leading
+        renewalDetailsStack.spacing = RX.Space.s3
+
+        renewalDatePicker.datePickerStyle = .textFieldAndStepper
+        renewalDatePicker.datePickerElements = .yearMonthDay
+        renewalDatePicker.target = self
+        renewalDatePicker.action = #selector(renewalDateChanged(_:))
+        addRow(String(localized: "Renewal date"), control: renewalDatePicker, to: renewalDetailsStack)
+
+        for cycle in RDMachine.RenewalCycle.allCases { renewalCyclePopup.addItem(withTitle: cycle.localizedTitle) }
+        renewalCyclePopup.target = self
+        renewalCyclePopup.action = #selector(renewalCycleChanged(_:))
+        addRow(String(localized: "Billing cycle"), control: renewalCyclePopup, to: renewalDetailsStack)
+
+        for cur in RDMachine.RenewalCurrency.allCases { renewalCurrencyPopup.addItem(withTitle: cur.pickerLabel) }
+        renewalCurrencyPopup.target = self
+        renewalCurrencyPopup.action = #selector(renewalCurrencyChanged(_:))
+        renewalPriceField.delegate = self
+        renewalPriceSuffix.font = RXNativeFont.help
+        renewalPriceSuffix.textColor = RXNativeColor.inkSecondary
+        let priceRow = NSStackView(views: [renewalCurrencyPopup, renewalPriceField, renewalPriceSuffix])
+        priceRow.orientation = .horizontal
+        priceRow.alignment = .centerY
+        priceRow.spacing = RX.Space.s2
+        addRow(String(localized: "Price"), control: priceRow, to: renewalDetailsStack)
+
+        for days in remindOptions { renewalRemindPopup.addItem(withTitle: String(localized: "\(days) days")) }
+        renewalRemindPopup.target = self
+        renewalRemindPopup.action = #selector(renewalRemindChanged(_:))
+        addRow(String(localized: "Remind before"), control: renewalRemindPopup, to: renewalDetailsStack)
+
+        sec.addArrangedSubview(renewalDetailsStack)
+        renewalDetailsStack.widthAnchor.constraint(equalTo: sec.widthAnchor).isActive = true
+
+        formStack.addArrangedSubview(sec)
+        sec.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+    }
+
+    private func buildAdvancedSection() {
+        let sec = NSStackView()
+        sec.orientation = .vertical
+        sec.alignment = .leading
+        sec.spacing = RX.Space.s3
+
+        advToggleBtn.isBordered = false
+        advToggleBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        advToggleBtn.contentTintColor = RXNativeColor.inkSecondary
+        advToggleBtn.target = self
+        advToggleBtn.action = #selector(toggleAdvanced)
+        sec.addArrangedSubview(advToggleBtn)
+
+        advBodyStack.orientation = .vertical
+        advBodyStack.alignment = .leading
+        advBodyStack.spacing = RX.Space.s3
+
+        startFolderField.placeholderString = String(localized: "Home folder")
+        startFolderField.font = RXNativeFont.mono
+        startFolderField.delegate = self
+        addRow(String(localized: "SFTP start folder"), control: startFolderField, to: advBodyStack)
+
+        snippetPopup.target = self
+        snippetPopup.action = #selector(snippetChanged(_:))
+        addRow(String(localized: "Startup snippet"), control: snippetPopup, to: advBodyStack)
+
+        proxyField.placeholderString = "cloudflared access ssh --hostname %h"
+        proxyField.font = RXNativeFont.mono
+        proxyField.delegate = self
+        addRow(String(localized: "Proxy command"), control: proxyField, to: advBodyStack)
+        addNote(makeHelp(String(localized: "The connection goes through this command instead of directly to the address. %h is the address and %p the port. Leave empty to connect directly.")), to: advBodyStack)
+
+        jumpPopup.target = self
+        jumpPopup.action = #selector(jumpChanged(_:))
+        addRow(String(localized: "Jump host"), control: jumpPopup, to: advBodyStack)
+        addNote(makeHelp(String(localized: "Connect through another saved server (ProxyJump). Works natively on both macOS and iOS, verifying each hop's host key independently.")), to: advBodyStack)
+
+        shellIntSwitch.target = self
+        shellIntSwitch.action = #selector(shellIntegrationChanged(_:))
+        addRow(String(localized: "Shell integration"), control: shellIntSwitch, to: advBodyStack)
+        addNote(makeHelp(String(localized: "Files follows the terminal's folder. Each new terminal types a line that has bash, zsh or fish tell Tamio its folder at every prompt; nothing is changed on the server.")), to: advBodyStack)
+
+        for access in RDMachine.AgentAccess.allCases { agentAccessPopup.addItem(withTitle: access.localizedTitle) }
+        agentAccessPopup.target = self
+        agentAccessPopup.action = #selector(agentAccessChanged(_:))
+        addRow(String(localized: "AI & MCP access"), control: agentAccessPopup, to: advBodyStack)
+        addNote(makeHelp(String(localized: "Read-Only lets agents inspect status and metrics without running commands; Disabled hides this server from MCP.")), to: advBodyStack)
+
+        if !isNew {
+            let bannerLbl = NSTextField(wrappingLabelWithString: banner.isEmpty ? String(localized: "None") : banner)
+            bannerLbl.font = RXNativeFont.mono
+            bannerLbl.textColor = RXNativeColor.inkSecondary
+            bannerLbl.isSelectable = true
+            addRow(String(localized: "Last banner"), control: bannerLbl, to: advBodyStack)
+        }
+
+        sec.addArrangedSubview(advBodyStack)
+        advBodyStack.widthAnchor.constraint(equalTo: sec.widthAnchor).isActive = true
+
+        formStack.addArrangedSubview(sec)
+        sec.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
+    }
+
+    // MARK: Helpers
+
+    private func makeSection(_ title: String) -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = RX.Space.s3
+        let lbl = NSTextField(labelWithString: title.uppercased())
+        lbl.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        lbl.textColor = RXNativeColor.inkSecondary
+        stack.addArrangedSubview(lbl)
+        return stack
+    }
+
+    private func addRow(_ title: String, control: NSView, to parent: NSStackView) {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = RX.Space.s3
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = RXNativeFont.body
+        lbl.textColor = RXNativeColor.inkSecondary
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(control)
+        parent.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: parent.widthAnchor).isActive = true
+    }
+
+    private func addNote(_ view: NSView, to parent: NSStackView) {
+        let wrap = NSView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: wrap.topAnchor),
+            view.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: Self.labelWidth + RX.Space.s3),
+            view.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+        ])
+        parent.addArrangedSubview(wrap)
+        wrap.widthAnchor.constraint(equalTo: parent.widthAnchor).isActive = true
+    }
+
+    private func makeHelp(_ text: String) -> NSTextField {
+        let lbl = NSTextField(wrappingLabelWithString: text)
+        lbl.font = RXNativeFont.help
+        lbl.textColor = RXNativeColor.inkSecondary
+        lbl.maximumNumberOfLines = 0
+        return lbl
+    }
+
+    private func syncAllControls() {
+        addressField.stringValue = draft.address
+        labelField.stringValue = draft.label
+        labelField.placeholderString = trimmedAddress.isEmpty ? "prod-web-01" : trimmedAddress
+        groupField.stringValue = draft.group
+        tagsField.stringValue = draft.tags
+        usernameField.stringValue = draft.username
+        portField.stringValue = draft.port
+        notesField.stringValue = draft.comment
+        renewalSwitch.state = draft.renewalEnabled ? .on : .off
+        renewalDetailsStack.isHidden = !draft.renewalEnabled
+        renewalDatePicker.dateValue = draft.renewalDate
+        if let idx = RDMachine.RenewalCycle.allCases.firstIndex(of: draft.renewalCycle) { renewalCyclePopup.selectItem(at: idx) }
+        if let idx = RDMachine.RenewalCurrency.allCases.firstIndex(of: draft.renewalCurrency) { renewalCurrencyPopup.selectItem(at: idx) }
+        renewalPriceField.stringValue = draft.renewalPrice
+        renewalPriceField.placeholderString = draft.renewalCurrency == .custom ? "$5/mo" : "9.99"
+        renewalPriceSuffix.stringValue = draft.renewalCurrency == .custom ? "" : draft.renewalCycle.shortSuffix
+        renewalPriceSuffix.isHidden = renewalPriceSuffix.stringValue.isEmpty
+        if let idx = remindOptions.firstIndex(of: draft.renewalRemindDays) { renewalRemindPopup.selectItem(at: idx) }
+
+        startFolderField.stringValue = draft.startFolder
+        proxyField.stringValue = draft.proxyCommand
+        shellIntSwitch.state = draft.shellIntegration ? .on : .off
+        if let idx = RDMachine.AgentAccess.allCases.firstIndex(of: draft.agentAccess) { agentAccessPopup.selectItem(at: idx) }
+
+        advToggleBtn.title = (showsAdvanced ? "▾  " : "▸  ") + String(localized: "ADVANCED")
+        advBodyStack.isHidden = !showsAdvanced
+
+        let groups = existingGroups
+        groupMenu.isHidden = groups.isEmpty
+        groupMenu.removeAllItems()
+        groupMenu.addItem(withTitle: "")
+        for g in groups {
+            let item = NSMenuItem(title: g, action: #selector(pickGroup(_:)), keyEquivalent: "")
+            item.target = self
+            groupMenu.menu?.addItem(item)
+        }
+
+        rebuildRegionPopup()
+        rebuildSnippetPopup()
+        rebuildJumpPopup()
+
+        updateCredPicker(animated: false)
+        rebuildCredentialsBody()
+        updateValidationAndFooter()
+    }
+
+    private func rebuildRegionPopup() {
+        regionPopup.removeAllItems()
+        regionPopup.addItem(withTitle: autoRegionLabel())
+        regionPopup.menu?.addItem(.separator())
+        for code in RDMachine.commonRegionCodes {
+            regionPopup.addItem(withTitle: regionOptionTitle(for: code))
+        }
+        if let code = draft.regionCode, let idx = RDMachine.commonRegionCodes.firstIndex(of: code) {
+            regionPopup.selectItem(at: idx + 2)
+        } else {
+            regionPopup.selectItem(at: 0)
+        }
+    }
+
+    private func rebuildSnippetPopup() {
+        snippetPopup.removeAllItems()
+        snippetIDs = [nil]
+        snippetPopup.addItem(withTitle: String(localized: "None"))
+        for snip in store.snippetGroup.snippets {
+            snippetPopup.addItem(withTitle: snip.name)
+            snippetIDs.append(snip.id)
+        }
+        if let idx = snippetIDs.firstIndex(of: draft.startupSnippet) { snippetPopup.selectItem(at: idx) }
+    }
+
+    private func rebuildJumpPopup() {
+        jumpPopup.removeAllItems()
+        jumpIDs = [nil]
+        jumpPopup.addItem(withTitle: String(localized: "None (Direct)"))
+        let candidates = store.machineGroup.machines
+            .filter { $0.id != machine }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        for host in candidates {
+            jumpPopup.addItem(withTitle: host.name)
+            jumpIDs.append(host.id)
+        }
+        if let idx = jumpIDs.firstIndex(of: draft.jumpHostID) { jumpPopup.selectItem(at: idx) }
+    }
+
+    private func rebuildCredentialsBody() {
+        for v in credBodyStack.arrangedSubviews {
+            credBodyStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        passwordTextField = nil
+        passwordSecureField = nil
+
+        switch draft.credential {
+        case .none:
+            addNote(makeHelp(String(localized: "Signs in as \(trimmedUsername) with no password or key, for a server that trusts the connection itself, such as Tailscale SSH.")), to: credBodyStack)
+        case .password:
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.spacing = RX.Space.s1
+            if showsPassword {
+                let tf = NSTextField()
+                tf.placeholderString = String(localized: "Required")
+                tf.font = RXNativeFont.mono
+                tf.stringValue = draft.password
+                tf.delegate = self
+                passwordTextField = tf
+                row.addArrangedSubview(tf)
+            } else {
+                let sf = NSSecureTextField()
+                sf.placeholderString = String(localized: "Required")
+                sf.font = RXNativeFont.mono
+                sf.stringValue = draft.password
+                sf.delegate = self
+                passwordSecureField = sf
+                row.addArrangedSubview(sf)
             }
-            row("Group") {
-                HStack(spacing: RX.Space.s1) {
-                    TextField("None", text: $draft.group)
-                        .textFieldStyle(.rx)
-                    if !existingGroups.isEmpty {
-                        Menu {
-                            ForEach(existingGroups, id: \.self) { item in
-                                Button(item) { draft.group = item }
-                            }
-                        } label: {
-                            Label("Existing Groups", rx: "chevron.down")
-                        }
-                        .menuStyle(.button)
-                        .menuIndicator(.hidden)
-                        .buttonStyle(.rx(iconOnly: true))
-                        .fixedSize()
-                        .help(String(localized: "Choose an existing group"))
-                    }
+            let eye = NSButton(image: NSImage(systemSymbolName: showsPassword ? "eye.slash" : "eye", accessibilityDescription: nil) ?? NSImage(), target: self, action: #selector(toggleShowPassword))
+            eye.isBordered = false
+            eye.contentTintColor = RXNativeColor.inkSecondary
+            eye.toolTip = showsPassword ? String(localized: "Hide") : String(localized: "Show")
+            row.addArrangedSubview(eye)
+            addRow(String(localized: "Password"), control: row, to: credBodyStack)
+            addNote(makeHelp(String(localized: "Kept with this server only.")), to: credBodyStack)
+        case .key:
+            let available = keys
+            keyIDs = available.map(\.id)
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            if available.isEmpty {
+                popup.addItem(withTitle: String(localized: "No keys yet"))
+                popup.isEnabled = false
+            } else {
+                popup.addItem(withTitle: String(localized: "Choose a key"))
+                for key in available { popup.addItem(withTitle: keyTitle(key)) }
+                if let id = draft.key, let idx = keyIDs.firstIndex(of: id) {
+                    popup.selectItem(at: idx + 1)
+                } else {
+                    popup.selectItem(at: 0)
                 }
             }
-            row("Tags") {
-                TextField("prod, tokyo", text: $draft.tags)
-                    .textFieldStyle(.rx)
-                    .disableAutocorrection(true)
-            }
-            row("Region") {
-                HStack(spacing: RX.Space.s2) {
-                    Picker("Region", selection: $draft.regionCode) {
-                        Text(autoRegionLabel).tag(String?.none)
-                        Divider()
-                        ForEach(RDMachine.commonRegionCodes, id: \.self) { code in
-                            Text(regionOptionTitle(for: code)).tag(String?.some(code))
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 230, alignment: .leading)
+            popup.target = self
+            popup.action = #selector(keyChanged(_:))
+            let newKeyBtn = RXNativeSettingsStack.makeButton(String(localized: "New Key…"), target: self, action: #selector(newKeyTapped))
+            let row = NSStackView(views: [popup, newKeyBtn])
+            row.orientation = .horizontal
+            row.spacing = RX.Space.s2
+            addRow(String(localized: "Key"), control: row, to: credBodyStack)
 
-                    Button(action: detectRegionFromIP) {
-                        if detectingRegion {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Label("Detect from IP", rx: "location.magnifyingglass")
-                        }
-                    }
-                    .buttonStyle(.rx(iconOnly: true))
-                    .disabled(trimmedAddress.isEmpty || detectingRegion)
-                    .help(String(localized: "Detect region from server IP"))
+            if let id = draft.key {
+                let key = store.identityGroup[id]
+                let desc = key.usesAgent
+                    ? String(localized: "Signs in as \(trimmedUsername) with a key the SSH agent holds.")
+                    : String(localized: "Signs in as \(trimmedUsername). The key is kept in Identities, for other servers too.")
+                let noteRow = NSStackView(views: [makeHelp(desc)])
+                noteRow.orientation = .horizontal
+                noteRow.alignment = .top
+                noteRow.spacing = RX.Space.s2
+                if !key.publicKey.isEmpty {
+                    noteRow.addArrangedSubview(RXNativeSettingsStack.makeButton(String(localized: "Copy Public Key"), small: true, target: self, action: #selector(copyPublicKey)))
                 }
+                addNote(noteRow, to: credBodyStack)
             }
         }
     }
 
-    /// Live preview of what auto-detection finds from the draft's label, address, group, or tags.
-    private var autoRegionLabel: String {
+    private func updateValidationAndFooter() {
+        portErrorLabel.isHidden = portIsValid
+        addressErrorLabel.stringValue = addressError ?? ""
+        addressErrorLabel.isHidden = addressError == nil
+        credErrorLabel.stringValue = credentialsError ?? ""
+        credErrorLabel.isHidden = credentialsError == nil
+        detectBtn.isEnabled = !trimmedAddress.isEmpty && !detectingRegion
+        if detectingRegion { detectSpinner.startAnimation(nil) } else { detectSpinner.stopAnimation(nil) }
+        saveBtn.isEnabled = canSave && !connecting
+        connectBtn.isEnabled = canSave && !connecting
+        if connecting {
+            connectSpinner.startAnimation(nil)
+            connectStatusLabel.isHidden = false
+        } else {
+            connectSpinner.stopAnimation(nil)
+            connectStatusLabel.isHidden = true
+        }
+    }
+
+    private func autoRegionLabel() -> String {
         var preview = RDMachine(
             remoteAddress: trimmedAddress,
             name: draft.label.trimmingCharacters(in: .whitespaces).isEmpty ? trimmedAddress : draft.label,
@@ -246,358 +846,181 @@ struct ServerEditorDialog: View {
         return flag.isEmpty ? name : "\(flag) \(name)"
     }
 
-    private func detectRegionFromIP() {
-        let host = trimmedAddress
-        guard !host.isEmpty, !detectingRegion else { return }
-        detectingRegion = true
-        Task {
-            let detected = await MachineGeoLocator.shared.lookupRegionCode(for: host)
-            await MainActor.run {
-                detectingRegion = false
-                if let detected {
-                    draft.regionCode = detected
-                }
-            }
-        }
-    }
-
-    var sshSection: some View {
-        section("SSH") {
-            row("Username") {
-                TextField(RDMachine.defaultUsername, text: $draft.username)
-                    .textFieldStyle(.rxMono)
-                    .disableAutocorrection(true)
-            }
-            row("Port") {
-                HStack(spacing: RX.Space.s2) {
-                    TextField("22", text: $draft.port)
-                        .textFieldStyle(.rxMono)
-                        .frame(width: 80)
-                    if !portIsValid {
-                        HelpText("1–65535", isError: true)
-                    }
-                    Spacer()
-                }
-            }
-        }
-    }
-
-    /// The identities that are SSH keys, stored or held by an agent, for the
-    /// key picker.
-    var keys: [RDIdentity] {
-        store.identityGroup.shared.filter { !$0.privateKey.isEmpty || $0.usesAgent }
-    }
-
-    /// "work · 1Password · ED25519": an agent's keys name their agent, unless
-    /// the identity's name already does, so they stand apart from stored ones.
-    func keyTitle(_ identity: RDIdentity) -> String {
+    private func keyTitle(_ identity: RDIdentity) -> String {
         let agent = identity.agentName.flatMap { identity.displayName.contains($0) ? nil : $0 }
         return [identity.displayName, agent, identity.keyAlgorithm?.uppercased()].compactMap(\.self).joined(separator: " · ")
     }
 
-    var credentialsSection: some View {
-        section("Credentials") {
-            row("Sign in with") {
-                RXSegmented(selection: $draft.credential, options: [
-                    .init(.password, "Password"),
-                    .init(.key, "SSH key"),
-                    .init(.none, "None"),
-                ], caps: false)
-                Spacer(minLength: 0)
-            }
-            switch draft.credential {
-            case .none:
-                note {
-                    HelpText("Signs in as \(trimmedUsername) with no password or key, for a server that trusts the connection itself, such as Tailscale SSH.")
-                }
-            case .password:
-                row("Password") {
-                    secretField(placeholder: "Required")
-                }
-                note {
-                    HelpText("Kept with this server only.")
-                }
-            case .key:
-                row("Key") {
-                    HStack(spacing: RX.Space.s2) {
-                        RXPicker(
-                            selection: $draft.key,
-                            options: keys.map { .init($0.id, keyTitle($0)) },
-                            placeholder: keys.isEmpty ? String(localized: "No keys yet") : String(localized: "Choose a key")
-                        )
-                        Button("New Key…") { addsKey = true }
-                            .buttonStyle(.rx)
-                            .help(String(localized: "Add a key to Identities: paste it, load it or generate one"))
-                    }
-                }
-                if let id = draft.key {
-                    let key = store.identityGroup[id]
-                    note {
-                        if key.usesAgent {
-                            HelpText("Signs in as \(trimmedUsername) with a key the SSH agent holds.")
-                        } else {
-                            HelpText("Signs in as \(trimmedUsername). The key is kept in Identities, for other servers too.")
-                        }
-                        Spacer(minLength: 0)
-                        if !key.publicKey.isEmpty {
-                            Button("Copy Public Key") { Dialogs.sendPasteboard(str: key.publicKey) }
-                                .buttonStyle(.rx(size: .small))
-                                .help(String(localized: "For the server's ~/.ssh/authorized_keys"))
-                        }
-                    }
-                }
-            }
-            if let credentialsError {
-                note {
-                    HelpText(credentialsError, isError: true)
-                }
-            }
+    // MARK: Delegate & Actions
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === addressField {
+            draft.address = field.stringValue
+            labelField.placeholderString = trimmedAddress.isEmpty ? "prod-web-01" : trimmedAddress
+            rebuildRegionPopup()
+        } else if field === labelField {
+            draft.label = field.stringValue
+            rebuildRegionPopup()
+        } else if field === groupField {
+            draft.group = field.stringValue
+            rebuildRegionPopup()
+        } else if field === tagsField {
+            draft.tags = field.stringValue
+            rebuildRegionPopup()
+        } else if field === usernameField {
+            draft.username = field.stringValue
+        } else if field === portField {
+            draft.port = field.stringValue
+        } else if field === passwordTextField || field === passwordSecureField {
+            draft.password = field.stringValue
+        } else if field === notesField {
+            draft.comment = field.stringValue
+        } else if field === renewalPriceField {
+            draft.renewalPrice = field.stringValue
+        } else if field === startFolderField {
+            draft.startFolder = field.stringValue
+        } else if field === proxyField {
+            draft.proxyCommand = field.stringValue
         }
-        .sheet(isPresented: $addsKey) {
-            IdentityEditorSheet { created in
-                addsKey = false
-                if let created { draft.key = created }
-            }
-            .environmentObject(TamioStore.shared)
+        updateValidationAndFooter()
+    }
+
+    @objc private func pickGroup(_ sender: NSMenuItem) {
+        draft.group = sender.title
+        groupField.stringValue = sender.title
+        rebuildRegionPopup()
+    }
+
+    @objc private func regionChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 2, idx - 2 < RDMachine.commonRegionCodes.count {
+            draft.regionCode = RDMachine.commonRegionCodes[idx - 2]
+        } else {
+            draft.regionCode = nil
         }
     }
 
-    var advancedSection: some View {
-        VStack(alignment: .leading, spacing: RX.Space.s3) {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) { showsAdvanced.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(rx: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .rotationEffect(.degrees(showsAdvanced ? 90 : 0))
-                    CapsLabel("Advanced")
-                    Spacer()
-                }
-                .contentShape(Rectangle())
+    @objc private func detectRegion() {
+        let host = trimmedAddress
+        guard !host.isEmpty, !detectingRegion else { return }
+        detectingRegion = true
+        updateValidationAndFooter()
+        Task { [weak self] in
+            let detected = await MachineGeoLocator.shared.lookupRegionCode(for: host)
+            guard let self else { return }
+            self.detectingRegion = false
+            if let detected {
+                self.draft.regionCode = detected
+                self.rebuildRegionPopup()
             }
-            .buttonStyle(.plain)
-            if showsAdvanced {
-                VStack(alignment: .leading, spacing: RX.Space.s3) {
-                    row("SFTP start folder") {
-                        TextField("Home folder", text: $draft.startFolder)
-                            .textFieldStyle(.rxMono)
-                            .disableAutocorrection(true)
-                    }
-                    row("Startup snippet") {
-                        RXPicker(
-                            selection: $draft.startupSnippet,
-                            options: [.init(nil, "None")] + store.snippetGroup.snippets.map { .init($0.id, $0.name) }
-                        )
-                    }
-                    row("Comment") {
-                        TextField("Optional", text: $draft.comment)
-                            .textFieldStyle(.rx)
-                    }
-                    row("Proxy command") {
-                        TextField("cloudflared access ssh --hostname %h", text: $draft.proxyCommand)
-                            .textFieldStyle(.rxMono)
-                            .disableAutocorrection(true)
-                    }
-                    note {
-                        HelpText("The connection goes through this command instead of directly to the address. %h is the address and %p the port. Leave empty to connect directly.")
-                    }
-                    row("Jump host") {
-                        let candidates = store.machineGroup.machines
-                            .filter { $0.id != machine }
-                            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                        Picker("Jump host", selection: $draft.jumpHostID) {
-                            Text("None (Direct)").tag(RDMachine.ID?.none)
-                            ForEach(candidates) { host in
-                                Text(verbatim: host.name).tag(RDMachine.ID?.some(host.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 220, alignment: .leading)
-                    }
-                    note {
-                        HelpText("Connect through another saved server (ProxyJump). Works natively on both macOS and iOS, verifying each hop's host key independently.")
-                    }
-                    row("Shell integration") {
-                        Toggle("Shell integration", isOn: $draft.shellIntegration)
-                            .labelsHidden()
-                            .rxSwitchToggle()
-                            .tint(.rxAccent)
-                            .controlSize(.small)
-                    }
-                    note {
-                        HelpText("Files follows the terminal's folder. Each new terminal types a line that has bash, zsh or fish tell Tamio its folder at every prompt; nothing is changed on the server.")
-                    }
-                    row("AI & MCP access") {
-                        Picker("AI & MCP access", selection: $draft.agentAccess) {
-                            ForEach(RDMachine.AgentAccess.allCases) { access in
-                                Text(access.localizedTitle).tag(access)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 180, alignment: .leading)
-                    }
-                    note {
-                        HelpText("Read-Only lets agents inspect status and metrics without running commands; Disabled hides this server from MCP.")
-                    }
-                    if !isNew {
-                        row("Last banner") {
-                            RXValueField(banner, placeholder: "None", monospaced: true)
-                        }
-                    }
-                }
-                .transition(.opacity)
-            }
+            self.updateValidationAndFooter()
         }
     }
 
-    var notesAndRenewalSection: some View {
-        section("Notes & VPS Renewal") {
-            row("Notes") {
-                TextField("Optional notes (shown on card & inspector)", text: $draft.comment, axis: .vertical)
-                    .lineLimit(1 ... 3)
-                    .textFieldStyle(.rx)
-            }
-            row("Renewal reminder") {
-                Toggle("Renewal reminder", isOn: $draft.renewalEnabled)
-                    .labelsHidden()
-                    .rxSwitchToggle()
-                    .tint(.rxAccent)
-                    .controlSize(.small)
-            }
-            if draft.renewalEnabled {
-                row("Renewal date") {
-                    DatePicker("", selection: $draft.renewalDate, displayedComponents: .date)
-                        .labelsHidden()
-                }
-                row("Billing cycle") {
-                    Picker("Billing cycle", selection: $draft.renewalCycle) {
-                        ForEach(RDMachine.RenewalCycle.allCases) { cycle in
-                            Text(cycle.localizedTitle).tag(cycle)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 160, alignment: .leading)
-                }
-                row("Price") {
-                    HStack(spacing: RX.Space.s2) {
-                        Picker("Currency", selection: $draft.renewalCurrency) {
-                            ForEach(RDMachine.RenewalCurrency.allCases) { currency in
-                                Text(currency.pickerLabel).tag(currency)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 118)
+    private func updateCredPicker(animated: Bool) {
+        let items: [RXMailPickerItem] = [
+            RXMailPickerItem(id: "password", title: String(localized: "Password"), systemImage: "key.fill", tint: .systemOrange, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "key", title: String(localized: "SSH key"), systemImage: "key.horizontal.fill", tint: .systemBlue, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "none", title: String(localized: "None"), systemImage: "lock.open.fill", tint: .systemGray, showsTitleWhenUnselected: true),
+        ]
+        let selected: String = switch draft.credential {
+        case .password: "password"
+        case .key: "key"
+        case .none: "none"
+        }
+        credPicker.configure(items: items, selectedID: selected, animated: animated)
+    }
 
-                        TextField(draft.renewalCurrency == .custom ? "$5/mo" : "9.99", text: $draft.renewalPrice)
-                            .textFieldStyle(.rx)
+    private func credentialTypeSelected(_ id: String) {
+        draft.credential = switch id {
+        case "key": .key
+        case "none": .none
+        default: .password
+        }
+        credentialsError = nil
+        updateCredPicker(animated: true)
+        rebuildCredentialsBody()
+        updateValidationAndFooter()
+    }
 
-                        if !draft.renewalCycle.shortSuffix.isEmpty, draft.renewalCurrency != .custom {
-                            Text(draft.renewalCycle.shortSuffix)
-                                .font(.rxHelp)
-                                .foregroundStyle(.rxInkSecondary)
-                                .fixedSize()
-                        }
-                    }
-                }
-                row("Remind before") {
-                    Picker("Remind before", selection: $draft.renewalRemindDays) {
-                        Text("3 days").tag(3)
-                        Text("7 days").tag(7)
-                        Text("14 days").tag(14)
-                        Text("30 days").tag(30)
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 140, alignment: .leading)
-                }
-            }
+    @objc private func toggleShowPassword() {
+        showsPassword.toggle()
+        rebuildCredentialsBody()
+    }
+
+    @objc private func keyChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        draft.key = (idx > 0 && idx - 1 < keyIDs.count) ? keyIDs[idx - 1] : nil
+        rebuildCredentialsBody()
+    }
+
+    @objc private func newKeyTapped() { onRequestNewKey?() }
+
+    @objc private func copyPublicKey() {
+        if let id = draft.key {
+            let pub = store.identityGroup[id].publicKey
+            if !pub.isEmpty { Dialogs.sendPasteboard(str: pub) }
         }
     }
 
-    var footer: some View {
-        HStack(spacing: RX.Space.s2) {
-            if connecting {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Connecting…")
-                    .font(.rxBody)
-                    .foregroundStyle(.rxInkSecondary)
-            }
-            Spacer()
-            Button("Save", action: saveAndClose)
-                .buttonStyle(.rx)
-                .disabled(!canSave || connecting)
-                .keyboardShortcut("s", modifiers: .command)
-                .help(String(localized: "Save without connecting (⌘S)"))
-            Button("Connect", action: connect)
-                .buttonStyle(.rxPrimary)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave || connecting)
-                .help(String(localized: "Check the connection, save, and open a terminal (↩)"))
-        }
-        .padding(.horizontal, RX.Space.s5)
-        .frame(height: 56)
+    @objc private func toggleRenewal(_ sender: NSSwitch) {
+        draft.renewalEnabled = sender.state == .on
+        renewalDetailsStack.isHidden = !draft.renewalEnabled
     }
 
-    func secretField(placeholder: LocalizedStringKey) -> some View {
-        HStack(spacing: RX.Space.s1) {
-            Group {
-                if showsPassword {
-                    TextField(placeholder, text: $draft.password)
-                } else {
-                    SecureField(placeholder, text: $draft.password)
-                }
-            }
-            .textFieldStyle(.rxMono)
-            Button {
-                showsPassword.toggle()
-            } label: {
-                Label(showsPassword ? String(localized: "Hide") : String(localized: "Show"), rx: showsPassword ? "eye.slash" : "eye")
-            }
-            .buttonStyle(.rx(.plain, iconOnly: true))
-            .help(showsPassword ? String(localized: "Hide") : String(localized: "Show"))
+    @objc private func renewalDateChanged(_ sender: NSDatePicker) { draft.renewalDate = sender.dateValue }
+    @objc private func renewalCycleChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < RDMachine.RenewalCycle.allCases.count {
+            draft.renewalCycle = RDMachine.RenewalCycle.allCases[idx]
+            renewalPriceSuffix.stringValue = draft.renewalCurrency == .custom ? "" : draft.renewalCycle.shortSuffix
+            renewalPriceSuffix.isHidden = renewalPriceSuffix.stringValue.isEmpty
         }
     }
 
-    func section(_ title: LocalizedStringKey, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: RX.Space.s3) {
-            CapsLabel(title)
-            content()
+    @objc private func renewalCurrencyChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < RDMachine.RenewalCurrency.allCases.count {
+            draft.renewalCurrency = RDMachine.RenewalCurrency.allCases[idx]
+            renewalPriceField.placeholderString = draft.renewalCurrency == .custom ? "$5/mo" : "9.99"
+            renewalPriceSuffix.stringValue = draft.renewalCurrency == .custom ? "" : draft.renewalCycle.shortSuffix
+            renewalPriceSuffix.isHidden = renewalPriceSuffix.stringValue.isEmpty
         }
     }
 
-    /// A label in its column, then the field.
-    func row(_ title: LocalizedStringKey, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: RX.Space.s3) {
-            Text(title)
-                .font(.rxBody)
-                .foregroundStyle(.rxInkSecondary)
-                .frame(width: Self.labelWidth, alignment: .leading)
-            content()
-        }
+    @objc private func renewalRemindChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < remindOptions.count { draft.renewalRemindDays = remindOptions[idx] }
     }
 
-    /// A note about the row above it, starting where its field does, so every
-    /// field and its note share one leading edge.
-    func note(@ViewBuilder content: () -> some View) -> some View {
-        HStack(alignment: .top, spacing: RX.Space.s2) {
-            content()
-        }
-        .padding(.leading, Self.labelWidth + RX.Space.s3)
+    @objc private func toggleAdvanced() {
+        showsAdvanced.toggle()
+        advToggleBtn.title = (showsAdvanced ? "▾  " : "▸  ") + String(localized: "ADVANCED")
+        advBodyStack.isHidden = !showsAdvanced
     }
 
-    static var labelWidth: CGFloat { 110 }
+    @objc private func snippetChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < snippetIDs.count { draft.startupSnippet = snippetIDs[idx] }
+    }
 
-    // MARK: - Loading and saving
+    @objc private func jumpChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < jumpIDs.count { draft.jumpHostID = jumpIDs[idx] }
+    }
 
-    func load() {
-        defer {
-            loaded = draft
-            if isNew { addressFocused = true }
-        }
+    @objc private func shellIntegrationChanged(_ sender: NSSwitch) { draft.shellIntegration = sender.state == .on }
+    @objc private func agentAccessChanged(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        if idx >= 0, idx < RDMachine.AgentAccess.allCases.count { draft.agentAccess = RDMachine.AgentAccess.allCases[idx] }
+    }
+
+    // MARK: Load / Save / Connect
+
+    private func loadDraft() {
+        defer { loaded = draft }
         guard let machine else {
-            // A new server signs in with a key when there is one to choose:
-            // the first the picker lists.
             if let first = keys.first {
                 draft.credential = .key
                 draft.key = first.id
@@ -635,8 +1058,6 @@ struct ServerEditorDialog: View {
         }
         guard let identity, identity.hasCredentials else { return }
         if identity.privateKey.isEmpty, !identity.usesAgent {
-            // A password: the server's own, or a password identity from
-            // before identities were keys only.
             draft.password = identity.password
             draft.credential = .password
         } else {
@@ -645,8 +1066,7 @@ struct ServerEditorDialog: View {
         }
     }
 
-    /// The private identity this server already has, if any.
-    var existingPrivateIdentity: RDIdentity? {
+    private var existingPrivateIdentity: RDIdentity? {
         guard let machine,
               let raw = store.machineGroup[machine].associatedIdentity,
               let id = UUID(uuidString: raw)
@@ -655,14 +1075,10 @@ struct ServerEditorDialog: View {
         return identity.isPrivate ? identity : nil
     }
 
-    /// What the server signs in with: its own password, kept as a private
-    /// identity, or a key from Identities; nil for None.
-    func credentialsToUse() -> RDIdentity? {
+    private func credentialsToUse() -> RDIdentity? {
         switch draft.credential {
-        case .none:
-            return nil
-        case .key:
-            return draft.key.map { store.identityGroup[$0] }
+        case .none: return nil
+        case .key: return draft.key.map { store.identityGroup[$0] }
         case .password:
             guard !draft.password.isEmpty else { return nil }
             var identity = existingPrivateIdentity ?? RDIdentity(authenticAutomatically: false)
@@ -676,8 +1092,7 @@ struct ServerEditorDialog: View {
         }
     }
 
-    /// Why the server cannot sign in yet, or nil.
-    func credentialsProblem() -> String? {
+    private func credentialsProblem() -> String? {
         switch draft.credential {
         case .password where draft.password.isEmpty:
             String(localized: "Type the password.")
@@ -691,12 +1106,9 @@ struct ServerEditorDialog: View {
     }
 
     @discardableResult
-    func save(banner capturedBanner: String? = nil) -> RDMachine {
-        // A new server has never been connected to; RXFormat shows the epoch as "Never".
+    private func save(banner capturedBanner: String? = nil) -> RDMachine {
         var target = machine.map { store.machineGroup[$0] } ?? RDMachine(lastConnection: Date(timeIntervalSince1970: 0))
-        if target.remoteAddress != trimmedAddress {
-            target.clearGeoLocation()
-        }
+        if target.remoteAddress != trimmedAddress { target.clearGeoLocation() }
         target.remoteAddress = trimmedAddress
         target.remotePort = draft.port
         target.username = trimmedUsername
@@ -720,12 +1132,8 @@ struct ServerEditorDialog: View {
 
         let previousPrivate = existingPrivateIdentity
         let identity = credentialsToUse()
-        if let identity, identity.isPrivate {
-            store.identityGroup.insert(identity)
-        }
-        if let previousPrivate, previousPrivate.id != identity?.id {
-            store.identityGroup.delete(previousPrivate.id)
-        }
+        if let identity, identity.isPrivate { store.identityGroup.insert(identity) }
+        if let previousPrivate, previousPrivate.id != identity?.id { store.identityGroup.delete(previousPrivate.id) }
         target.associatedIdentity = identity?.id.uuidString
         target.signsInWithoutCredentials = draft.credential == .none
 
@@ -738,49 +1146,45 @@ struct ServerEditorDialog: View {
         if !target.isLocalOrPrivateAddress, target.detectedRegionCode == nil || target.geoLocation == nil {
             let savedID = target.id
             let targetStore = store
-            Task {
-                await MachineGeoLocator.shared.resolveAndPersistIfNeeded(machineID: savedID, in: targetStore)
-            }
+            Task { await MachineGeoLocator.shared.resolveAndPersistIfNeeded(machineID: savedID, in: targetStore) }
         }
         return target
     }
 
-    func saveAndClose() {
+    @objc private func saveAndClose() {
         guard canSave else { return }
         save()
         close()
     }
 
-    func requestClose() {
+    @objc private func requestClose() {
         guard isDirty else { return close() }
         Dialogs.requiresConfirmation(
             message: isNew ? String(localized: "Discard this new server?") : String(localized: "Discard your changes?"),
             confirmTitle: String(localized: "Discard"),
             destructive: true,
             always: true
-        ) { confirmed in
-            if confirmed { close() }
+        ) { [weak self] confirmed in
+            if confirmed { self?.close() }
         }
     }
 
-    func close() {
+    private func close() {
         withAnimation(.easeOut(duration: 0.2)) { router.serverEditor = nil }
     }
 
-    // MARK: - Connecting
-
-    /// Connects first; saves and opens a terminal once a login works.
-    func connect() {
+    @objc private func connectTapped() {
         guard canSave, !connecting else { return }
         addressError = nil
         credentialsError = credentialsProblem()
+        updateValidationAndFooter()
         guard credentialsError == nil else { return }
         connecting = true
+        updateValidationAndFooter()
         let host = trimmedAddress
         let port = draft.port
         let username = trimmedUsername
         let proxyCommand = draft.proxyCommand
-        // Nil only for None: credentialsProblem() has checked the others.
         let chosen = credentialsToUse()
         let timeout = store.timeoutNumber
         DispatchQueue.global().async {
@@ -790,9 +1194,11 @@ struct ServerEditorDialog: View {
             guard shell.isConnected else {
                 let refusal = shell.hostKeyRefusal
                 let proxyFailure = shell.getLastError()
-                onMainThread {
-                    connecting = false
-                    addressError = refusal ?? proxyFailure ?? String(localized: "Could not reach \(host) on port \(port).")
+                onMainThread { [weak self] in
+                    guard let self else { return }
+                    self.connecting = false
+                    self.addressError = refusal ?? proxyFailure ?? String(localized: "Could not reach \(host) on port \(port).")
+                    self.updateValidationAndFooter()
                 }
                 return
             }
@@ -802,42 +1208,43 @@ struct ServerEditorDialog: View {
                 shell.authenticateWithoutCredentials(username)
             }
             let authenticated = shell.isAuthenticated
-            // What the server wants instead, when it would not take nothing,
-            // or what the SSH agent said: not running, no such key, no approval.
             let wanted = authenticated ? nil : shell.getLastError()
             let banner = shell.remoteBanner ?? ""
             shell.requestDisconnectAndWait()
-            onMainThread {
-                connecting = false
+            onMainThread { [weak self] in
+                guard let self else { return }
+                self.connecting = false
                 if authenticated {
-                    let created = save(banner: banner)
-                    close()
-                    onMainThread(delay: 0.2) {
-                        AppRouter.shared.openTerminal(machine: created.id)
-                    }
+                    let created = self.save(banner: banner)
+                    self.close()
+                    onMainThread(delay: 0.2) { AppRouter.shared.openTerminal(machine: created.id) }
                 } else if let chosen {
                     let refused = String(localized: "\(host) did not accept this key for \(username). Add its public key to ~/.ssh/authorized_keys there.")
                     if chosen.usesAgent {
-                        credentialsError = wanted ?? refused
+                        self.credentialsError = wanted ?? refused
                     } else {
                         let base = chosen.privateKey.isEmpty
                             ? String(localized: "\(username) could not sign in to \(host) with this password.")
                             : refused
-                        credentialsError = [base, wanted].compactMap { message in
-                            guard let message, !message.isEmpty else { return nil }
-                            return message
+                        self.credentialsError = [base, wanted].compactMap { m in
+                            guard let m, !m.isEmpty else { return nil }
+                            return m
                         }.joined(separator: " ")
                     }
                 } else {
-                    credentialsError = [String(localized: "\(host) did not let \(username) in without a password or key."), wanted]
+                    self.credentialsError = [String(localized: "\(host) did not let \(username) in without a password or key."), wanted]
                         .compactMap(\.self).joined(separator: " ")
                 }
+                self.updateValidationAndFooter()
             }
         }
     }
 }
 
+private final class EditorFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 extension Notification.Name {
-    /// A click on the dimmed window around the server editor.
     static let serverEditorWantsClose = Notification.Name("sb.moe.tamio.serverEditorWantsClose")
 }

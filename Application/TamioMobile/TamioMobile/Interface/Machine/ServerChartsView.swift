@@ -2,16 +2,18 @@
 //  ServerChartsView.swift
 //  TamioMobile
 //
-//  Animated real-time telemetry charts tab inside ServerDetailView:
+//  Pure UIKit + CoreGraphics 6-chart real-time telemetry tab inside ServerDetailView:
 //  CPU, Memory / Swap, Disk, Processes, Upload / Download, and TCP / UDP.
+//  Eliminates per-tick SwiftUI `Charts` mark diffing on iPhone and iPad.
 //
 
-import Charts
+import Combine
 import MachineStatus
 import MachineStatusView
 import SwiftUI
 import TamioDesign
 import TamioModule
+import UIKit
 
 // MARK: - Telemetry History Store
 
@@ -94,8 +96,6 @@ final class MobileTelemetryChartsStore: ObservableObject {
     private var lastSyncedDate: Date?
     private var pollingSockets = false
 
-    /// Syncs from `MonitorSession.history` on first open and appends live
-    /// readings whenever `session.lastUpdate` advances.
     func sync(from session: MonitorSession) {
         guard !isPaused else { return }
         let history = session.history
@@ -113,7 +113,7 @@ final class MobileTelemetryChartsStore: ObservableObject {
                 } else {
                     anchor.addingTimeInterval(Double(index - (count - 1)) * fallbackInterval)
                 }
-                let sample = Sample(
+                seeded.append(Sample(
                     id: allocateSampleID(),
                     timestamp: ts,
                     cpu: history.cpu[index],
@@ -123,8 +123,7 @@ final class MobileTelemetryChartsStore: ObservableObject {
                     processes: index < history.processes.count ? history.processes[index] : Double(session.status.system.totalProcs),
                     upload: index < history.transmit.count ? history.transmit[index] : 0,
                     download: index < history.receive.count ? history.receive[index] : 0
-                )
-                seeded.append(sample)
+                ))
             }
             samples = Array(seeded.suffix(Self.capacity))
             lastSyncedDate = session.lastUpdate ?? seeded.last?.timestamp
@@ -137,7 +136,7 @@ final class MobileTelemetryChartsStore: ObservableObject {
 
         let status = session.status
         guard status.hasData else { return }
-        let sample = Sample(
+        samples.append(Sample(
             id: allocateSampleID(),
             timestamp: updatedAt,
             cpu: Double(status.processor.summary.sumUsed),
@@ -147,15 +146,12 @@ final class MobileTelemetryChartsStore: ObservableObject {
             processes: Double(status.system.totalProcs),
             upload: Double(status.physicalTransmitPerSecond),
             download: Double(status.physicalReceivePerSecond)
-        )
-        samples.append(sample)
+        ))
         if samples.count > Self.capacity {
             samples.removeFirst(samples.count - Self.capacity)
         }
     }
 
-    /// Reads active TCP and UDP socket counts directly from `/proc/net/sockstat*`
-    /// on Linux or `netstat` on Darwin.
     func pollSockets(_ session: MonitorSession) async {
         guard !isPaused, !pollingSockets, session.phase == .connected else { return }
         pollingSockets = true
@@ -182,844 +178,584 @@ final class MobileTelemetryChartsStore: ObservableObject {
 
         socketProbed = true
         guard !isPaused else { return }
-        let point = SocketSample(
-            id: allocateSocketID(),
-            timestamp: Date(),
-            tcp: tcp,
-            udp: udp
-        )
-        socketSamples.append(point)
+        socketSamples.append(SocketSample(id: allocateSocketID(), timestamp: Date(), tcp: tcp, udp: udp))
         if socketSamples.count > Self.capacity {
             socketSamples.removeFirst(socketSamples.count - Self.capacity)
         }
     }
 
-    private func allocateSampleID() -> Int {
-        defer { nextSampleID += 1 }
-        return nextSampleID
-    }
-
-    private func allocateSocketID() -> Int {
-        defer { nextSocketID += 1 }
-        return nextSocketID
-    }
+    private func allocateSampleID() -> Int { defer { nextSampleID += 1 }; return nextSampleID }
+    private func allocateSocketID() -> Int { defer { nextSocketID += 1 }; return nextSocketID }
 }
 
-// MARK: - Detail Charts Tab
+// MARK: - CoreGraphics Chart Canvas & Card
 
-struct DetailChartsTab: View {
-    @ObservedObject var session: MonitorSession
-    @ObservedObject private var model: MobileTelemetryChartsStore
-    @State private var appeared = false
-    @State private var hasPlayedRevealHaptic = false
-    @State private var containerWidth: CGFloat = 0
-
-    init(session: MonitorSession, machineID: RDMachine.ID) {
-        self.session = session
-        model = MobileTelemetryChartsStore.of(machineID)
-    }
-
-    var body: some View {
-        let columns = gridColumns(for: containerWidth)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                statusStrip
-
-                if !session.status.hasData, model.samples.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Loading metrics…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 56)
-                } else {
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        cpuChartCard
-                        memorySwapChartCard
-                        diskChartCard
-                        processesChartCard
-                        bandwidthChartCard
-                        socketChartCard
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
-        .appleGroupedBackground()
-        .onAppear {
-            model.sync(from: session)
-            if !appeared {
-                appeared = true
-            }
-            triggerRevealHapticIfReady()
-        }
-        .onChange(of: session.lastUpdate) { _, _ in
-            model.sync(from: session)
-            triggerRevealHapticIfReady()
-        }
-        .onChange(of: model.isPaused) { _, paused in
-            if !paused {
-                model.sync(from: session)
-            }
-        }
-        .task(id: session.id) {
-            while !Task.isCancelled {
-                await model.pollSockets(session)
-                let delay = UInt64(max(2, session.refreshInterval)) * NSEC_PER_SEC
-                try? await Task.sleep(nanoseconds: delay)
-            }
-        }
-    }
-
-    private func triggerRevealHapticIfReady() {
-        guard !hasPlayedRevealHaptic, session.status.hasData || !model.samples.isEmpty else { return }
-        hasPlayedRevealHaptic = true
-        HapticsPreference.playChartReveal()
-    }
-
-    private func gridColumns(for width: CGFloat) -> [GridItem] {
-        let count = if width >= 960 {
-            3
-        } else if width >= 620 {
-            2
-        } else {
-            1
-        }
-        return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count)
-    }
-
-    // MARK: - Live Control Strip
-
-    private var statusStrip: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                LiveStatusBeacon(active: !model.isPaused && session.phase == .connected)
-                Text(model.isPaused ? String(localized: "Paused") : String(localized: "Live"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(model.isPaused ? .orange : .primary)
-            }
-
-            if !model.samples.isEmpty {
-                Text("·")
-                    .foregroundStyle(.tertiary)
-                Text(String(localized: "\(model.samples.count) samples"))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-            }
-
-            Text("·")
-                .foregroundStyle(.tertiary)
-            Text("\(session.refreshInterval)s")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 8)
-
-            Button {
-                withAnimation(.snappy(duration: 0.25)) {
-                    model.isPaused.toggle()
-                }
-            } label: {
-                Label(
-                    model.isPaused ? String(localized: "Resume") : String(localized: "Pause"),
-                    systemImage: model.isPaused ? "play.fill" : "pause.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(model.isPaused ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Color(uiColor: .secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 4)
-    }
-
-    // MARK: - 6 Telemetry Cards
-
-    private var cpuChartCard: some View {
-        let points = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.cpu)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "CPU"),
-            unitLabel: "%",
-            yAxisCaption: "%",
-            series: [
-                TelemetrySeries(
-                    id: "cpu",
-                    label: String(localized: "CPU"),
-                    color: .orange,
-                    points: points,
-                    showsAreaFill: true
-                ),
-            ],
-            yMode: .percentage,
-            valueFormatter: { String(format: "%.1f%%", $0) },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 0,
-            appeared: appeared
-        )
-    }
-
-    private var memorySwapChartCard: some View {
-        let memPoints = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.memory)
-        }
-        let swapPoints = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.swap)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "Memory / Swap"),
-            unitLabel: "%",
-            yAxisCaption: "%",
-            series: [
-                TelemetrySeries(
-                    id: "memory",
-                    label: String(localized: "Memory"),
-                    color: .blue,
-                    points: memPoints,
-                    showsAreaFill: true
-                ),
-                TelemetrySeries(
-                    id: "swap",
-                    label: String(localized: "Swap"),
-                    color: .indigo,
-                    points: swapPoints,
-                    showsAreaFill: false
-                ),
-            ],
-            yMode: .percentage,
-            valueFormatter: { String(format: "%.1f%%", $0) },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 1,
-            appeared: appeared
-        )
-    }
-
-    private var diskChartCard: some View {
-        let points = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.disk)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "Disk"),
-            unitLabel: "%",
-            yAxisCaption: "%",
-            series: [
-                TelemetrySeries(
-                    id: "disk",
-                    label: String(localized: "Disk"),
-                    color: .pink,
-                    points: points,
-                    showsAreaFill: true
-                ),
-            ],
-            yMode: .percentage,
-            valueFormatter: { String(format: "%.0f%%", $0) },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 2,
-            appeared: appeared
-        )
-    }
-
-    private var processesChartCard: some View {
-        let points = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.processes)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "Processes"),
-            unitLabel: String(localized: "Count"),
-            yAxisCaption: String(localized: "Count"),
-            series: [
-                TelemetrySeries(
-                    id: "processes",
-                    label: String(localized: "Processes"),
-                    color: .teal,
-                    points: points,
-                    showsAreaFill: true
-                ),
-            ],
-            yMode: .count(floor: 20),
-            valueFormatter: { "\(Int($0.rounded()))" },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 3,
-            appeared: appeared
-        )
-    }
-
-    private var bandwidthChartCard: some View {
-        let uploadPoints = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.upload)
-        }
-        let downloadPoints = model.samples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.download)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "Upload / Download"),
-            unitLabel: "B/s",
-            yAxisCaption: "B/s",
-            series: [
-                TelemetrySeries(
-                    id: "upload",
-                    label: String(localized: "Upload"),
-                    color: .purple,
-                    points: uploadPoints,
-                    showsAreaFill: true
-                ),
-                TelemetrySeries(
-                    id: "download",
-                    label: String(localized: "Download"),
-                    color: .green,
-                    points: downloadPoints,
-                    showsAreaFill: false
-                ),
-            ],
-            yMode: .byteRate,
-            valueFormatter: { RXFormat.rateString($0) },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 4,
-            appeared: appeared
-        )
-    }
-
-    private var socketChartCard: some View {
-        let tcpPoints = model.socketSamples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.tcp)
-        }
-        let udpPoints = model.socketSamples.map {
-            TelemetryPoint(sampleID: $0.id, timestamp: $0.timestamp, value: $0.udp)
-        }
-        return AnimatedTelemetryCard(
-            title: String(localized: "TCP / UDP"),
-            unitLabel: String(localized: "Count"),
-            yAxisCaption: String(localized: "Count"),
-            series: [
-                TelemetrySeries(
-                    id: "tcp",
-                    label: "TCP",
-                    color: .cyan,
-                    points: tcpPoints,
-                    showsAreaFill: true
-                ),
-                TelemetrySeries(
-                    id: "udp",
-                    label: "UDP",
-                    color: .brown,
-                    points: udpPoints,
-                    showsAreaFill: false
-                ),
-            ],
-            yMode: .count(floor: 10),
-            valueFormatter: { "\(Int($0.rounded()))" },
-            isLive: !model.isPaused && session.phase == .connected,
-            cardIndex: 5,
-            appeared: appeared,
-            emptyHint: model.socketProbed ? nil : String(localized: "Sampling sockets…")
-        )
-    }
-}
-
-// MARK: - Chart Data Types
-
-private struct TelemetryPoint: Identifiable, Equatable {
-    let sampleID: Int
-    let timestamp: Date
-    let value: Double
-
-    var id: Int { sampleID }
-}
-
-private struct TelemetrySeries: Identifiable, Equatable {
-    let id: String
+private struct MobileChartSeriesData {
     let label: String
-    let color: Color
-    let points: [TelemetryPoint]
-    let showsAreaFill: Bool
+    let color: UIColor
+    let points: [(timestamp: Date, value: Double)]
+    let fillsArea: Bool
 }
 
-private enum TelemetryYMode: Equatable {
+private enum MobileChartYMode {
     case percentage
     case count(floor: Double)
     case byteRate
 }
 
-// MARK: - Animated Chart Card
+private final class MobileTelemetryCanvasView: UIView {
+    var onScrubDate: ((Date?) -> Void)?
 
-private struct AnimatedTelemetryCard: View {
-    let title: String
-    let unitLabel: String
-    let yAxisCaption: String
-    let series: [TelemetrySeries]
-    let yMode: TelemetryYMode
-    let valueFormatter: (Double) -> String
-    let isLive: Bool
-    let cardIndex: Int
-    let appeared: Bool
-    var emptyHint: String?
+    private var series: [MobileChartSeriesData] = []
+    private var yMode: MobileChartYMode = .percentage
+    private var emptyHint: String?
+    private var scrubbedDate: Date?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedDate: Date?
-    @State private var drawProgress: CGFloat = 0
-
-    private var allPoints: [TelemetryPoint] {
-        series.flatMap(\.points)
-    }
-
-    private var latestSampleID: Int {
-        allPoints.last?.sampleID ?? 0
-    }
-
-    private var xDomain: ClosedRange<Date> {
-        guard let first = allPoints.map(\.timestamp).min(),
-              let last = allPoints.map(\.timestamp).max()
-        else {
-            let now = Date()
-            return now.addingTimeInterval(-30) ... now
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.setNeedsDisplay()
         }
-        let span = last.timeIntervalSince(first)
-        if span < 1 {
-            return first.addingTimeInterval(-15) ... last.addingTimeInterval(2)
-        }
-        return first ... last.addingTimeInterval(max(0.5, span * 0.03))
     }
 
-    private var usesSecondsFormat: Bool {
-        xDomain.upperBound.timeIntervalSince(xDomain.lowerBound) < 120
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func update(series: [MobileChartSeriesData], yMode: MobileChartYMode, emptyHint: String?) {
+        self.series = series
+        self.yMode = yMode
+        self.emptyHint = emptyHint
+        setNeedsDisplay()
     }
 
-    private var yUpperBound: Double {
+    private func formatYAxis(_ val: Double) -> String {
         switch yMode {
-        case .percentage:
-            return 100
+        case .percentage: "\(Int(val.rounded()))%"
+        case .count: "\(Int(val.rounded()))"
+        case .byteRate: ShortBytes.string(val)
+        }
+    }
+
+    private func computeYMax(allPoints: [(timestamp: Date, value: Double)]) -> Double {
+        switch yMode {
+        case .percentage: 100
         case let .count(floor):
-            let peak = allPoints.map(\.value).max() ?? 0
-            return niceCeiling(max(peak * 1.18, floor))
+            max(floor, ceil((allPoints.map(\.value).max() ?? 0) * 1.2 / 10) * 10)
         case .byteRate:
-            let peak = allPoints.map(\.value).max() ?? 0
-            return niceByteCeiling(peak)
+            max(1024, (allPoints.map(\.value).max() ?? 0) * 1.25)
         }
     }
 
-    private var yTicks: [Double] {
-        switch yMode {
-        case .percentage:
-            return [0, 25, 50, 75, 100]
-        case .count, .byteRate:
-            let top = yUpperBound
-            return [0, top * 0.25, top * 0.5, top * 0.75, top]
+    private func plotRect(leftMargin: CGFloat = 46) -> CGRect {
+        CGRect(x: leftMargin, y: 10, width: max(1, bounds.width - leftMargin - 8), height: max(1, bounds.height - 20))
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        let all = series.flatMap(\.points)
+        guard let first = all.map(\.timestamp).min(), let last = all.map(\.timestamp).max() else { return }
+        switch gesture.state {
+        case .began, .changed:
+            let yMax = computeYMax(allPoints: all)
+            let tickAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)]
+            let maxW = [0.0, 0.5, 1.0].map { (formatYAxis(yMax * $0) as NSString).size(withAttributes: tickAttrs).width }.max() ?? 34
+            let plot = plotRect(leftMargin: max(42, ceil(maxW) + 8))
+            let frac = max(0, min(1, Double((gesture.location(in: self).x - plot.minX) / plot.width)))
+            let date = first.addingTimeInterval(max(0.001, last.timeIntervalSince(first)) * frac)
+            scrubbedDate = date
+            onScrubDate?(date)
+            setNeedsDisplay()
+        default:
+            scrubbedDate = nil
+            onScrubDate?(nil)
+            setNeedsDisplay()
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            headerRow
-            chartPlotArea
-            legendRow
+    override func draw(_: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 60, bounds.height > 40 else { return }
+        let allPoints = series.flatMap(\.points)
+
+        if allPoints.isEmpty {
+            let text = (emptyHint ?? String(localized: "Waiting for samples…")) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.preferredFont(forTextStyle: .caption1),
+                .foregroundColor: UIColor.secondaryLabel,
+            ]
+            let sz = text.size(withAttributes: attrs)
+            text.draw(at: CGPoint(x: (bounds.width - sz.width) * 0.5, y: (bounds.height - sz.height) * 0.5), withAttributes: attrs)
+            return
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .opacity(appeared || reduceMotion ? 1 : 0)
-        .offset(y: appeared || reduceMotion ? 0 : 14)
-        .scaleEffect(appeared || reduceMotion ? 1 : 0.975)
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.84).delay(Double(cardIndex) * 0.05),
-            value: appeared
-        )
-        .onAppear {
-            if reduceMotion {
-                drawProgress = 1
+
+        let yMax = computeYMax(allPoints: allPoints)
+        let tickAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: UIColor.tertiaryLabel.resolvedColor(with: traitCollection),
+        ]
+        let tickLabels = [0.0, 0.5, 1.0].map { formatYAxis(yMax * $0) }
+        let maxTickWidth = tickLabels.map { ($0 as NSString).size(withAttributes: tickAttrs).width }.max() ?? 34
+        let plot = plotRect(leftMargin: max(42, ceil(maxTickWidth) + 8))
+
+        for (i, tick) in [0.0, 0.5, 1.0].enumerated() {
+            let y = plot.maxY - CGFloat(tick) * plot.height
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor.separator.withAlphaComponent(0.35).resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.setLineDash(phase: 0, lengths: [3, 4])
+            ctx.move(to: CGPoint(x: plot.minX, y: y))
+            ctx.addLine(to: CGPoint(x: plot.maxX, y: y))
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            let label = tickLabels[i] as NSString
+            let sz = label.size(withAttributes: tickAttrs)
+            label.draw(at: CGPoint(x: max(0, plot.minX - sz.width - 6), y: y - sz.height * 0.5), withAttributes: tickAttrs)
+        }
+
+        let firstTime = allPoints.map(\.timestamp).min()!
+        let lastTime = allPoints.map(\.timestamp).max()!
+        let rawSpan = lastTime.timeIntervalSince(firstTime)
+        let distributeByIndex = rawSpan < 0.5
+        let span = max(1.0, rawSpan)
+
+        for line in series where !line.points.isEmpty {
+            let resolved = line.color.resolvedColor(with: traitCollection)
+            let path = CGMutablePath()
+            let area = CGMutablePath()
+            var last = CGPoint.zero
+            for (idx, pt) in line.points.enumerated() {
+                let tx: Double = if line.points.count == 1 {
+                    1.0
+                } else if distributeByIndex {
+                    Double(idx) / Double(max(1, line.points.count - 1))
+                } else {
+                    max(0, min(1, pt.timestamp.timeIntervalSince(firstTime) / span))
+                }
+                let ty = max(0, min(1, pt.value / yMax))
+                let p = CGPoint(x: plot.minX + CGFloat(tx) * plot.width, y: plot.maxY - CGFloat(ty) * plot.height)
+                if idx == 0 {
+                    path.move(to: p)
+                    area.move(to: CGPoint(x: p.x, y: plot.maxY))
+                    area.addLine(to: p)
+                } else {
+                    path.addLine(to: p)
+                    area.addLine(to: p)
+                }
+                last = p
+            }
+            area.addLine(to: CGPoint(x: last.x, y: plot.maxY))
+            area.closeSubpath()
+
+            if line.points.count >= 2 {
+                if line.fillsArea {
+                    ctx.saveGState()
+                    ctx.addPath(area)
+                    ctx.clip()
+                    if let grad = CGGradient(
+                        colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                        colors: [resolved.withAlphaComponent(0.24).cgColor, resolved.withAlphaComponent(0.01).cgColor] as CFArray,
+                        locations: [0, 1]
+                    ) {
+                        ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: plot.minY), end: CGPoint(x: 0, y: plot.maxY), options: [])
+                    }
+                    ctx.restoreGState()
+                }
+                ctx.addPath(path)
+                ctx.setStrokeColor(resolved.cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.strokePath()
             } else {
-                drawProgress = 0
-                withAnimation(.easeOut(duration: 0.78).delay(0.08 + Double(cardIndex) * 0.055)) {
-                    drawProgress = 1
-                }
+                // Single sample: draw subtle baseline guide so the chart is never blank.
+                ctx.saveGState()
+                ctx.setStrokeColor(resolved.withAlphaComponent(0.35).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.setLineDash(phase: 0, lengths: [3, 3])
+                ctx.move(to: CGPoint(x: plot.minX, y: last.y))
+                ctx.addLine(to: CGPoint(x: last.x, y: last.y))
+                ctx.strokePath()
+                ctx.restoreGState()
             }
+
+            // Crisp live trailing endpoint dot with subtle halo.
+            ctx.setFillColor(resolved.withAlphaComponent(0.22).cgColor)
+            ctx.fillEllipse(in: CGRect(x: last.x - 5.5, y: last.y - 5.5, width: 11, height: 11))
+            ctx.setFillColor(resolved.cgColor)
+            ctx.fillEllipse(in: CGRect(x: last.x - 2.75, y: last.y - 2.75, width: 5.5, height: 5.5))
         }
-        .onChange(of: snappedTimestamp) { oldValue, newValue in
-            if let newValue, newValue != oldValue {
-                HapticsPreference.impact()
-            }
-        }
-    }
 
-    // MARK: Header
-
-    private var headerRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 8)
-
-            if let selected = snappedTimestamp {
-                Text(formatTimestamp(selected, includeSeconds: true))
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
-            } else {
-                Text(String(localized: "Unit: \(unitLabel)"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: snappedTimestamp)
-    }
-
-    // MARK: Plot Area
-
-    private var chartPlotArea: some View {
-        ZStack {
-            if allPoints.isEmpty {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    if let emptyHint {
-                        Text(emptyHint)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 164)
-            } else {
-                HStack(alignment: .center, spacing: 4) {
-                    Text(yAxisCaption)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .fixedSize()
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 14)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        telemetryChart
-                            .frame(height: 156)
-                            .padding(.top, 10)
-                            .padding(.trailing, 8)
-                            .padding(.bottom, 2)
-                            .mask(
-                                Rectangle()
-                                    .scaleEffect(x: drawProgress, y: 1, anchor: .leading)
-                            )
-
-                        Text("Time")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .padding(.leading, 36)
-                    }
-                }
-            }
+        if let scrubbedDate {
+            let tx = max(0, min(1, scrubbedDate.timeIntervalSince(firstTime) / span))
+            let x = plot.minX + CGFloat(tx) * plot.width
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor.secondaryLabel.withAlphaComponent(0.55).resolvedColor(with: traitCollection).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.setLineDash(phase: 0, lengths: [3, 3])
+            ctx.move(to: CGPoint(x: x, y: plot.minY))
+            ctx.addLine(to: CGPoint(x: x, y: plot.maxY))
+            ctx.strokePath()
+            ctx.restoreGState()
         }
     }
+}
 
-    private var telemetryChart: some View {
-        Chart {
-            ForEach(series) { line in
-                if line.showsAreaFill {
-                    ForEach(line.points) { point in
-                        AreaMark(
-                            x: .value("Time", point.timestamp),
-                            yStart: .value("Baseline", 0),
-                            yEnd: .value(line.label, point.value),
-                            series: .value("Series", line.id)
-                        )
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [line.color.opacity(0.20), line.color.opacity(0.01)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    }
-                }
+private final class MobileTelemetryChartCardView: UIView {
+    private let titleLabel = UILabel()
+    private let unitLabel = UILabel()
+    private let canvas = MobileTelemetryCanvasView()
+    private let legendStack = UIStackView()
 
-                ForEach(line.points) { point in
-                    LineMark(
-                        x: .value("Time", point.timestamp),
-                        y: .value(line.label, point.value),
-                        series: .value("Series", line.id)
-                    )
-                    .interpolationMethod(.monotone)
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(line.color)
-                }
+    private var latestSeries: [MobileChartSeriesData] = []
+    private var legendItems: [(dot: UIView, label: UILabel, seriesLabel: String)] = []
+    private var formatter: (Double) -> String
+    private var defaultUnit: String
 
-                // Pulsing live beacon on the latest reading when not scrubbing.
-                if isLive, selectedDate == nil, let latest = line.points.last {
-                    PointMark(
-                        x: .value("Time", latest.timestamp),
-                        y: .value(line.label, latest.value)
-                    )
-                    .symbolSize(0)
-                    .annotation(position: .overlay) {
-                        LivePointBeacon(color: line.color)
-                    }
-                }
+    init(title: String, unit: String, formatter: @escaping (Double) -> String) {
+        defaultUnit = String(localized: "Unit: \(unit)")
+        self.formatter = formatter
+        super.init(frame: .zero)
 
-                // Snapped point highlight when user scrubs horizontally.
-                if let target = snappedTimestamp,
-                   let nearest = nearestPoint(to: target, in: line.points)
-                {
-                    PointMark(
-                        x: .value("Time", nearest.timestamp),
-                        y: .value(line.label, nearest.value)
-                    )
-                    .symbolSize(42)
-                    .foregroundStyle(line.color)
-                    .annotation(position: .overlay) {
-                        Circle()
-                            .strokeBorder(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.5)
-                            .frame(width: 9, height: 9)
-                    }
-                }
-            }
-
-            if let target = snappedTimestamp {
-                RuleMark(x: .value("Selected", target))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .foregroundStyle(Color.secondary.opacity(0.55))
-            }
+        backgroundColor = .secondarySystemGroupedBackground
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.separator.withAlphaComponent(0.4).resolvedColor(with: traitCollection).cgColor
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.layer.borderColor = UIColor.separator.withAlphaComponent(0.4).resolvedColor(with: view.traitCollection).cgColor
         }
-        .chartXScale(domain: xDomain)
-        .chartYScale(domain: 0 ... yUpperBound)
-        .chartXSelection(value: $selectedDate)
-        .chartYAxis {
-            AxisMarks(position: .leading, values: yTicks) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(Color.primary.opacity(0.08))
-                AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.6))
-                    .foregroundStyle(Color.secondary.opacity(0.45))
-                AxisValueLabel {
-                    if let number = value.as(Double.self) {
-                        Text(formatYAxisTick(number))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+
+        unitLabel.text = defaultUnit
+        unitLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        unitLabel.textColor = .secondaryLabel
+
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), unitLabel])
+        header.alignment = .center
+
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        canvas.heightAnchor.constraint(equalToConstant: 146).isActive = true
+        canvas.onScrubDate = { [weak self] date in
+            self?.updateLegend(scrubDate: date)
         }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
-                    .foregroundStyle(Color.primary.opacity(0.10))
-                AxisValueLabel {
-                    if let date = value.as(Date.self) {
-                        Text(formatTimestamp(date, includeSeconds: usesSecondsFormat))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .chartLegend(.hidden)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.42), value: latestSampleID)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: snappedTimestamp)
+
+        legendStack.axis = .horizontal
+        legendStack.spacing = 12
+        legendStack.alignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [header, canvas, legendStack])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+        ])
     }
 
-    // MARK: Footer Legend
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-    private var legendRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                legendItems
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                legendItems
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    func update(series: [MobileChartSeriesData], yMode: MobileChartYMode, emptyHint: String? = nil) {
+        latestSeries = series
+        canvas.update(series: series, yMode: yMode, emptyHint: emptyHint)
+        updateLegend(scrubDate: nil)
     }
 
-    private var legendItems: some View {
-        ForEach(series) { line in
-            let displayValue = displayedValue(for: line)
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(line.color)
-                    .frame(width: 7, height: 7)
-                Text(line.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                if let displayValue {
-                    Text(valueFormatter(displayValue))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.primary)
-                        .contentTransition(.numericText())
-                        .fixedSize()
-                }
-            }
-        }
-    }
-
-    // MARK: Helpers
-
-    private var snappedTimestamp: Date? {
-        guard let selectedDate,
-              let referenceSeries = series.first(where: { !$0.points.isEmpty }),
-              let nearest = nearestPoint(to: selectedDate, in: referenceSeries.points)
-        else { return nil }
-        return nearest.timestamp
-    }
-
-    private func displayedValue(for line: TelemetrySeries) -> Double? {
-        if let target = snappedTimestamp,
-           let nearest = nearestPoint(to: target, in: line.points)
+    private func updateLegend(scrubDate: Date?) {
+        if let scrubDate, let ref = latestSeries.first(where: { !$0.points.isEmpty }),
+           let nearest = ref.points.min(by: { abs($0.timestamp.timeIntervalSince(scrubDate)) < abs($1.timestamp.timeIntervalSince(scrubDate)) })
         {
-            return nearest.value
-        }
-        return line.points.last?.value
-    }
-
-    private func nearestPoint(to date: Date, in points: [TelemetryPoint]) -> TelemetryPoint? {
-        points.min {
-            abs($0.timestamp.timeIntervalSince(date)) < abs($1.timestamp.timeIntervalSince(date))
-        }
-    }
-
-    private func formatYAxisTick(_ value: Double) -> String {
-        switch yMode {
-        case .percentage:
-            return "\(Int(value.rounded()))"
-        case .count:
-            return "\(Int(value.rounded()))"
-        case .byteRate:
-            if value < 1 { return "-" }
-            return compactByteAxis(value)
-        }
-    }
-
-    private func compactByteAxis(_ bytesPerSec: Double) -> String {
-        if bytesPerSec >= 1_000_000_000 {
-            return String(format: "%.1f GB", bytesPerSec / 1_000_000_000)
-        }
-        if bytesPerSec >= 1_000_000 {
-            return String(format: "%.1f MB", bytesPerSec / 1_000_000)
-        }
-        if bytesPerSec >= 1000 {
-            return String(format: "%.1f KB", bytesPerSec / 1000)
-        }
-        return "\(Int(bytesPerSec.rounded())) B"
-    }
-
-    private func formatTimestamp(_ date: Date, includeSeconds: Bool) -> String {
-        if includeSeconds {
-            return Self.secondFormatter.string(from: date)
-        }
-        return Self.minuteFormatter.string(from: date)
-    }
-
-    private static let minuteFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
-    private static let secondFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
-
-    private func niceCeiling(_ raw: Double) -> Double {
-        let clamped = max(raw, 4)
-        let magnitude = pow(10, floor(log10(clamped)))
-        let normalized = clamped / magnitude
-        let step: Double = if normalized <= 1.2 {
-            1.2
-        } else if normalized <= 2 {
-            2
-        } else if normalized <= 4 {
-            4
-        } else if normalized <= 6 {
-            6
-        } else if normalized <= 8 {
-            8
+            unitLabel.text = nearest.timestamp.formatted(date: .omitted, time: .standard)
+            unitLabel.textColor = .tintColor
         } else {
-            10
+            unitLabel.text = defaultUnit
+            unitLabel.textColor = .secondaryLabel
         }
-        return step * magnitude
-    }
 
-    private func niceByteCeiling(_ peak: Double) -> Double {
-        guard peak > 1 else { return 1000 }
-        return niceCeiling(peak * 1.2)
+        let needsRebuild = legendItems.count != latestSeries.count
+            || zip(legendItems, latestSeries).contains { $0.seriesLabel != $1.label }
+        if needsRebuild {
+            legendStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            legendItems.removeAll()
+            for line in latestSeries {
+                let dot = UIView()
+                dot.layer.cornerRadius = 3.5
+                dot.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 7), dot.heightAnchor.constraint(equalToConstant: 7)])
+
+                let lbl = UILabel()
+                lbl.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+                lbl.textColor = .secondaryLabel
+
+                let item = UIStackView(arrangedSubviews: [dot, lbl])
+                item.spacing = 5
+                item.alignment = .center
+                legendStack.addArrangedSubview(item)
+                legendItems.append((dot: dot, label: lbl, seriesLabel: line.label))
+            }
+            legendStack.addArrangedSubview(UIView())
+        }
+        for (idx, line) in latestSeries.enumerated() {
+            let val: Double? = if let scrubDate {
+                line.points.min(by: { abs($0.timestamp.timeIntervalSince(scrubDate)) < abs($1.timestamp.timeIntervalSince(scrubDate)) })?.value
+            } else {
+                line.points.last?.value
+            }
+            legendItems[idx].dot.backgroundColor = line.color
+            legendItems[idx].label.rxSetNumericText(val.map { "\(line.label) \(formatter($0))" } ?? line.label)
+        }
     }
 }
 
-// MARK: - Animated Beacons
+// MARK: - Main UIKit Charts View Controller
 
-private struct LiveStatusBeacon: View {
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
+@MainActor
+final class MobileChartsViewController: UIViewController {
+    private var session: MonitorSession
+    private var machineID: RDMachine.ID
+    private var model: MobileTelemetryChartsStore
+    private var cancellables = Set<AnyCancellable>()
+    private var socketTask: Task<Void, Never>?
+    private var lastColumns = 0
 
-    var body: some View {
-        ZStack {
-            if active, !reduceMotion {
-                Circle()
-                    .fill(Color.green.opacity(pulse ? 0 : 0.45))
-                    .frame(width: 12, height: 12)
-                    .scaleEffect(pulse ? 1.55 : 0.7)
-                    .onAppear {
-                        withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                            pulse = true
-                        }
-                    }
-            }
-            Circle()
-                .fill(active ? Color.green : Color.orange)
-                .frame(width: 7, height: 7)
+    private let scrollView = UIScrollView()
+    private let rootStack = UIStackView()
+    private let gridStack = UIStackView()
+    private let dotView = UIView()
+    private let statusLabel = UILabel()
+    private let pauseButton = UIButton(type: .system)
+
+    private let cpuCard = MobileTelemetryChartCardView(title: String(localized: "CPU"), unit: "%") { String(format: "%.1f%%", $0) }
+    private let memCard = MobileTelemetryChartCardView(title: String(localized: "Memory / Swap"), unit: "%") { String(format: "%.1f%%", $0) }
+    private let diskCard = MobileTelemetryChartCardView(title: String(localized: "Disk"), unit: "%") { String(format: "%.0f%%", $0) }
+    private let procCard = MobileTelemetryChartCardView(title: String(localized: "Processes"), unit: String(localized: "Count")) { "\(Int($0.rounded()))" }
+    private let netCard = MobileTelemetryChartCardView(title: String(localized: "Upload / Download"), unit: "B/s") { "\(ShortBytes.string($0))/s" }
+    private let sockCard = MobileTelemetryChartCardView(title: String(localized: "TCP / UDP"), unit: String(localized: "Count")) { "\(Int($0.rounded()))" }
+
+    private var allCards: [MobileTelemetryChartCardView] {
+        [cpuCard, memCard, diskCard, procCard, netCard, sockCard]
+    }
+
+    init(session: MonitorSession, machineID: RDMachine.ID) {
+        self.session = session
+        self.machineID = machineID
+        model = MobileTelemetryChartsStore.of(machineID)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func update(session next: MonitorSession, machineID nextID: RDMachine.ID) {
+        guard next.id != session.id || nextID != machineID else { return }
+        session = next
+        machineID = nextID
+        model = MobileTelemetryChartsStore.of(nextID)
+        rebind()
+        restartSocketPolling()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        scrollView.applySoftTopEdgeEffect()
+        view.backgroundColor = .systemGroupedBackground
+        setupUI()
+        rebind()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        model.sync(from: session)
+        render()
+        restartSocketPolling()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        socketTask?.cancel()
+        socketTask = nil
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let cols = columnCount(for: view.bounds.width)
+        if cols != lastColumns {
+            rebuildGrid(columns: cols)
         }
-        .frame(width: 12, height: 12)
+    }
+
+    private func setupUI() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        dotView.layer.cornerRadius = 3.5
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotView.widthAnchor.constraint(equalToConstant: 7), dotView.heightAnchor.constraint(equalToConstant: 7)])
+
+        statusLabel.font = .preferredFont(forTextStyle: .caption1).withWeight(.semibold)
+        pauseButton.titleLabel?.font = .preferredFont(forTextStyle: .caption1).withWeight(.semibold)
+        pauseButton.addTarget(self, action: #selector(onTogglePause), for: .touchUpInside)
+
+        let statusBar = UIStackView(arrangedSubviews: [dotView, statusLabel, UIView(), pauseButton])
+        statusBar.alignment = .center
+        statusBar.spacing = 8
+
+        gridStack.axis = .vertical
+        gridStack.spacing = 12
+
+        rootStack.axis = .vertical
+        rootStack.spacing = 12
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.addArrangedSubview(statusBar)
+        rootStack.addArrangedSubview(gridStack)
+        scrollView.addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            rootStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 14),
+            rootStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -14),
+            rootStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 12),
+            rootStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+            rootStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -28),
+        ])
+        rebuildGrid(columns: 1)
+    }
+
+    private func columnCount(for width: CGFloat) -> Int {
+        if width >= 960 { return 3 }
+        if width >= 620 { return 2 }
+        return 1
+    }
+
+    private func rebuildGrid(columns: Int) {
+        lastColumns = columns
+        let cards = allCards
+        for card in cards { card.removeFromSuperview() }
+        gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        var idx = 0
+        while idx < cards.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 12
+            for c in 0 ..< columns {
+                row.addArrangedSubview(idx + c < cards.count ? cards[idx + c] : UIView())
+            }
+            gridStack.addArrangedSubview(row)
+            idx += columns
+        }
+    }
+
+    private func rebind() {
+        cancellables.removeAll()
+        session.$lastUpdate
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.model.sync(from: self.session)
+            }
+            .store(in: &cancellables)
+        model.$samples
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.render() }
+            .store(in: &cancellables)
+        model.$socketSamples
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.render() }
+            .store(in: &cancellables)
+        model.$isPaused
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.render() }
+            .store(in: &cancellables)
+    }
+
+    private func restartSocketPolling() {
+        socketTask?.cancel()
+        socketTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.model.pollSockets(self.session)
+                try? await Task.sleep(nanoseconds: UInt64(max(2, self.session.refreshInterval)) * NSEC_PER_SEC)
+            }
+        }
+    }
+
+    private func render() {
+        let active = !model.isPaused && session.phase == .connected
+        dotView.backgroundColor = active ? .systemGreen : .systemOrange
+        dotView.layer.removeAnimation(forKey: "livePulse")
+        if active, !UIAccessibility.isReduceMotionEnabled {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0
+            pulse.toValue = 0.35
+            pulse.duration = 0.9
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            dotView.layer.add(pulse, forKey: "livePulse")
+        }
+        let stateStr = model.isPaused ? String(localized: "Paused") : String(localized: "Live")
+        statusLabel.text = model.samples.isEmpty
+            ? "\(stateStr) · \(session.refreshInterval)s"
+            : "\(stateStr) · \(String(localized: "\(model.samples.count) samples")) · \(session.refreshInterval)s"
+        pauseButton.setTitle(model.isPaused ? String(localized: "Resume") : String(localized: "Pause"), for: .normal)
+
+        let s = model.samples
+        cpuCard.update(series: [
+            .init(label: String(localized: "CPU"), color: .systemOrange, points: s.map { ($0.timestamp, $0.cpu) }, fillsArea: true),
+        ], yMode: .percentage)
+
+        memCard.update(series: [
+            .init(label: String(localized: "Memory"), color: .systemBlue, points: s.map { ($0.timestamp, $0.memory) }, fillsArea: true),
+            .init(label: String(localized: "Swap"), color: .systemIndigo, points: s.map { ($0.timestamp, $0.swap) }, fillsArea: false),
+        ], yMode: .percentage)
+
+        diskCard.update(series: [
+            .init(label: String(localized: "Disk"), color: .systemPink, points: s.map { ($0.timestamp, $0.disk) }, fillsArea: true),
+        ], yMode: .percentage)
+
+        procCard.update(series: [
+            .init(label: String(localized: "Processes"), color: .systemTeal, points: s.map { ($0.timestamp, $0.processes) }, fillsArea: true),
+        ], yMode: .count(floor: 20))
+
+        netCard.update(series: [
+            .init(label: String(localized: "Upload"), color: .systemPurple, points: s.map { ($0.timestamp, $0.upload) }, fillsArea: true),
+            .init(label: String(localized: "Download"), color: .systemGreen, points: s.map { ($0.timestamp, $0.download) }, fillsArea: true),
+        ], yMode: .byteRate)
+
+        let sock = model.socketSamples
+        sockCard.update(series: [
+            .init(label: "TCP", color: .systemCyan, points: sock.map { ($0.timestamp, $0.tcp) }, fillsArea: true),
+            .init(label: "UDP", color: .systemBrown, points: sock.map { ($0.timestamp, $0.udp) }, fillsArea: false),
+        ], yMode: .count(floor: 20), emptyHint: model.socketProbed ? nil : String(localized: "Sampling sockets…"))
+    }
+
+    @objc private func onTogglePause() {
+        model.isPaused.toggle()
+        if !model.isPaused {
+            model.sync(from: session)
+        }
     }
 }
 
-private struct LivePointBeacon: View {
-    let color: Color
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
-
-    var body: some View {
-        ZStack {
-            if !reduceMotion {
-                Circle()
-                    .fill(color.opacity(pulse ? 0 : 0.42))
-                    .frame(width: 14, height: 14)
-                    .scaleEffect(pulse ? 1.6 : 0.65)
-                    .onAppear {
-                        withAnimation(.easeOut(duration: 1.5).repeatForever(autoreverses: false)) {
-                            pulse = true
-                        }
-                    }
-            }
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.2)
-                )
-        }
-        .allowsHitTesting(false)
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let desc = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
+        return UIFont(descriptor: desc, size: pointSize)
     }
 }

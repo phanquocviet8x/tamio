@@ -181,38 +181,6 @@ public struct RXRowLayout: Layout {
     }
 }
 
-/// A boolean preference: title, description and a switch on the right.
-public struct SwitchRow: View {
-    let title: Text
-    let description: HelpText?
-    @Binding var isOn: Bool
-
-    public init(_ title: LocalizedStringKey, description: LocalizedStringKey? = nil, isOn: Binding<Bool>) {
-        self.title = Text(title)
-        self.description = description.map { HelpText($0) }
-        _isOn = isOn
-    }
-
-    @_disfavoredOverload
-    public init(_ title: some StringProtocol, description: LocalizedStringKey? = nil, isOn: Binding<Bool>) {
-        self.title = Text(verbatim: String(title))
-        self.description = description.map { HelpText($0) }
-        _isOn = isOn
-    }
-
-    public var body: some View {
-        RXFormRow(titleText: title, description: description) {
-            Toggle(isOn: $isOn) { title }
-                .labelsHidden()
-                .rxSwitchToggle()
-                .tint(.rxAccent)
-            #if os(macOS) || targetEnvironment(macCatalyst)
-                .controlSize(.small)
-            #endif
-        }
-    }
-}
-
 /// A bounded number: a continuous slider and a number field side by side. The
 /// slider snaps to `step` without drawing tick marks and writes the binding once,
 /// when the drag ends; the field takes an exact value (clamped to the range) on
@@ -298,7 +266,7 @@ public struct RXSlider: View {
                 .frame(width: 64)
                 .focused($fieldFocused)
                 .onSubmit(commitText)
-                .onChange(of: fieldFocused) { focused in
+                .onChange(of: fieldFocused) { _, focused in
                     if !focused { commitText() }
                 }
             if let unit {
@@ -308,7 +276,7 @@ public struct RXSlider: View {
             }
         }
         .onAppear { text = format(value) }
-        .onChange(of: value) { newValue in
+        .onChange(of: value) { _, newValue in
             if !fieldFocused { text = format(newValue) }
         }
     }
@@ -363,7 +331,7 @@ public struct NumberFieldRow: View {
                     .frame(width: 72)
                     .focused($fieldFocused)
                     .onSubmit(commitText)
-                    .onChange(of: fieldFocused) { focused in
+                    .onChange(of: fieldFocused) { _, focused in
                         if !focused { commitText() }
                     }
                 Stepper(value: $value, in: range) { title }
@@ -376,7 +344,7 @@ public struct NumberFieldRow: View {
             }
         }
         .onAppear { text = String(value) }
-        .onChange(of: value) { newValue in
+        .onChange(of: value) { _, newValue in
             if !fieldFocused { text = String(newValue) }
         }
     }

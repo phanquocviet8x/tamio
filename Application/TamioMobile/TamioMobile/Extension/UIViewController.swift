@@ -8,6 +8,27 @@
 import UIKit
 
 extension UIViewController {
+    /// Applies iOS 18's native zoom transition from a dynamically resolved
+    /// source view, falling back cleanly to the system default animation on
+    /// iOS 17 or when the source view is no longer on screen.
+    func applyZoomTransition(sourceViewProvider: @escaping @MainActor () -> UIView?) {
+        if #available(iOS 18.0, *) {
+            preferredTransition = .zoom { _ in
+                sourceViewProvider()
+            }
+        }
+    }
+
+    func enclosingNavigationController() -> UINavigationController? {
+        var current: UIResponder? = self
+        while let responder = current {
+            if let nav = responder as? UINavigationController { return nav }
+            if let vc = responder as? UIViewController, let nav = vc.navigationController { return nav }
+            current = responder.next
+        }
+        return nil
+    }
+
     func present(next: UIViewController) {
         if let navigator = navigationController,
            !(next is UIAlertController),
@@ -15,10 +36,34 @@ extension UIViewController {
         {
             navigator.pushViewController(next, animated: true)
         } else {
-            // The caller chooses the presentation style; the terminal asks
-            // for .fullScreen on iPhone.
-            next.modalTransitionStyle = .coverVertical
+            // Leave modalTransitionStyle untouched when a preferredTransition (such as .zoom) is active.
+            if #available(iOS 18.0, *) {
+                if next.preferredTransition == nil {
+                    next.modalTransitionStyle = .coverVertical
+                }
+            } else {
+                next.modalTransitionStyle = .coverVertical
+            }
             present(next, animated: true, completion: nil)
+        }
+    }
+
+    /// Dismisses this modal controller reliably even if a child alert/sheet is
+    /// mid-dismissal or an editable field holds first responder.
+    func dismissModalSheet(animated: Bool = true) {
+        view.endEditing(true)
+        let perform = { [weak self] in
+            guard let self else { return }
+            if let presenter = self.presentingViewController {
+                presenter.dismiss(animated: animated)
+            } else {
+                self.dismiss(animated: animated)
+            }
+        }
+        if isBeingPresented, let coordinator = transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in perform() }
+        } else {
+            perform()
         }
     }
 
@@ -34,6 +79,35 @@ extension UIViewController {
             && !isMovingToParent
             && !isMovingFromParent
             && viewIfLoaded?.window != nil
+    }
+}
+
+@MainActor
+enum ZoomSourceRegistry {
+    enum Channel: Hashable {
+        case terminal
+        case transfer
+    }
+
+    private struct Key: Hashable {
+        let channel: Channel
+        let id: UUID
+    }
+
+    private static var providers: [Key: @MainActor () -> UIView?] = [:]
+
+    static func register(
+        channel: Channel,
+        id: UUID,
+        provider: @escaping @MainActor () -> UIView?
+    ) {
+        providers[Key(channel: channel, id: id)] = provider
+    }
+
+    /// Returns the dynamic lookup closure once so repeated async opens don't
+    /// keep stale entries around; the closure itself must capture `[weak self]`.
+    static func take(channel: Channel, id: UUID) -> (@MainActor () -> UIView?)? {
+        providers.removeValue(forKey: Key(channel: channel, id: id))
     }
 }
 
@@ -124,8 +198,8 @@ enum PresentationQueue {
             forName: UIWindow.didBecomeKeyNotification,
             object: nil,
             queue: .main
-        ) { _ in flush() }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in flush() }
+        ) { _ in MainActor.assumeIsolated { flush() } }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in MainActor.assumeIsolated { flush() } }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
     }

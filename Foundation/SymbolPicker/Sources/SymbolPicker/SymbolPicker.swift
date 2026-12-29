@@ -2,233 +2,373 @@
 //  SymbolPicker.swift
 //  SymbolPicker
 //
-//  Created by Yubo Qin on 2/14/22.
+//  Virtualized pure AppKit (`NSCollectionView`) and pure UIKit
+//  (`UICollectionView`) SF Symbol picker with thin SwiftUI bridge.
 //
 
 import SwiftUI
 
 #if os(iOS) || os(tvOS)
     import UIKit
-
-    typealias PlatformColor = UIColor
 #elseif os(macOS)
     import AppKit
-
-    typealias PlatformColor = NSColor
-#else
-//    fatalError("platform not supported")
 #endif
 
-public struct SymbolPicker: View {
-    // MARK: - Static consts
-
-    private static let symbols: [String] = {
+private enum SymbolCatalog {
+    static let all: [String] = {
         guard let path = Bundle.module.path(forResource: "sfsymbols", ofType: "txt"),
               let content = try? String(contentsOfFile: path)
-        else {
-            return []
-        }
-        return content
-            .split(separator: "\n")
-            .map { String($0) }
+        else { return [] }
+        return content.split(separator: "\n").map(String.init)
     }()
 
-    private static var gridDimension: CGFloat {
-        #if os(iOS) || os(tvOS)
-            64
-        #elseif os(macOS)
-            30
-        #else
-            fatalError("platform not supported")
-        #endif
+    static func filtered(_ query: String) -> [String] {
+        guard !query.isEmpty else { return all }
+        return all.filter { $0.localizedCaseInsensitiveContains(query) }
     }
+}
 
-    private static var symbolSize: CGFloat {
-        #if os(iOS) || os(tvOS)
-            24
-        #elseif os(macOS)
-            14
-        #else
-            fatalError("platform not supported")
-        #endif
-    }
+private func localized(_ key: String) -> String {
+    String(localized: String.LocalizationValue(key), bundle: .module)
+}
 
-    private static var symbolCornerRadius: CGFloat {
-        #if os(iOS) || os(tvOS)
-            8
-        #elseif os(macOS)
-            4
-        #else
-            fatalError("platform not supported")
-        #endif
-    }
-
-    // MARK: - Properties
-
+public struct SymbolPicker: View {
     @Binding public var symbol: String
-    @State private var searchText = ""
     @Environment(\.presentationMode) private var presentationMode
-
-    // MARK: - Public Init
 
     public init(symbol: Binding<String>) {
         _symbol = symbol
     }
 
-    // MARK: - View Components
-
-    private var searchableSymbolGrid: some View {
-        #if os(iOS) || os(tvOS)
-            // Minimum deployment is iOS 15, so .searchable is always available.
-            // (The former `if #available` branch tripped the parameter-pack
-            // ViewBuilder path that requires an iOS 26 runtime.)
-            symbolGrid
-                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
-        #elseif os(macOS)
-            VStack(spacing: 10) {
-                TextField(LocalizedString("search_placeholder"), text: $searchText)
-                    .disableAutocorrection(true)
-                symbolGrid
-            }
-        #else
-            fatalError("platform not supported")
-        #endif
-    }
-
-    func dynamicColor(light: PlatformColor, dark: PlatformColor) -> Color {
-        #if os(iOS) || os(tvOS)
-            let color = PlatformColor { $0.userInterfaceStyle == .dark ? dark : light }
-            if #available(iOS 15.0, *) {
-                return Color(uiColor: color)
-            } else {
-                return Color(color)
-            }
-        #elseif os(macOS)
-            let color = PlatformColor(name: nil) { $0.name == .darkAqua ? dark : light }
-            if #available(macOS 12.0, *) {
-                return Color(nsColor: color)
-            } else {
-                return Color(color)
-            }
-        #else
-            fatalError("platform not supported")
-        #endif
-    }
-
-    var systemGray5: Color {
-        dynamicColor(
-            light: .init(red: 0.9, green: 0.9, blue: 0.92, alpha: 1.0),
-            dark: .init(red: 0.17, green: 0.17, blue: 0.18, alpha: 1.0)
-        )
-    }
-
-    var systemBackground: Color {
-        dynamicColor(
-            light: .init(red: 1, green: 1, blue: 1, alpha: 1.0),
-            dark: .init(red: 0, green: 0, blue: 0, alpha: 1.0)
-        )
-    }
-
-    var secondarySystemBackground: Color {
-        dynamicColor(
-            light: .init(red: 0.95, green: 0.95, blue: 1, alpha: 1.0),
-            dark: .init(red: 0, green: 0, blue: 0, alpha: 1.0)
-        )
-    }
-
-    private var symbolGrid: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.gridDimension, maximum: Self.gridDimension))]) {
-                ForEach(Self.symbols.filter { searchText.isEmpty ? true : $0.localizedCaseInsensitiveContains(searchText) }, id: \.self) { thisSymbol in
-                    Button(action: {
-                        symbol = thisSymbol
-                        #if os(iOS) || os(tvOS)
-                            presentationMode.wrappedValue.dismiss()
-                        #endif
-                        // macOS will have done button
-                    }) {
-                        if thisSymbol == symbol {
-                            Image(systemName: thisSymbol)
-                                .font(.system(size: Self.symbolSize))
-                                .frame(maxWidth: .infinity, minHeight: Self.gridDimension)
-                                .background(Color.accentColor)
-                                .cornerRadius(Self.symbolCornerRadius)
-                                .foregroundColor(.white)
-                        } else {
-                            Image(systemName: thisSymbol)
-                                .font(.system(size: Self.symbolSize))
-                                .frame(maxWidth: .infinity, minHeight: Self.gridDimension)
-                                .background(systemBackground)
-                                .cornerRadius(Self.symbolCornerRadius)
-                                .foregroundColor(.primary)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-            }
-        }
-    }
-
     public var body: some View {
         #if os(iOS) || os(tvOS)
-            NavigationView {
-                ZStack {
-                    secondarySystemBackground.edgesIgnoringSafeArea(.all)
-                    searchableSymbolGrid
+            SymbolPickerIOSBridge(
+                selected: symbol,
+                onPick: { chosen in
+                    symbol = chosen
+                    presentationMode.wrappedValue.dismiss()
+                },
+                onCancel: {
+                    symbol = ""
+                    presentationMode.wrappedValue.dismiss()
                 }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button(LocalizedString("cancel")) {
-                            symbol = ""
-                            presentationMode.wrappedValue.dismiss()
-                        }
-                    }
-                }
-            }
-            .navigationViewStyle(StackNavigationViewStyle())
+            )
+            .ignoresSafeArea()
         #else
-            VStack(alignment: .leading, spacing: 10) {
-                Text(LocalizedString("sf_symbol_picker"))
-                    .font(.headline)
-                Divider()
-                searchableSymbolGrid
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                HStack {
-                    Button {
-                        symbol = ""
-                        presentationMode.wrappedValue.dismiss()
-                    } label: {
-                        Text(LocalizedString("cancel"))
-                    }
-                    .keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button {
-                        presentationMode.wrappedValue.dismiss()
-                    } label: {
-                        Text(LocalizedString("done"))
-                    }
+            SymbolPickerMacBridge(
+                selected: symbol,
+                onPick: { chosen in
+                    symbol = chosen
+                },
+                onCancel: {
+                    symbol = ""
+                    presentationMode.wrappedValue.dismiss()
+                },
+                onDone: {
+                    presentationMode.wrappedValue.dismiss()
                 }
-            }
-            .padding()
-            .frame(width: 520, height: 300, alignment: .center)
+            )
+            .frame(width: 520, height: 320)
         #endif
     }
 }
 
-private func LocalizedString(_ key: String) -> String {
-    String(localized: String.LocalizationValue(key), bundle: .module)
-}
+#if os(iOS) || os(tvOS)
+    private struct SymbolPickerIOSBridge: UIViewControllerRepresentable {
+        let selected: String
+        let onPick: (String) -> Void
+        let onCancel: () -> Void
 
-struct SymbolPicker_Previews: PreviewProvider {
-    @State static var symbol: String = "square.and.arrow.up"
+        func makeUIViewController(context _: Context) -> UINavigationController {
+            let vc = SymbolPickerIOSController(selected: selected, onPick: onPick, onCancel: onCancel)
+            return UINavigationController(rootViewController: vc)
+        }
 
-    static var previews: some View {
-        Group {
-            SymbolPicker(symbol: Self.$symbol)
-            SymbolPicker(symbol: Self.$symbol)
-                .preferredColorScheme(.dark)
+        func updateUIViewController(_: UINavigationController, context _: Context) {}
+    }
+
+    @MainActor
+    private final class SymbolPickerIOSController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate, UISearchResultsUpdating {
+        private var selected: String
+        private let onPick: (String) -> Void
+        private let onCancel: () -> Void
+        private var items: [String] = SymbolCatalog.all
+        private let collectionView: UICollectionView
+        private let searchController = UISearchController(searchResultsController: nil)
+
+        init(selected: String, onPick: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
+            self.selected = selected
+            self.onPick = onPick
+            self.onCancel = onCancel
+            let layout = UICollectionViewFlowLayout()
+            layout.itemSize = CGSize(width: 64, height: 64)
+            layout.minimumInteritemSpacing = 8
+            layout.minimumLineSpacing = 8
+            layout.sectionInset = UIEdgeInsets(top: 10, left: 12, bottom: 16, right: 12)
+            collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            title = localized("sf_symbol_picker")
+            view.backgroundColor = .systemGroupedBackground
+            navigationItem.leftBarButtonItem = UIBarButtonItem(title: localized("cancel"), style: .plain, target: self, action: #selector(cancelTapped))
+
+            searchController.obscuresBackgroundDuringPresentation = false
+            searchController.searchBar.placeholder = localized("search_placeholder")
+            searchController.searchBar.autocapitalizationType = .none
+            searchController.searchBar.autocorrectionType = .no
+            searchController.searchResultsUpdater = self
+            navigationItem.searchController = searchController
+            navigationItem.hidesSearchBarWhenScrolling = false
+
+            collectionView.backgroundColor = .systemGroupedBackground
+            if #available(iOS 26.0, *) {
+                collectionView.topEdgeEffect.style = .soft
+            }
+            collectionView.keyboardDismissMode = .onDrag
+            collectionView.dataSource = self
+            collectionView.delegate = self
+            collectionView.register(SymbolCell.self, forCellWithReuseIdentifier: SymbolCell.reuseID)
+            collectionView.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(collectionView)
+            NSLayoutConstraint.activate([
+                collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                collectionView.topAnchor.constraint(equalTo: view.topAnchor),
+                collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+        }
+
+        func updateSearchResults(for searchController: UISearchController) {
+            items = SymbolCatalog.filtered(searchController.searchBar.text ?? "")
+            collectionView.reloadData()
+        }
+
+        func collectionView(_: UICollectionView, numberOfItemsInSection _: Int) -> Int { items.count }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: SymbolCell.reuseID, for: indexPath) as! SymbolCell
+            let name = items[indexPath.item]
+            cell.configure(symbol: name, selected: name == selected)
+            return cell
+        }
+
+        func collectionView(_: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            let name = items[indexPath.item]
+            selected = name
+            onPick(name)
+        }
+
+        @objc private func cancelTapped() { onCancel() }
+
+        private final class SymbolCell: UICollectionViewCell {
+            static let reuseID = "SymbolCell"
+            private let iconView = UIImageView()
+
+            override init(frame: CGRect) {
+                super.init(frame: frame)
+                contentView.layer.cornerRadius = 8
+                contentView.layer.cornerCurve = .continuous
+                iconView.contentMode = .scaleAspectFit
+                iconView.preferredSymbolConfiguration = .init(pointSize: 24, weight: .regular)
+                iconView.translatesAutoresizingMaskIntoConstraints = false
+                contentView.addSubview(iconView)
+                NSLayoutConstraint.activate([
+                    iconView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+                    iconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                    iconView.widthAnchor.constraint(equalToConstant: 40),
+                    iconView.heightAnchor.constraint(equalToConstant: 40),
+                ])
+            }
+
+            @available(*, unavailable)
+            required init?(coder _: NSCoder) { fatalError() }
+
+            func configure(symbol: String, selected: Bool) {
+                iconView.image = UIImage(systemName: symbol)
+                contentView.backgroundColor = selected ? .tintColor : .secondarySystemGroupedBackground
+                iconView.tintColor = selected ? .white : .label
+            }
         }
     }
-}
+
+#elseif os(macOS)
+    private struct SymbolPickerMacBridge: NSViewControllerRepresentable {
+        let selected: String
+        let onPick: (String) -> Void
+        let onCancel: () -> Void
+        let onDone: () -> Void
+
+        func makeNSViewController(context _: Context) -> SymbolPickerMacController {
+            SymbolPickerMacController(selected: selected, onPick: onPick, onCancel: onCancel, onDone: onDone)
+        }
+
+        func updateNSViewController(_ vc: SymbolPickerMacController, context _: Context) {
+            vc.updateCallbacks(onPick: onPick, onCancel: onCancel, onDone: onDone)
+        }
+    }
+
+    @MainActor
+    private final class SymbolPickerMacController: NSViewController, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+        private var selected: String
+        private var onPick: (String) -> Void
+        private var onCancel: () -> Void
+        private var onDone: () -> Void
+        private var items: [String] = SymbolCatalog.all
+
+        private let searchField = NSSearchField()
+        private let scrollView = NSScrollView()
+        private let collectionView = NSCollectionView()
+
+        init(selected: String, onPick: @escaping (String) -> Void, onCancel: @escaping () -> Void, onDone: @escaping () -> Void) {
+            self.selected = selected
+            self.onPick = onPick
+            self.onCancel = onCancel
+            self.onDone = onDone
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func updateCallbacks(onPick: @escaping (String) -> Void, onCancel: @escaping () -> Void, onDone: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+            self.onDone = onDone
+        }
+
+        override func loadView() {
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+
+            let titleLbl = NSTextField(labelWithString: localized("sf_symbol_picker"))
+            titleLbl.font = .systemFont(ofSize: 13, weight: .semibold)
+
+            let topDiv = NSBox(); topDiv.boxType = .separator
+            let botDiv = NSBox(); botDiv.boxType = .separator
+
+            searchField.placeholderString = localized("search_placeholder")
+            searchField.delegate = self
+
+            let layout = NSCollectionViewFlowLayout()
+            layout.itemSize = NSSize(width: 30, height: 30)
+            layout.minimumInteritemSpacing = 6
+            layout.minimumLineSpacing = 6
+            layout.sectionInset = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+
+            collectionView.collectionViewLayout = layout
+            collectionView.isSelectable = true
+            collectionView.backgroundColors = [.clear]
+            collectionView.dataSource = self
+            collectionView.delegate = self
+            collectionView.register(SymbolMacItem.self, forItemWithIdentifier: SymbolMacItem.reuseID)
+
+            scrollView.documentView = collectionView
+            scrollView.hasVerticalScroller = true
+            scrollView.autohidesScrollers = true
+            scrollView.drawsBackground = false
+            scrollView.borderType = .bezelBorder
+
+            let cancelBtn = NSButton(title: localized("cancel"), target: self, action: #selector(cancelTapped))
+            cancelBtn.bezelStyle = .rounded
+            cancelBtn.keyEquivalent = "\u{1b}"
+
+            let doneBtn = NSButton(title: localized("done"), target: self, action: #selector(doneTapped))
+            doneBtn.bezelStyle = .rounded
+            doneBtn.keyEquivalent = "\r"
+
+            let footer = NSStackView(views: [cancelBtn, NSView(), doneBtn])
+            footer.orientation = .horizontal
+
+            for v in [titleLbl, topDiv, searchField, scrollView, botDiv, footer] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                root.addSubview(v)
+            }
+
+            NSLayoutConstraint.activate([
+                titleLbl.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                titleLbl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+
+                topDiv.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 10),
+                topDiv.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                topDiv.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+                searchField.topAnchor.constraint(equalTo: topDiv.bottomAnchor, constant: 10),
+                searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+                scrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+                scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                scrollView.bottomAnchor.constraint(equalTo: botDiv.topAnchor, constant: -10),
+
+                botDiv.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                botDiv.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                botDiv.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -10),
+
+                footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            ])
+            view = root
+        }
+
+        func controlTextDidChange(_: Notification) {
+            items = SymbolCatalog.filtered(searchField.stringValue)
+            collectionView.reloadData()
+        }
+
+        func numberOfSections(in _: NSCollectionView) -> Int { 1 }
+        func collectionView(_: NSCollectionView, numberOfItemsInSection _: Int) -> Int { items.count }
+
+        func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+            let item = collectionView.makeItem(withIdentifier: SymbolMacItem.reuseID, for: indexPath) as! SymbolMacItem
+            let name = items[indexPath.item]
+            item.configure(symbol: name, selected: name == selected)
+            return item
+        }
+
+        func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+            guard let first = indexPaths.first, items.indices.contains(first.item) else { return }
+            selected = items[first.item]
+            onPick(selected)
+            collectionView.reloadData()
+        }
+
+        @objc private func cancelTapped() { onCancel() }
+        @objc private func doneTapped() { onDone() }
+
+        private final class SymbolMacItem: NSCollectionViewItem {
+            static let reuseID = NSUserInterfaceItemIdentifier("SymbolMacItem")
+            private let iconView = NSImageView()
+
+            override func loadView() {
+                let container = NSView(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
+                container.wantsLayer = true
+                container.layer?.cornerRadius = 4
+                iconView.imageScaling = .scaleProportionallyDown
+                iconView.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(iconView)
+                NSLayoutConstraint.activate([
+                    iconView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                    iconView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                    iconView.widthAnchor.constraint(equalToConstant: 18),
+                    iconView.heightAnchor.constraint(equalToConstant: 18),
+                ])
+                view = container
+            }
+
+            func configure(symbol: String, selected: Bool) {
+                iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+                iconView.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+                view.layer?.backgroundColor = selected ? NSColor.controlAccentColor.cgColor : NSColor.controlBackgroundColor.cgColor
+                iconView.contentTintColor = selected ? .white : .labelColor
+                view.toolTip = symbol
+            }
+        }
+    }
+#endif

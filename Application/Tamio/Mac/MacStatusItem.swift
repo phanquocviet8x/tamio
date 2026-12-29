@@ -187,8 +187,9 @@ final class MacStatusItem: NSObject, NSPopoverDelegate {
     /// Gives the popover its content, `width` wide and as tall as it needs.
     func setContent(_ content: some View, width: CGFloat) {
         let hosting = NSHostingController(rootView: content)
+        hosting.sizingOptions = []
         let size = hosting.sizeThatFits(in: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
-        let contentSize = NSSize(width: width, height: min(size.height, 900))
+        let contentSize = NSSize(width: width, height: min(size.height > 0 ? size.height : 616, 900))
         hosting.view.frame = NSRect(origin: .zero, size: contentSize)
         hosting.view.autoresizingMask = [.width, .height]
 

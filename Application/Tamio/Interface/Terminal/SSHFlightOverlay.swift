@@ -342,10 +342,14 @@ private struct FlightKinematics {
     }
 }
 
-// MARK: - 4K Earth-Tracking SceneKit Flight Engine
+// MARK: - 4K Earth-Tracking SceneKit Flight Engine (AppKit)
+
+private final class PassthroughSCNView: SCNView {
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+}
 
 @MainActor
-private final class SSHFlightSceneController: ObservableObject {
+private final class SSHFlightSceneController {
     weak var scnView: SCNView?
     private weak var pitchNode: SCNNode?
     private weak var yawNode: SCNNode?
@@ -357,78 +361,10 @@ private final class SSHFlightSceneController: ObservableObject {
     private weak var destBeaconMaterial: SCNMaterial?
     private weak var destHaloMaterial: SCNMaterial?
 
-    func attach(
-        view: SCNView,
-        pitchNode: SCNNode,
-        yawNode: SCNNode,
-        cameraNode: SCNNode,
-        groundNode: SCNNode,
-        arcNode: SCNNode,
-        destNode: SCNNode,
-        routeMaterial: SCNMaterial,
-        destBeaconMaterial: SCNMaterial,
-        destHaloMaterial: SCNMaterial
-    ) {
-        scnView = view
-        self.pitchNode = pitchNode
-        self.yawNode = yawNode
-        self.cameraNode = cameraNode
-        self.groundNode = groundNode
-        self.arcNode = arcNode
-        self.destNode = destNode
-        self.routeMaterial = routeMaterial
-        self.destBeaconMaterial = destBeaconMaterial
-        self.destHaloMaterial = destHaloMaterial
-    }
-
-    func updateRoute(kinematics: FlightKinematics) {
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        let groundSCN = kinematics.groundPoints3D.map { SCNVector3(CGFloat($0.x), CGFloat($0.y), CGFloat($0.z)) }
-        let groundGeo = EarthGeoMath.makeTubeGeometry(points: groundSCN, radius: 0.0024, radialSegments: 6)
-        if let mat = groundNode?.geometry?.firstMaterial {
-            groundGeo.materials = [mat]
-        }
-        groundNode?.geometry = groundGeo
-
-        let arcSCN = kinematics.arcPoints3D.map { SCNVector3(CGFloat($0.x), CGFloat($0.y), CGFloat($0.z)) }
-        let arcGeo = EarthGeoMath.makeTexturedTubeGeometry(points: arcSCN, radius: 0.0062, radialSegments: 8)
-        if let routeMaterial {
-            arcGeo.materials = [routeMaterial]
-        }
-        arcNode?.geometry = arcGeo
-
-        let destPos = kinematics.destDir * 1.012
-        destNode?.position = SCNVector3(CGFloat(destPos.x), CGFloat(destPos.y), CGFloat(destPos.z))
-        SCNTransaction.commit()
-    }
-
-    func apply(pose: FlightFramePose) {
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        pitchNode?.eulerAngles = SCNVector3(CGFloat(pose.pitch), 0, 0)
-        yawNode?.eulerAngles = SCNVector3(0, CGFloat(pose.yaw), 0)
-        cameraNode?.position = SCNVector3(0, 0, CGFloat(pose.cameraZ))
-        routeMaterial?.setValue(NSNumber(value: Float(pose.flightProgress)), forKey: "u_progress")
-        routeMaterial?.setValue(NSNumber(value: Float(pose.elapsed)), forKey: "u_time")
-
-        if pose.phase == .landed {
-            destBeaconMaterial?.diffuse.contents = NSColor(srgbRed: 0.24, green: 0.90, blue: 0.56, alpha: 1.0)
-            destHaloMaterial?.diffuse.contents = NSColor(srgbRed: 0.24, green: 0.90, blue: 0.56, alpha: 0.42)
-        }
-        SCNTransaction.commit()
-    }
-}
-
-private struct SceneKitTrackingEarthView: NSViewRepresentable {
-    let kinematics: FlightKinematics
-    let pose: FlightFramePose
-    let controller: SSHFlightSceneController
-
-    func makeNSView(context _: Context) -> SCNView {
-        let view = SCNView(frame: .zero, options: nil)
+    func makeView(kinematics: FlightKinematics) -> SCNView {
+        let view = PassthroughSCNView(frame: .zero, options: nil)
         view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        view.antialiasingMode = .multisampling2X
         view.autoenablesDefaultLighting = false
         view.rendersContinuously = true
         view.preferredFramesPerSecond = 60
@@ -481,7 +417,7 @@ private struct SceneKitTrackingEarthView: NSViewRepresentable {
 
         // High-density 4K NASA Earth sphere with 16x anisotropic trilinear filtering
         let sphere = SCNSphere(radius: 1.0)
-        sphere.segmentCount = 128
+        sphere.segmentCount = 72
         let pack = EarthTextureCache.shared.textures(isDark: true)
         let earthMat = SCNMaterial()
         earthMat.lightingModel = .phong
@@ -506,7 +442,7 @@ private struct SceneKitTrackingEarthView: NSViewRepresentable {
 
         // Horizon-hugging Fresnel atmospheric limb scatter
         let atmo = SCNSphere(radius: 1.015)
-        atmo.segmentCount = 96
+        atmo.segmentCount = 48
         let atmoMat = SCNMaterial()
         atmoMat.lightingModel = .constant
         atmoMat.diffuse.contents = NSColor.black
@@ -597,27 +533,62 @@ private struct SceneKitTrackingEarthView: NSViewRepresentable {
 
         view.scene = scene
         view.pointOfView = cameraNode
-        controller.attach(
-            view: view,
-            pitchNode: pitchNode,
-            yawNode: yawNode,
-            cameraNode: cameraNode,
-            groundNode: groundNode,
-            arcNode: arcNode,
-            destNode: destNode.node,
-            routeMaterial: routeMat,
-            destBeaconMaterial: destNode.coreMat,
-            destHaloMaterial: destNode.haloMat
-        )
+
+        scnView = view
+        self.pitchNode = pitchNode
+        self.yawNode = yawNode
+        self.cameraNode = cameraNode
+        self.groundNode = groundNode
+        self.arcNode = arcNode
+        self.destNode = destNode.node
+        routeMaterial = routeMat
+        destBeaconMaterial = destNode.coreMat
+        destHaloMaterial = destNode.haloMat
+
         return view
     }
 
-    static func dismantleNSView(_ nsView: SCNView, coordinator _: ()) {
-        nsView.rendersContinuously = false
+    func updateRoute(kinematics: FlightKinematics) {
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        let groundSCN = kinematics.groundPoints3D.map { SCNVector3(CGFloat($0.x), CGFloat($0.y), CGFloat($0.z)) }
+        let groundGeo = EarthGeoMath.makeTubeGeometry(points: groundSCN, radius: 0.0024, radialSegments: 6)
+        if let mat = groundNode?.geometry?.firstMaterial {
+            groundGeo.materials = [mat]
+        }
+        groundNode?.geometry = groundGeo
+
+        let arcSCN = kinematics.arcPoints3D.map { SCNVector3(CGFloat($0.x), CGFloat($0.y), CGFloat($0.z)) }
+        let arcGeo = EarthGeoMath.makeTexturedTubeGeometry(points: arcSCN, radius: 0.0062, radialSegments: 8)
+        if let routeMaterial {
+            arcGeo.materials = [routeMaterial]
+        }
+        arcNode?.geometry = arcGeo
+
+        let destPos = kinematics.destDir * 1.012
+        destNode?.position = SCNVector3(CGFloat(destPos.x), CGFloat(destPos.y), CGFloat(destPos.z))
+        SCNTransaction.commit()
     }
 
-    func updateNSView(_: SCNView, context _: Context) {
-        controller.apply(pose: pose)
+    func apply(pose: FlightFramePose) {
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        pitchNode?.eulerAngles = SCNVector3(CGFloat(pose.pitch), 0, 0)
+        yawNode?.eulerAngles = SCNVector3(0, CGFloat(pose.yaw), 0)
+        cameraNode?.position = SCNVector3(0, 0, CGFloat(pose.cameraZ))
+        routeMaterial?.setValue(NSNumber(value: Float(pose.flightProgress)), forKey: "u_progress")
+        routeMaterial?.setValue(NSNumber(value: Float(pose.elapsed)), forKey: "u_time")
+
+        if pose.phase == .landed {
+            destBeaconMaterial?.diffuse.contents = NSColor(srgbRed: 0.24, green: 0.90, blue: 0.56, alpha: 1.0)
+            destHaloMaterial?.diffuse.contents = NSColor(srgbRed: 0.24, green: 0.90, blue: 0.56, alpha: 0.42)
+        }
+        SCNTransaction.commit()
+    }
+
+    func teardown() {
+        scnView?.rendersContinuously = false
+        scnView?.scene = nil
     }
 
     private func makeBeaconNode(at pos: SIMD3<Float>, color: NSColor) -> (node: SCNNode, coreMat: SCNMaterial, haloMat: SCNMaterial) {
@@ -648,8 +619,7 @@ private struct SceneKitTrackingEarthView: NSViewRepresentable {
 
 // MARK: - Deterministic Starfield
 
-private struct SpaceStar: Identifiable {
-    let id: Int
+private struct SpaceStar {
     let xFrac: Double
     let yFrac: Double
     let radius: CGFloat
@@ -665,9 +635,8 @@ private struct SpaceStar: Identifiable {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Double((seed >> 33) & 0xFFFF) / Double(0xFFFF)
         }
-        for i in 0 ..< 90 {
+        for _ in 0 ..< 90 {
             stars.append(SpaceStar(
-                id: i,
                 xFrac: nextUnit(),
                 yFrac: nextUnit(),
                 radius: CGFloat(0.65 + nextUnit() * 1.35),
@@ -680,136 +649,242 @@ private struct SpaceStar: Identifiable {
     }()
 }
 
-// MARK: - Main Cinematic SSH Flight Overlay View
+// MARK: - Thin SwiftUI Bridge & Pure AppKit Flight Overlay
 
-struct SSHFlightOverlayView: View {
+struct SSHFlightOverlayView: NSViewRepresentable {
     let flight: SSHFlightCoordinator.Flight
     let onDismiss: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var controller = SSHFlightSceneController()
-
-    @State private var kinematics: FlightKinematics
-    @State private var startDate: Date?
-    @State private var dismissScheduled = false
 
     init(flight: SSHFlightCoordinator.Flight, onDismiss: @escaping () -> Void) {
         self.flight = flight
         self.onDismiss = onDismiss
-        _kinematics = State(initialValue: FlightKinematics(flight: flight))
     }
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
-            let elapsed: Double = {
-                guard let startDate else { return 0 }
-                return max(0, timeline.date.timeIntervalSince(startDate))
-            }()
-            let pose = kinematics.pose(at: elapsed)
-
-            ZStack(alignment: .bottom) {
-                // 1. Deep-space starfield + synchronized Rayleigh atmospheric corona
-                spaceAndCoronaLayer(pose: pose)
-                    .allowsHitTesting(false)
-
-                // 2. 4K NASA 3D Earth tracking the jet along the curved 3D orbital arc (vsync-locked in updateNSView)
-                SceneKitTrackingEarthView(
-                    kinematics: kinematics,
-                    pose: pose,
-                    controller: controller
-                )
-                .allowsHitTesting(false)
-
-                // 3. 60fps HUD layer: jet airplane, plasma exhaust sparks, radar shockwaves, callout badges
-                flightEffectsLayer(pose: pose)
-                    .allowsHitTesting(false)
-
-                // 4. Mission-control flight telemetry bar
-                flightStatusBar(pose: pose)
-                    .padding(18)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onDismiss)
-        .onAppear {
-            if reduceMotion {
-                onDismiss()
-                return
-            }
-            beginFlightLifecycle()
-        }
-        .onChange(of: flight.destination) { _, _ in
-            let updated = FlightKinematics(flight: flight)
-            kinematics = updated
-            controller.updateRoute(kinematics: updated)
-        }
+    func makeNSView(context _: Context) -> SSHFlightOverlayNSView {
+        SSHFlightOverlayNSView(flight: flight, onDismiss: onDismiss)
     }
 
-    private func spaceAndCoronaLayer(pose: FlightFramePose) -> some View {
-        GeometryReader { geo in
-            let r = max(60, EarthGeoMath.projectedEarthRadius(
-                cameraZ: pose.cameraZ,
-                fovDegrees: FlightKinematics.fovDegrees,
-                viewHeight: geo.size.height
-            ))
-
-            ZStack {
-                RadialGradient(
-                    colors: [
-                        Color(red: 0.045, green: 0.085, blue: 0.175),
-                        Color(red: 0.018, green: 0.028, blue: 0.060),
-                    ],
-                    center: .center,
-                    startRadius: r * 0.35,
-                    endRadius: max(geo.size.width, geo.size.height) * 0.72
-                )
-
-                // Twinkling parallax starfield
-                Canvas { context, size in
-                    let parallaxX = pose.yaw * 28.0
-                    let parallaxY = pose.pitch * 22.0
-                    for star in SpaceStar.field {
-                        var sx = (star.xFrac * size.width + parallaxX).truncatingRemainder(dividingBy: size.width)
-                        var sy = (star.yFrac * size.height + parallaxY).truncatingRemainder(dividingBy: size.height)
-                        if sx < 0 { sx += size.width }
-                        if sy < 0 { sy += size.height }
-                        let twinkle = 0.55 + 0.45 * sin(pose.elapsed * star.speed + star.phase)
-                        let alpha = star.brightness * twinkle
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: sx - star.radius, y: sy - star.radius, width: star.radius * 2, height: star.radius * 2)),
-                            with: .color(Color(red: 0.86, green: 0.93, blue: 1.0).opacity(alpha))
-                        )
-                    }
-                }
-
-                // Horizon-synchronized sapphire Rayleigh atmospheric corona
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            stops: [
-                                .init(color: Color(red: 0.28, green: 0.70, blue: 1.0).opacity(0.0), location: 0.70),
-                                .init(color: Color(red: 0.32, green: 0.76, blue: 1.0).opacity(0.62), location: 0.86),
-                                .init(color: Color(red: 0.22, green: 0.56, blue: 1.0).opacity(0.22), location: 0.94),
-                                .init(color: Color.clear, location: 1.0),
-                            ],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: r * 1.18
-                        )
-                    )
-                    .frame(width: r * 2.36, height: r * 2.36)
-            }
-        }
+    func updateNSView(_ nsView: SSHFlightOverlayNSView, context _: Context) {
+        nsView.update(flight: flight, onDismiss: onDismiss)
     }
 
-    private func flightEffectsLayer(pose: FlightFramePose) -> some View {
-        GeometryReader { geo in
-            let size = geo.size
+    static func dismantleNSView(_ nsView: SSHFlightOverlayNSView, coordinator _: ()) {
+        nsView.teardown()
+    }
+}
+
+@MainActor
+private final class FlightDisplayLinkProxy: NSObject {
+    weak var owner: SSHFlightOverlayNSView?
+    init(owner: SSHFlightOverlayNSView) { self.owner = owner }
+    @objc func tick(_ link: CADisplayLink) {
+        owner?.stepFrame(timestamp: link.timestamp)
+    }
+}
+
+@MainActor
+private final class FlightSpaceBackdropNSView: NSView {
+    private var pose: FlightFramePose?
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let spaceColors = [
+        NSColor(srgbRed: 0.045, green: 0.085, blue: 0.175, alpha: 1.0).cgColor,
+        NSColor(srgbRed: 0.018, green: 0.028, blue: 0.060, alpha: 1.0).cgColor,
+    ] as CFArray
+    private let coronaColors = [
+        NSColor(srgbRed: 0.28, green: 0.70, blue: 1.0, alpha: 0.0).cgColor,
+        NSColor(srgbRed: 0.32, green: 0.76, blue: 1.0, alpha: 0.62).cgColor,
+        NSColor(srgbRed: 0.22, green: 0.56, blue: 1.0, alpha: 0.22).cgColor,
+        NSColor.clear.cgColor,
+    ] as CFArray
+    private let coronaLocations: [CGFloat] = [0.70, 0.86, 0.94, 1.0]
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func apply(pose: FlightFramePose) {
+        self.pose = pose
+        needsDisplay = true
+    }
+
+    override func draw(_: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let pose, bounds.width > 1, bounds.height > 1 else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let r = max(60, EarthGeoMath.projectedEarthRadius(
+            cameraZ: pose.cameraZ,
+            fovDegrees: FlightKinematics.fovDegrees,
+            viewHeight: bounds.height
+        ))
+
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: spaceColors, locations: [0.0, 1.0]) {
+            ctx.drawRadialGradient(
+                grad,
+                startCenter: center,
+                startRadius: r * 0.35,
+                endCenter: center,
+                endRadius: max(bounds.width, bounds.height) * 0.72,
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        let w = Double(bounds.width)
+        let h = Double(bounds.height)
+        let parallaxX = pose.yaw * 28.0
+        let parallaxY = pose.pitch * 22.0
+        for star in SpaceStar.field {
+            var sx = (star.xFrac * w + parallaxX).truncatingRemainder(dividingBy: w)
+            var sy = (star.yFrac * h + parallaxY).truncatingRemainder(dividingBy: h)
+            if sx < 0 { sx += w }
+            if sy < 0 { sy += h }
+            let twinkle = 0.55 + 0.45 * sin(pose.elapsed * star.speed + star.phase)
+            let alpha = star.brightness * twinkle
+            ctx.setFillColor(red: 0.86, green: 0.93, blue: 1.0, alpha: alpha)
+            let sr = star.radius
+            ctx.fillEllipse(in: CGRect(x: sx - Double(sr), y: sy - Double(sr), width: Double(sr * 2), height: Double(sr * 2)))
+        }
+
+        if let corona = CGGradient(colorsSpace: colorSpace, colors: coronaColors, locations: coronaLocations) {
+            ctx.drawRadialGradient(
+                corona,
+                startCenter: center,
+                startRadius: 0,
+                endCenter: center,
+                endRadius: r * 1.18,
+                options: []
+            )
+        }
+    }
+}
+
+@MainActor
+private final class FlightEndpointBadgeNSView: NSView {
+    private let dot = NSView()
+    private let flagLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let row = NSStackView()
+    private var cachedKey = ""
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = NSColor(srgbRed: 0.05, green: 0.07, blue: 0.12, alpha: 0.86).cgColor
+        layer?.borderWidth = 0.9
+        layer?.shadowOpacity = 0.28
+        layer?.shadowRadius = 8
+        layer?.shadowOffset = CGSize(width: 0, height: -2)
+
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.25
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 6.5),
+            dot.heightAnchor.constraint(equalToConstant: 6.5),
+        ])
+
+        flagLabel.font = .systemFont(ofSize: 10)
+        flagLabel.textColor = .white
+
+        titleLabel.font = .systemFont(ofSize: 10, weight: .semibold)
+        titleLabel.textColor = .white
+
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
+        row.setViews([dot, flagLabel, titleLabel], in: .leading)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height * 0.5
+    }
+
+    func configure(flag: String?, title: String, tint: NSColor) {
+        let key = "\(flag ?? "")|\(title)|\(tint.hashValue)"
+        guard key != cachedKey else { return }
+        cachedKey = key
+        dot.layer?.backgroundColor = tint.cgColor
+        layer?.borderColor = tint.withAlphaComponent(0.80).cgColor
+        layer?.shadowColor = tint.cgColor
+        if let flag, !flag.isEmpty {
+            flagLabel.stringValue = flag
+            flagLabel.isHidden = false
+        } else {
+            flagLabel.isHidden = true
+        }
+        titleLabel.stringValue = title
+        layoutSubtreeIfNeeded()
+        setFrameSize(fittingSize)
+    }
+}
+
+@MainActor
+private final class FlightEffectsOverlayNSView: NSView {
+    private let originBadge = FlightEndpointBadgeNSView()
+    private let destBadge = FlightEndpointBadgeNSView()
+    private var pose: FlightFramePose?
+    private var originFlag: String?
+    private var originTitle = ""
+    private var destFlag: String?
+    private var destTitle = ""
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    private let airplaneImage: NSImage? = {
+        let config = NSImage.SymbolConfiguration(pointSize: 22, weight: .bold)
+            .applying(.init(paletteColors: [.white]))
+        return NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+    }()
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        originBadge.isHidden = true
+        destBadge.isHidden = true
+        addSubview(originBadge)
+        addSubview(destBadge)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func updateEndpoints(flight: SSHFlightCoordinator.Flight) {
+        originFlag = flight.origin.flag
+        originTitle = "\(flight.origin.label) · \(flight.origin.subtitle)"
+        destFlag = flight.destination.flag
+        destTitle = flight.destination.label
+    }
+
+    func apply(pose: FlightFramePose) {
+        self.pose = pose
+        let size = bounds.size
+        if size.width > 2, size.height > 2 {
             let originProj = EarthGeoMath.projectLocalPoint(
                 pose.originLocal,
                 pitch: pose.pitch, yaw: pose.yaw,
@@ -820,298 +895,528 @@ struct SSHFlightOverlayView: View {
                 pitch: pose.pitch, yaw: pose.yaw,
                 cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
             )
-            let planeProj = EarthGeoMath.projectLocalPoint(
-                pose.airplaneLocal,
-                pitch: pose.pitch, yaw: pose.yaw,
-                cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
-            )
-            let aheadProj = EarthGeoMath.projectLocalPoint(
-                pose.airplaneAheadLocal,
-                pitch: pose.pitch, yaw: pose.yaw,
-                cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
-            )
-            let behindProj = EarthGeoMath.projectLocalPoint(
-                pose.airplaneBehindLocal,
-                pitch: pose.pitch, yaw: pose.yaw,
-                cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
-            )
-            let groundProj = EarthGeoMath.projectLocalPoint(
-                pose.groundLocal,
-                pitch: pose.pitch, yaw: pose.yaw,
-                cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
-            )
-
-            let headingRad = atan2(
-                Double(aheadProj.point.y - behindProj.point.y),
-                Double(aheadProj.point.x - behindProj.point.x)
-            )
             let landed = pose.phase == .landed
 
-            ZStack {
-                Canvas { context, _ in
-                    // 1. Departure concentric radar rings at Origin
-                    if originProj.visibility > 0.08 {
-                        for ringIdx in 0 ..< 2 {
-                            let phase = (pose.elapsed * 1.45 + Double(ringIdx) * 0.5).truncatingRemainder(dividingBy: 1.0)
-                            let radius = CGFloat(6 + phase * 24)
-                            let alpha = (1.0 - phase) * 0.72 * originProj.visibility
-                            context.stroke(
-                                Path(ellipseIn: CGRect(x: originProj.point.x - radius, y: originProj.point.y - radius, width: radius * 2, height: radius * 2)),
-                                with: .color(Color.rxSeries2.opacity(alpha)),
-                                lineWidth: 1.6
-                            )
-                        }
-                    }
+            if originProj.visibility > 0.06 {
+                originBadge.configure(flag: originFlag, title: originTitle, tint: RXNativeColor.series2)
+                let bs = originBadge.frame.size
+                let cx = min(max(92, originProj.point.x), max(92, size.width - 92))
+                let cy = max(32, originProj.point.y - 26)
+                originBadge.frame = CGRect(x: cx - bs.width * 0.5, y: cy - bs.height * 0.5, width: bs.width, height: bs.height)
+                originBadge.alphaValue = originProj.visibility
+                originBadge.isHidden = false
+            } else {
+                originBadge.isHidden = true
+            }
 
-                    // 2. Destination target lock reticle / emerald touchdown shockwave
-                    if destProj.visibility > 0.08 {
-                        let color: Color = landed ? .rxSuccess : .rxAccent
-                        let ringCount = landed ? 3 : 2
-                        for ringIdx in 0 ..< ringCount {
-                            let phase = (pose.elapsed * (landed ? 1.9 : 1.3) + Double(ringIdx) / Double(ringCount)).truncatingRemainder(dividingBy: 1.0)
-                            let radius = CGFloat(7 + phase * (landed ? 36 : 20))
-                            let alpha = (1.0 - phase) * (landed ? 0.95 : 0.58) * destProj.visibility
-                            context.stroke(
-                                Path(ellipseIn: CGRect(x: destProj.point.x - radius, y: destProj.point.y - radius, width: radius * 2, height: radius * 2)),
-                                with: .color(color.opacity(alpha)),
-                                lineWidth: landed ? 2.2 : 1.4
-                            )
-                        }
-                    }
-
-                    // 3. Soft airplane ground shadow on Earth's surface
-                    if pose.phase != .wholeEarthDive {
-                        let shadowR = CGFloat(4.5 + sin(pose.flightProgress * .pi) * 6.0)
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: groundProj.point.x - shadowR, y: groundProj.point.y - shadowR * 0.55, width: shadowR * 2, height: shadowR * 1.1)),
-                            with: .color(Color.black.opacity(0.36))
-                        )
-                    }
-
-                    // 4. Shimmering luminous afterburner micro-sparks trailing directly behind the jet
-                    if !pose.trailSamplesLocal.isEmpty {
-                        let total = Double(pose.trailSamplesLocal.count)
-                        for (idx, sampleLocal) in pose.trailSamplesLocal.enumerated() {
-                            let sp = EarthGeoMath.projectLocalPoint(
-                                sampleLocal,
-                                pitch: pose.pitch, yaw: pose.yaw,
-                                cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
-                            )
-                            guard sp.visibility > 0.05 else { continue }
-                            let decay = 1.0 - Double(idx) / total
-                            let r = CGFloat(1.2 + decay * 3.4)
-                            let shimmer = 0.65 + 0.35 * sin(pose.elapsed * 18.0 + Double(idx) * 1.4)
-                            let c = idx < 4 ? Color.white : Color.rxSeries2
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: sp.point.x - r, y: sp.point.y - r, width: r * 2, height: r * 2)),
-                                with: .color(c.opacity(decay * decay * 0.85 * shimmer))
-                            )
-                        }
-                    }
-                }
-
-                // Origin holographic badge (auto-fades cleanly if rotated behind Earth horizon)
-                if originProj.visibility > 0.06 {
-                    endpointBadge(
-                        flag: flight.origin.flag,
-                        title: "\(flight.origin.label) · \(flight.origin.subtitle)",
-                        tint: .rxSeries2
-                    )
-                    .position(x: clampX(originProj.point.x, in: size.width), y: max(32, originProj.point.y - 26))
-                    .opacity(originProj.visibility)
-                }
-
-                // Destination holographic badge
-                if destProj.visibility > 0.06 {
-                    endpointBadge(
-                        flag: flight.destination.flag,
-                        title: flight.destination.label,
-                        tint: landed ? .rxSuccess : .rxAccent
-                    )
-                    .position(x: clampX(destProj.point.x, in: size.width), y: max(32, destProj.point.y - 26))
-                    .opacity(destProj.visibility)
-                }
-
-                // Heroic flying jet airplane with pulsing afterburner glow + altitude lift
-                let planeAppear = pose.phase == .wholeEarthDive
-                    ? max(0.0, min(1.0, (pose.elapsed - 0.16) / 0.28))
-                    : 1.0
-                if planeAppear > 0.01 {
-                    ZStack {
-                        // Outer plasma glow
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.75),
-                                        (landed ? Color.rxSuccess : Color.rxAccent).opacity(0.25),
-                                        Color.clear,
-                                    ],
-                                    center: .center,
-                                    startRadius: 2,
-                                    endRadius: 26
-                                )
-                            )
-                            .frame(width: 52, height: 52)
-
-                        Image(systemName: "airplane")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
-                            .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.9), radius: 8)
-                            .shadow(color: Color.black.opacity(0.6), radius: 4, y: 3)
-                            .rotationEffect(.radians(headingRad))
-                            .scaleEffect(1.0 + 0.36 * sin(pose.flightProgress * .pi))
-                    }
-                    .opacity(planeAppear)
-                    .position(planeProj.point)
-                }
+            if destProj.visibility > 0.06 {
+                destBadge.configure(flag: destFlag, title: destTitle, tint: landed ? RXNativeColor.success : RXNativeColor.accent)
+                let bs = destBadge.frame.size
+                let cx = min(max(92, destProj.point.x), max(92, size.width - 92))
+                let cy = max(32, destProj.point.y - 26)
+                destBadge.frame = CGRect(x: cx - bs.width * 0.5, y: cy - bs.height * 0.5, width: bs.width, height: bs.height)
+                destBadge.alphaValue = destProj.visibility
+                destBadge.isHidden = false
+            } else {
+                destBadge.isHidden = true
             }
         }
+        needsDisplay = true
     }
 
-    private func endpointBadge(flag: String?, title: String, tint: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(tint).frame(width: 6.5, height: 6.5)
-            if let flag {
-                Text(flag).font(.caption2)
-            }
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Color(red: 0.05, green: 0.07, blue: 0.12).opacity(0.86), in: Capsule())
-        .overlay(Capsule().strokeBorder(tint.opacity(0.80), lineWidth: 0.9))
-        .shadow(color: tint.opacity(0.28), radius: 8, y: 2)
-    }
-
-    private func flightStatusBar(pose: FlightFramePose) -> some View {
-        let landed = pose.phase == .landed
-        let statusTitle = switch pose.phase {
-        case .wholeEarthDive: String(localized: "Acquiring Origin")
-        case .inFlight: String(localized: "Connecting via SSH…")
-        case .landed: String(localized: "Connected")
-        }
-        let coordText = formatCoord(lat: pose.currentLat, lon: pose.currentLon)
-
-        return VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    if let flag = flight.origin.flag {
-                        Text(flag).font(.callout)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(flight.origin.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(flight.origin.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                VStack(spacing: 2.5) {
-                    HStack(spacing: 5) {
-                        Image(systemName: landed ? "checkmark.circle.fill" : "airplane.departure")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(landed ? Color.green : Color.rxSeries2)
-                            .contentTransition(.symbolEffect(.replace))
-                        Text(statusTitle)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    HStack(spacing: 8) {
-                        Text(coordText)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        if flight.destination.isLocal {
-                            Text(String(localized: "Local"))
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        } else if kinematics.distanceKm >= 1 {
-                            Text(String(format: "%.0f km", kinematics.distanceKm))
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 6) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(flight.destination.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(flight.destination.subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let flag = flight.destination.flag {
-                        Text(flag).font(.callout)
-                    }
-                }
-
-                Button(action: onDismiss) {
-                    Text(String(localized: "Skip"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.rxAccent, Color.rxSeries2, landed ? Color.rxSuccess : Color.white],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: max(6, geo.size.width * CGFloat(pose.flightProgress)))
-                        .shadow(color: (landed ? Color.rxSuccess : Color.rxSeries2).opacity(0.65), radius: 5)
-                }
-            }
-            .frame(height: 4)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.65)
+    override func draw(_: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let pose, bounds.width > 2, bounds.height > 2 else { return }
+        let size = bounds.size
+        let originProj = EarthGeoMath.projectLocalPoint(
+            pose.originLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
         )
-        .shadow(color: Color.black.opacity(0.32), radius: 18, y: 6)
-        .frame(maxWidth: 620)
-    }
+        let destProj = EarthGeoMath.projectLocalPoint(
+            pose.destLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+        )
+        let planeProj = EarthGeoMath.projectLocalPoint(
+            pose.airplaneLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+        )
+        let aheadProj = EarthGeoMath.projectLocalPoint(
+            pose.airplaneAheadLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+        )
+        let behindProj = EarthGeoMath.projectLocalPoint(
+            pose.airplaneBehindLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+        )
+        let groundProj = EarthGeoMath.projectLocalPoint(
+            pose.groundLocal,
+            pitch: pose.pitch, yaw: pose.yaw,
+            cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+        )
 
-    private func formatCoord(lat: Double, lon: Double) -> String {
-        let latDir = lat >= 0 ? "N" : "S"
-        let lonDir = lon >= 0 ? "E" : "W"
-        return String(format: "%.1f°%@  %.1f°%@", abs(lat), latDir, abs(lon), lonDir)
-    }
+        let headingRad = atan2(
+            Double(aheadProj.point.y - behindProj.point.y),
+            Double(aheadProj.point.x - behindProj.point.x)
+        )
+        let landed = pose.phase == .landed
+        let series2 = NSColor(srgbRed: 0.42, green: 0.74, blue: 0.95, alpha: 1.0)
+        let accent = NSColor(srgbRed: 0.52, green: 0.51, blue: 1.0, alpha: 1.0)
+        let success = NSColor(srgbRed: 0.20, green: 0.82, blue: 0.35, alpha: 1.0)
 
-    private func clampX(_ x: CGFloat, in width: CGFloat) -> CGFloat {
-        min(max(92, x), max(92, width - 92))
-    }
-
-    private func beginFlightLifecycle() {
-        guard !dismissScheduled else { return }
-        dismissScheduled = true
-        startDate = Date()
-        let total = kinematics.totalDuration
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(total))
-            onDismiss()
+        // 1. Departure concentric radar rings at Origin
+        if originProj.visibility > 0.08 {
+            ctx.setLineWidth(1.6)
+            for ringIdx in 0 ..< 2 {
+                let phase = (pose.elapsed * 1.45 + Double(ringIdx) * 0.5).truncatingRemainder(dividingBy: 1.0)
+                let radius = CGFloat(6 + phase * 24)
+                let alpha = (1.0 - phase) * 0.72 * originProj.visibility
+                ctx.setStrokeColor(series2.withAlphaComponent(alpha).cgColor)
+                ctx.strokeEllipse(in: CGRect(x: originProj.point.x - radius, y: originProj.point.y - radius, width: radius * 2, height: radius * 2))
+            }
         }
+
+        // 2. Destination target lock reticle / emerald touchdown shockwave
+        if destProj.visibility > 0.08 {
+            let color = landed ? success : accent
+            let ringCount = landed ? 3 : 2
+            ctx.setLineWidth(landed ? 2.2 : 1.4)
+            for ringIdx in 0 ..< ringCount {
+                let phase = (pose.elapsed * (landed ? 1.9 : 1.3) + Double(ringIdx) / Double(ringCount)).truncatingRemainder(dividingBy: 1.0)
+                let radius = CGFloat(7 + phase * (landed ? 36 : 20))
+                let alpha = (1.0 - phase) * (landed ? 0.95 : 0.58) * destProj.visibility
+                ctx.setStrokeColor(color.withAlphaComponent(alpha).cgColor)
+                ctx.strokeEllipse(in: CGRect(x: destProj.point.x - radius, y: destProj.point.y - radius, width: radius * 2, height: radius * 2))
+            }
+        }
+
+        // 3. Soft airplane ground shadow on Earth's surface
+        if pose.phase != .wholeEarthDive {
+            let shadowR = CGFloat(4.5 + sin(pose.flightProgress * .pi) * 6.0)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.36).cgColor)
+            ctx.fillEllipse(in: CGRect(x: groundProj.point.x - shadowR, y: groundProj.point.y - shadowR * 0.55, width: shadowR * 2, height: shadowR * 1.1))
+        }
+
+        // 4. Shimmering luminous afterburner micro-sparks trailing directly behind the jet
+        if !pose.trailSamplesLocal.isEmpty {
+            let total = Double(pose.trailSamplesLocal.count)
+            for (idx, sampleLocal) in pose.trailSamplesLocal.enumerated() {
+                let sp = EarthGeoMath.projectLocalPoint(
+                    sampleLocal,
+                    pitch: pose.pitch, yaw: pose.yaw,
+                    cameraZ: pose.cameraZ, fovDegrees: FlightKinematics.fovDegrees, viewSize: size
+                )
+                guard sp.visibility > 0.05 else { continue }
+                let decay = 1.0 - Double(idx) / total
+                let r = CGFloat(1.2 + decay * 3.4)
+                let shimmer = 0.65 + 0.35 * sin(pose.elapsed * 18.0 + Double(idx) * 1.4)
+                let c = idx < 4 ? NSColor.white : series2
+                ctx.setFillColor(c.withAlphaComponent(decay * decay * 0.85 * shimmer).cgColor)
+                ctx.fillEllipse(in: CGRect(x: sp.point.x - r, y: sp.point.y - r, width: r * 2, height: r * 2))
+            }
+        }
+
+        // 5. Heroic flying jet airplane with pulsing afterburner glow + altitude lift
+        let planeAppear = pose.phase == .wholeEarthDive
+            ? max(0.0, min(1.0, (pose.elapsed - 0.16) / 0.28))
+            : 1.0
+        guard planeAppear > 0.01 else { return }
+
+        let primaryGlow = landed ? success : series2
+        let outerGlow = landed ? success : accent
+        let glowColors = [
+            primaryGlow.withAlphaComponent(0.75 * planeAppear).cgColor,
+            outerGlow.withAlphaComponent(0.25 * planeAppear).cgColor,
+            NSColor.clear.cgColor,
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.48, 1.0]) {
+            ctx.drawRadialGradient(
+                grad,
+                startCenter: planeProj.point,
+                startRadius: 2,
+                endCenter: planeProj.point,
+                endRadius: 26,
+                options: []
+            )
+        }
+
+        if let airplaneImage {
+            let scale = CGFloat(1.0 + 0.36 * sin(pose.flightProgress * .pi))
+            let imgSize = airplaneImage.size
+            ctx.saveGState()
+            ctx.setAlpha(CGFloat(planeAppear))
+            ctx.translateBy(x: planeProj.point.x, y: planeProj.point.y)
+            ctx.rotate(by: CGFloat(headingRad))
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.setShadow(offset: CGSize(width: 0, height: 0), blur: 8, color: primaryGlow.withAlphaComponent(0.9).cgColor)
+            airplaneImage.draw(in: CGRect(x: -imgSize.width * 0.5, y: -imgSize.height * 0.5, width: imgSize.width, height: imgSize.height))
+            ctx.restoreGState()
+        }
+    }
+}
+
+@MainActor
+private final class FlightStatusBarNSView: NSView {
+    private let glass = RXGlassSurfaceView(style: .regular, cornerRadius: 14)
+    private let originFlag = NSTextField(labelWithString: "")
+    private let originTitle = NSTextField(labelWithString: "")
+    private let originSubtitle = NSTextField(labelWithString: "")
+    private let statusIcon = NSImageView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let coordLabel = NSTextField(labelWithString: "")
+    private let distanceLabel = NSTextField(labelWithString: "")
+    private let destFlag = NSTextField(labelWithString: "")
+    private let destTitle = NSTextField(labelWithString: "")
+    private let destSubtitle = NSTextField(labelWithString: "")
+    private let skipBtn = NSButton()
+    private let trackView = NSView()
+    private let fillLayer = CAGradientLayer()
+    private var lastPhase: FlightFramePose.Phase?
+    var onSkip: (() -> Void)?
+
+    init(flight: SSHFlightCoordinator.Flight, distanceKm: Double) {
+        super.init(frame: .zero)
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.32
+        layer?.shadowRadius = 18
+        layer?.shadowOffset = CGSize(width: 0, height: -6)
+
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        originFlag.font = .systemFont(ofSize: 13)
+        originTitle.font = .systemFont(ofSize: 11, weight: .semibold)
+        originTitle.textColor = .white
+        originSubtitle.font = .systemFont(ofSize: 10)
+        originSubtitle.textColor = NSColor.white.withAlphaComponent(0.65)
+        let originText = NSStackView(views: [originTitle, originSubtitle])
+        originText.orientation = .vertical
+        originText.alignment = .leading
+        originText.spacing = 1
+        let originBlock = NSStackView(views: [originFlag, originText])
+        originBlock.orientation = .horizontal
+        originBlock.alignment = .centerY
+        originBlock.spacing = 6
+
+        statusIcon.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        statusLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        statusLabel.textColor = .white
+        let statusTop = NSStackView(views: [statusIcon, statusLabel])
+        statusTop.orientation = .horizontal
+        statusTop.alignment = .centerY
+        statusTop.spacing = 5
+
+        coordLabel.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        coordLabel.textColor = NSColor.white.withAlphaComponent(0.65)
+        distanceLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        distanceLabel.textColor = NSColor.white.withAlphaComponent(0.65)
+        let statusSub = NSStackView(views: [coordLabel, distanceLabel])
+        statusSub.orientation = .horizontal
+        statusSub.alignment = .centerY
+        statusSub.spacing = 8
+
+        let centerBlock = NSStackView(views: [statusTop, statusSub])
+        centerBlock.orientation = .vertical
+        centerBlock.alignment = .centerX
+        centerBlock.spacing = 2.5
+
+        destTitle.font = .systemFont(ofSize: 11, weight: .semibold)
+        destTitle.textColor = .white
+        destSubtitle.font = .systemFont(ofSize: 10)
+        destSubtitle.textColor = NSColor.white.withAlphaComponent(0.65)
+        destFlag.font = .systemFont(ofSize: 13)
+        let destText = NSStackView(views: [destTitle, destSubtitle])
+        destText.orientation = .vertical
+        destText.alignment = .trailing
+        destText.spacing = 1
+        let destBlock = NSStackView(views: [destText, destFlag])
+        destBlock.orientation = .horizontal
+        destBlock.alignment = .centerY
+        destBlock.spacing = 6
+
+        skipBtn.title = String(localized: "Skip")
+        skipBtn.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        skipBtn.isBordered = false
+        skipBtn.wantsLayer = true
+        skipBtn.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        skipBtn.layer?.cornerRadius = 10
+        skipBtn.contentTintColor = NSColor.white.withAlphaComponent(0.82)
+        skipBtn.target = self
+        skipBtn.action = #selector(skipTapped)
+        skipBtn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            skipBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            skipBtn.heightAnchor.constraint(equalToConstant: 21),
+        ])
+
+        let topRow = NSStackView(views: [originBlock, NSView(), centerBlock, NSView(), destBlock, skipBtn])
+        topRow.orientation = .horizontal
+        topRow.alignment = .centerY
+        topRow.spacing = 10
+
+        trackView.wantsLayer = true
+        trackView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        trackView.layer?.cornerRadius = 2
+        trackView.layer?.masksToBounds = false
+        trackView.translatesAutoresizingMaskIntoConstraints = false
+        trackView.heightAnchor.constraint(equalToConstant: 4).isActive = true
+
+        fillLayer.cornerRadius = 2
+        fillLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        fillLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        fillLayer.shadowRadius = 5
+        fillLayer.shadowOpacity = 0.65
+        fillLayer.shadowOffset = .zero
+        trackView.layer?.addSublayer(fillLayer)
+
+        let outer = NSStackView(views: [topRow, trackView])
+        outer.orientation = .vertical
+        outer.alignment = .leading
+        outer.spacing = 10
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        topRow.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
+        trackView.widthAnchor.constraint(equalTo: outer.widthAnchor).isActive = true
+
+        glass.contentView.addSubview(outer)
+        NSLayoutConstraint.activate([
+            outer.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 16),
+            outer.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -16),
+            outer.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 12),
+            outer.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -12),
+        ])
+
+        configureEndpoints(flight: flight, distanceKm: distanceKm)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func skipTapped() { onSkip?() }
+
+    func configureEndpoints(flight: SSHFlightCoordinator.Flight, distanceKm: Double) {
+        if let f = flight.origin.flag, !f.isEmpty {
+            originFlag.stringValue = f
+            originFlag.isHidden = false
+        } else {
+            originFlag.isHidden = true
+        }
+        originTitle.stringValue = flight.origin.label
+        originSubtitle.stringValue = flight.origin.subtitle
+
+        if let f = flight.destination.flag, !f.isEmpty {
+            destFlag.stringValue = f
+            destFlag.isHidden = false
+        } else {
+            destFlag.isHidden = true
+        }
+        destTitle.stringValue = flight.destination.label
+        destSubtitle.stringValue = flight.destination.subtitle
+
+        if flight.destination.isLocal {
+            distanceLabel.stringValue = String(localized: "Local")
+            distanceLabel.isHidden = false
+        } else if distanceKm >= 1 {
+            distanceLabel.stringValue = String(format: "%.0f km", distanceKm)
+            distanceLabel.isHidden = false
+        } else {
+            distanceLabel.isHidden = true
+        }
+    }
+
+    func apply(pose: FlightFramePose) {
+        let landed = pose.phase == .landed
+        if lastPhase != pose.phase {
+            lastPhase = pose.phase
+            let symbolName = landed ? "checkmark.circle.fill" : "airplane.departure"
+            let tint: NSColor = landed ? .systemGreen : NSColor(srgbRed: 0.42, green: 0.74, blue: 0.95, alpha: 1.0)
+            statusIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+            statusIcon.contentTintColor = tint
+            statusLabel.stringValue = switch pose.phase {
+            case .wholeEarthDive: String(localized: "Acquiring Origin")
+            case .inFlight: String(localized: "Connecting via SSH…")
+            case .landed: String(localized: "Connected")
+            }
+            let accent = NSColor(srgbRed: 0.52, green: 0.51, blue: 1.0, alpha: 1.0).cgColor
+            let series2 = NSColor(srgbRed: 0.42, green: 0.74, blue: 0.95, alpha: 1.0).cgColor
+            let tail = (landed ? NSColor(srgbRed: 0.20, green: 0.82, blue: 0.35, alpha: 1.0) : NSColor.white).cgColor
+            fillLayer.colors = [accent, series2, tail]
+            fillLayer.shadowColor = (landed ? NSColor(srgbRed: 0.20, green: 0.82, blue: 0.35, alpha: 1.0) : NSColor(srgbRed: 0.42, green: 0.74, blue: 0.95, alpha: 1.0)).cgColor
+        }
+        let latDir = pose.currentLat >= 0 ? "N" : "S"
+        let lonDir = pose.currentLon >= 0 ? "E" : "W"
+        coordLabel.stringValue = String(format: "%.1f°%@  %.1f°%@", abs(pose.currentLat), latDir, abs(pose.currentLon), lonDir)
+
+        let totalW = trackView.bounds.width
+        if totalW > 1 {
+            let fillW = max(6, totalW * CGFloat(pose.flightProgress))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fillLayer.frame = CGRect(x: 0, y: 0, width: fillW, height: 4)
+            CATransaction.commit()
+        }
+    }
+}
+
+@MainActor
+final class SSHFlightOverlayNSView: NSView {
+    private var flight: SSHFlightCoordinator.Flight
+    private var kinematics: FlightKinematics
+    private var onDismiss: () -> Void
+    private let sceneController = SSHFlightSceneController()
+    private let spaceView = FlightSpaceBackdropNSView()
+    private let scnView: SCNView
+    private let effectsView = FlightEffectsOverlayNSView()
+    private let statusBar: FlightStatusBarNSView
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
+    private var startTime: CFTimeInterval?
+    private var dismissed = false
+
+    init(flight: SSHFlightCoordinator.Flight, onDismiss: @escaping () -> Void) {
+        self.flight = flight
+        kinematics = FlightKinematics(flight: flight)
+        self.onDismiss = onDismiss
+        scnView = sceneController.makeView(kinematics: kinematics)
+        statusBar = FlightStatusBarNSView(flight: flight, distanceKm: kinematics.distanceKm)
+        super.init(frame: .zero)
+        statusBar.onSkip = { [weak self] in
+            self?.triggerDismiss()
+        }
+
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        layer?.cornerRadius = RX.Radius.lg
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.75
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+
+        effectsView.updateEndpoints(flight: flight)
+
+        for v in [spaceView, scnView, effectsView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+            NSLayoutConstraint.activate([
+                v.leadingAnchor.constraint(equalTo: leadingAnchor),
+                v.trailingAnchor.constraint(equalTo: trailingAnchor),
+                v.topAnchor.constraint(equalTo: topAnchor),
+                v.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(statusBar)
+        let preferredWidth = statusBar.widthAnchor.constraint(equalToConstant: 620)
+        preferredWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            statusBar.centerXAnchor.constraint(equalTo: centerXAnchor),
+            statusBar.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18),
+            statusBar.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
+            statusBar.widthAnchor.constraint(lessThanOrEqualToConstant: 620),
+            preferredWidth,
+        ])
+
+        let initialPose = kinematics.pose(at: 0)
+        apply(pose: initialPose)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else {
+            stopDisplayLink()
+            return
+        }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            guard !dismissed else { return }
+            dismissed = true
+            DispatchQueue.main.async { [weak self] in
+                self?.onDismiss()
+            }
+            return
+        }
+        startDisplayLinkIfNeeded()
+    }
+
+    override func mouseDown(with _: NSEvent) {
+        triggerDismiss()
+    }
+
+    func update(flight: SSHFlightCoordinator.Flight, onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+        let destChanged = flight.destination != self.flight.destination
+        self.flight = flight
+        if destChanged {
+            let updated = FlightKinematics(flight: flight)
+            kinematics = updated
+            sceneController.updateRoute(kinematics: updated)
+            effectsView.updateEndpoints(flight: flight)
+            statusBar.configureEndpoints(flight: flight, distanceKm: updated.distanceKm)
+        }
+    }
+
+    func teardown() {
+        dismissed = true
+        stopDisplayLink()
+        sceneController.teardown()
+    }
+
+    private func triggerDismiss() {
+        guard !dismissed else { return }
+        dismissed = true
+        stopDisplayLink()
+        onDismiss()
+    }
+
+    private func startDisplayLinkIfNeeded() {
+        guard displayLink == nil, !dismissed else { return }
+        let proxy = FlightDisplayLinkProxy(owner: self)
+        let link = displayLink(target: proxy, selector: #selector(FlightDisplayLinkProxy.tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    fileprivate func stepFrame(timestamp: CFTimeInterval) {
+        guard !dismissed else { return }
+        if startTime == nil {
+            startTime = timestamp
+        }
+        let elapsed = max(0, timestamp - (startTime ?? timestamp))
+        let pose = kinematics.pose(at: elapsed)
+        apply(pose: pose)
+        if elapsed >= kinematics.totalDuration {
+            triggerDismiss()
+        }
+    }
+
+    private func apply(pose: FlightFramePose) {
+        spaceView.apply(pose: pose)
+        sceneController.apply(pose: pose)
+        effectsView.apply(pose: pose)
+        statusBar.apply(pose: pose)
     }
 }

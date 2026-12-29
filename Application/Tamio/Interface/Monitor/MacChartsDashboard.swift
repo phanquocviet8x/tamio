@@ -2,11 +2,13 @@
 //  MacChartsDashboard.swift
 //  Tamio (macOS)
 //
-//  Animated 6-chart real-time telemetry dashboard inside MonitorPage:
+//  Pure AppKit CoreGraphics 6-chart real-time telemetry dashboard inside MonitorPage:
 //  CPU, Memory / Swap, Disk, Processes, Upload / Download, and TCP / UDP.
+//  Replaces 6 live SwiftUI `Charts` views to eliminate per-tick mark diffing overhead.
 //
 
-import Charts
+import AppKit
+import Combine
 import MachineStatus
 import MachineStatusView
 import SwiftUI
@@ -63,7 +65,6 @@ final class MacTelemetryChartsStore: ObservableObject {
         guard updatedAt > cutoff else { return }
 
         var next = samples
-        // Fill in readings collected while the charts were off-screen.
         for (index, timestamp) in history.timestamps.enumerated() where timestamp > cutoff {
             next.append(Sample(
                 id: allocateSampleID(),
@@ -117,378 +118,561 @@ final class MacTelemetryChartsStore: ObservableObject {
     private func allocateSocketID() -> Int { defer { nextSocketID += 1 }; return nextSocketID }
 }
 
+// MARK: - Thin Bridge
+
 struct MacChartsDashboard: View {
-    @ObservedObject var session: MonitorSession
-    @ObservedObject private var model: MacTelemetryChartsStore
-    @Environment(\.rxOpenWidth) private var openWidth
-    @State private var appeared = false
-
-    init(session: MonitorSession) {
-        self.session = session
-        model = MacTelemetryChartsStore.of(session.machine.id)
-    }
-
-    private var columns: [GridItem] {
-        let count = openWidth >= 1060 ? 3 : (openWidth >= 660 ? 2 : 1)
-        return Array(repeating: GridItem(.flexible(), spacing: RX.Space.s4, alignment: .top), count: count)
-    }
+    let session: MonitorSession
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RX.Space.s4) {
-            // Live status strip
-            HStack(spacing: 10) {
-                let active = !model.isPaused && session.phase == .connected
-                RXLivePulseDot(color: active ? .green : .orange, size: 7, isActive: active)
-                Text(model.isPaused ? String(localized: "Paused") : String(localized: "Live"))
-                    .font(.rxBodyStrong)
-                if !model.samples.isEmpty {
-                    Text("·")
-                        .foregroundStyle(.rxInkTertiary)
-                    Text(String(localized: "\(model.samples.count) samples"))
-                        .font(.rxHelp.monospacedDigit())
-                        .foregroundStyle(.rxInkSecondary)
-                        .contentTransition(.numericText())
-                }
-                Text("·")
-                    .foregroundStyle(.rxInkTertiary)
-                Text("\(session.refreshInterval)s")
-                    .font(.rxHelp.monospacedDigit())
-                    .foregroundStyle(.rxInkSecondary)
-                Spacer()
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { model.isPaused.toggle() }
-                } label: {
-                    Label(
-                        model.isPaused ? String(localized: "Resume") : String(localized: "Pause"),
-                        systemImage: model.isPaused ? "play.fill" : "pause.fill"
-                    )
-                    .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.rx)
-            }
-
-            LazyVGrid(columns: columns, spacing: RX.Space.s4) {
-                MacAnimatedChartCard(
-                    title: String(localized: "CPU"),
-                    unitLabel: "%",
-                    series: [
-                        .init(id: "cpu", label: String(localized: "CPU"), color: .orange,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.cpu) },
-                              showsAreaFill: true),
-                    ],
-                    yMode: .percentage,
-                    valueFormatter: { String(format: "%.1f%%", $0) },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 0,
-                    appeared: appeared
-                )
-
-                MacAnimatedChartCard(
-                    title: String(localized: "Memory / Swap"),
-                    unitLabel: "%",
-                    series: [
-                        .init(id: "memory", label: String(localized: "Memory"), color: .blue,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.memory) },
-                              showsAreaFill: true),
-                        .init(id: "swap", label: String(localized: "Swap"), color: .indigo,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.swap) },
-                              showsAreaFill: false),
-                    ],
-                    yMode: .percentage,
-                    valueFormatter: { String(format: "%.1f%%", $0) },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 1,
-                    appeared: appeared
-                )
-
-                MacAnimatedChartCard(
-                    title: String(localized: "Disk"),
-                    unitLabel: "%",
-                    series: [
-                        .init(id: "disk", label: String(localized: "Disk"), color: .pink,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.disk) },
-                              showsAreaFill: true),
-                    ],
-                    yMode: .percentage,
-                    valueFormatter: { String(format: "%.0f%%", $0) },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 2,
-                    appeared: appeared
-                )
-
-                MacAnimatedChartCard(
-                    title: String(localized: "Processes"),
-                    unitLabel: String(localized: "Count"),
-                    series: [
-                        .init(id: "processes", label: String(localized: "Processes"), color: .teal,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.processes) },
-                              showsAreaFill: true),
-                    ],
-                    yMode: .count(floor: 20),
-                    valueFormatter: { "\(Int($0.rounded()))" },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 3,
-                    appeared: appeared
-                )
-
-                MacAnimatedChartCard(
-                    title: String(localized: "Upload / Download"),
-                    unitLabel: "B/s",
-                    series: [
-                        .init(id: "upload", label: String(localized: "Upload"), color: .purple,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.upload) },
-                              showsAreaFill: true),
-                        .init(id: "download", label: String(localized: "Download"), color: .green,
-                              points: model.samples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.download) },
-                              showsAreaFill: true),
-                    ],
-                    yMode: .byteRate,
-                    valueFormatter: { "\(ShortBytes.string($0))/s" },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 4,
-                    appeared: appeared
-                )
-
-                MacAnimatedChartCard(
-                    title: String(localized: "TCP / UDP"),
-                    unitLabel: String(localized: "Count"),
-                    series: [
-                        .init(id: "tcp", label: "TCP", color: .cyan,
-                              points: model.socketSamples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.tcp) },
-                              showsAreaFill: true),
-                        .init(id: "udp", label: "UDP", color: .brown,
-                              points: model.socketSamples.map { .init(id: $0.id, timestamp: $0.timestamp, value: $0.udp) },
-                              showsAreaFill: false),
-                    ],
-                    yMode: .count(floor: 20),
-                    valueFormatter: { "\(Int($0.rounded()))" },
-                    isLive: !model.isPaused && session.phase == .connected,
-                    cardIndex: 5,
-                    appeared: appeared,
-                    emptyHint: model.socketProbed ? nil : String(localized: "Sampling sockets…")
-                )
-            }
-        }
-        .onAppear {
-            model.sync(from: session)
-            if !appeared { appeared = true }
-        }
-        .onChange(of: session.lastUpdate) { _, _ in
-            model.sync(from: session)
-        }
-        .onChange(of: model.isPaused) { _, paused in
-            if !paused { model.sync(from: session) }
-        }
-        .task(id: session.id) {
-            while !Task.isCancelled {
-                await model.pollSockets(session)
-                try? await Task.sleep(nanoseconds: UInt64(max(2, session.refreshInterval)) * NSEC_PER_SEC)
-            }
-        }
+        MacChartsBridge(session: session)
+            .frame(minHeight: 460)
     }
 }
 
-private struct MacChartPoint: Identifiable, Equatable {
-    let id: Int
-    let timestamp: Date
-    let value: Double
+private struct MacChartsBridge: NSViewControllerRepresentable {
+    let session: MonitorSession
+
+    func makeNSViewController(context _: Context) -> MacChartsViewController {
+        MacChartsViewController(session: session)
+    }
+
+    func updateNSViewController(_ vc: MacChartsViewController, context _: Context) {
+        vc.updateSession(session)
+    }
 }
 
-private struct MacChartSeries: Identifiable, Equatable {
-    let id: String
+// MARK: - CoreGraphics Chart Canvas
+
+private struct ChartSeriesData {
     let label: String
-    let color: Color
-    let points: [MacChartPoint]
-    let showsAreaFill: Bool
+    let color: NSColor
+    let points: [(timestamp: Date, value: Double)]
+    let fillsArea: Bool
 }
 
-private enum MacChartYMode: Equatable {
+private enum ChartYMode {
     case percentage
     case count(floor: Double)
     case byteRate
 }
 
-private struct MacAnimatedChartCard: View {
-    let title: String
-    let unitLabel: String
-    let series: [MacChartSeries]
-    let yMode: MacChartYMode
-    let valueFormatter: (Double) -> String
-    let isLive: Bool
-    let cardIndex: Int
-    let appeared: Bool
-    var emptyHint: String?
+@MainActor
+private final class TelemetryChartCanvasView: NSView {
+    var onHoverDate: ((Date?) -> Void)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedDate: Date?
-    @State private var drawProgress: CGFloat = 0
-    @State private var isHovered = false
+    private var series: [ChartSeriesData] = []
+    private var yMode: ChartYMode = .percentage
+    private var emptyHint: String?
+    private var hoveredDate: Date?
+    private var trackingArea: NSTrackingArea?
 
-    private var accentTint: Color { series.first?.color ?? .accentColor }
+    override var isFlipped: Bool { true }
 
-    private var allPoints: [MacChartPoint] { series.flatMap(\.points) }
-    private var latestSampleID: Int { allPoints.last?.id ?? 0 }
-
-    private var xDomain: ClosedRange<Date> {
-        guard let first = allPoints.map(\.timestamp).min(),
-              let last = allPoints.map(\.timestamp).max()
-        else {
-            let now = Date()
-            return now.addingTimeInterval(-30) ... now
-        }
-        let span = last.timeIntervalSince(first)
-        if span < 1 { return first.addingTimeInterval(-15) ... last.addingTimeInterval(2) }
-        return first ... last.addingTimeInterval(max(0.5, span * 0.03))
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
     }
 
-    private var yUpperBound: Double {
-        switch yMode {
-        case .percentage: return 100
+    func update(series: [ChartSeriesData], yMode: ChartYMode, emptyHint: String?) {
+        self.series = series
+        self.yMode = yMode
+        self.emptyHint = emptyHint
+        needsDisplay = true
+    }
+
+    private var plotRect: CGRect {
+        CGRect(x: 48, y: 8, width: max(1, bounds.width - 56), height: max(1, bounds.height - 16))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let all = series.flatMap(\.points)
+        guard let first = all.map(\.timestamp).min(), let last = all.map(\.timestamp).max() else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let plot = plotRect
+        guard plot.contains(pt) else {
+            hoveredDate = nil
+            onHoverDate?(nil)
+            needsDisplay = true
+            return
+        }
+        let span = max(0.001, last.timeIntervalSince(first))
+        let frac = max(0, min(1, Double((pt.x - plot.minX) / plot.width)))
+        let date = first.addingTimeInterval(span * frac)
+        hoveredDate = date
+        onHoverDate?(date)
+        needsDisplay = true
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        hoveredDate = nil
+        onHoverDate?(nil)
+        needsDisplay = true
+    }
+
+    override func draw(_: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 60, bounds.height > 40 else { return }
+        let plot = plotRect
+        let allPoints = series.flatMap(\.points)
+
+        if allPoints.isEmpty {
+            let text = (emptyHint ?? String(localized: "Waiting for samples…")) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: RXNativeFont.caption,
+                .foregroundColor: RXNativeColor.inkSecondary,
+            ]
+            let sz = text.size(withAttributes: attrs)
+            text.draw(at: NSPoint(x: (bounds.width - sz.width) * 0.5, y: (bounds.height - sz.height) * 0.5), withAttributes: attrs)
+            return
+        }
+
+        let yMax: Double = switch yMode {
+        case .percentage: 100
         case let .count(floor):
-            let peak = allPoints.map(\.value).max() ?? 0
-            return max(floor, ceil(peak * 1.2 / 10) * 10)
+            max(floor, ceil((allPoints.map(\.value).max() ?? 0) * 1.2 / 10) * 10)
         case .byteRate:
-            let peak = allPoints.map(\.value).max() ?? 0
-            return max(1024, peak * 1.25)
+            max(1024, (allPoints.map(\.value).max() ?? 0) * 1.25)
         }
-    }
 
-    private var snappedTimestamp: Date? {
-        guard let selectedDate,
-              let ref = series.first(where: { !$0.points.isEmpty }),
-              let nearest = ref.points.min(by: { abs($0.timestamp.timeIntervalSince(selectedDate)) < abs($1.timestamp.timeIntervalSince(selectedDate)) })
-        else { return nil }
-        return nearest.timestamp
-    }
+        let tickAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+            .foregroundColor: RXNativeColor.inkTertiary,
+        ]
+        for tick in [0.0, 0.5, 1.0] {
+            let y = plot.maxY - CGFloat(tick) * plot.height
+            ctx.saveGState()
+            ctx.setStrokeColor(RXNativeColor.hairline.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(0.6)
+            ctx.setLineDash(phase: 0, lengths: [3, 4])
+            ctx.move(to: CGPoint(x: plot.minX, y: y))
+            ctx.addLine(to: CGPoint(x: plot.maxX, y: y))
+            ctx.strokePath()
+            ctx.restoreGState()
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(.rxBodyStrong)
-                    .foregroundStyle(.rxInk)
-                Spacer()
-                if let snapped = snappedTimestamp {
-                    Text(snapped.formatted(date: .omitted, time: .standard))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
+            let val = yMax * tick
+            let label: String = switch yMode {
+            case .percentage: "\(Int(val.rounded()))%"
+            case .count: "\(Int(val.rounded()))"
+            case .byteRate: ShortBytes.string(val)
+            }
+            let sz = (label as NSString).size(withAttributes: tickAttrs)
+            (label as NSString).draw(at: NSPoint(x: max(0, plot.minX - sz.width - 5), y: y - sz.height * 0.5), withAttributes: tickAttrs)
+        }
+
+        let firstTime = allPoints.map(\.timestamp).min()!
+        let lastTime = allPoints.map(\.timestamp).max()!
+        let span = max(1.0, lastTime.timeIntervalSince(firstTime))
+
+        for line in series where !line.points.isEmpty {
+            let path = CGMutablePath()
+            let area = CGMutablePath()
+            var last = CGPoint.zero
+            for (idx, pt) in line.points.enumerated() {
+                let tx = pt.timestamp.timeIntervalSince(firstTime) / span
+                let ty = max(0, min(1, pt.value / yMax))
+                let p = CGPoint(x: plot.minX + CGFloat(tx) * plot.width, y: plot.maxY - CGFloat(ty) * plot.height)
+                if idx == 0 {
+                    path.move(to: p)
+                    area.move(to: CGPoint(x: p.x, y: plot.maxY))
+                    area.addLine(to: p)
                 } else {
-                    Text(String(localized: "Unit: \(unitLabel)"))
-                        .font(.caption)
-                        .foregroundStyle(.rxInkSecondary)
+                    path.addLine(to: p)
+                    area.addLine(to: p)
                 }
+                last = p
+            }
+            area.addLine(to: CGPoint(x: last.x, y: plot.maxY))
+            area.closeSubpath()
+
+            if line.fillsArea, line.points.count >= 2 {
+                ctx.saveGState()
+                ctx.addPath(area)
+                ctx.clip()
+                if let grad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        line.color.withAlphaComponent(0.22).cgColor,
+                        line.color.withAlphaComponent(0.01).cgColor,
+                    ] as CFArray,
+                    locations: [0, 1]
+                ) {
+                    ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: plot.minY), end: CGPoint(x: 0, y: plot.maxY), options: [])
+                }
+                ctx.restoreGState()
             }
 
-            if allPoints.isEmpty {
-                VStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    if let emptyHint {
-                        Text(emptyHint)
-                            .font(.caption)
-                            .foregroundStyle(.rxInkSecondary)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 156)
+            ctx.addPath(path)
+            ctx.setStrokeColor(line.color.cgColor)
+            ctx.setLineWidth(1.9)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.strokePath()
+        }
+
+        if let hoveredDate {
+            let tx = max(0, min(1, hoveredDate.timeIntervalSince(firstTime) / span))
+            let x = plot.minX + CGFloat(tx) * plot.width
+            ctx.saveGState()
+            ctx.setStrokeColor(NSColor.secondaryLabelColor.withAlphaComponent(0.55).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.setLineDash(phase: 0, lengths: [3, 3])
+            ctx.move(to: CGPoint(x: x, y: plot.minY))
+            ctx.addLine(to: CGPoint(x: x, y: plot.maxY))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+    }
+}
+
+@MainActor
+private final class TelemetryChartCardView: RXNativeCardView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let unitLabel = NSTextField(labelWithString: "")
+    private let canvas = TelemetryChartCanvasView()
+    private let legendStack = NSStackView()
+
+    private var latestSeries: [ChartSeriesData] = []
+    private var legendItems: [(dot: NSView, label: NSTextField, seriesLabel: String)] = []
+    private var formatter: (Double) -> String = { "\($0)" }
+    private var defaultUnit = ""
+
+    init(title: String, unit: String, formatter: @escaping (Double) -> String) {
+        defaultUnit = String(localized: "Unit: \(unit)")
+        self.formatter = formatter
+        super.init(frame: .zero)
+        cornerRadius = 16
+
+        titleLabel.stringValue = title
+        titleLabel.font = RXNativeFont.bodyStrong
+        titleLabel.textColor = RXNativeColor.ink
+
+        unitLabel.stringValue = defaultUnit
+        unitLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        unitLabel.textColor = RXNativeColor.inkSecondary
+
+        let header = NSStackView(views: [titleLabel, NSView(), unitLabel])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        canvas.heightAnchor.constraint(equalToConstant: 150).isActive = true
+        canvas.onHoverDate = { [weak self] date in
+            self?.updateLegendAndHeader(hoverDate: date)
+        }
+
+        legendStack.orientation = .horizontal
+        legendStack.spacing = 14
+        legendStack.alignment = .centerY
+
+        let stack = NSStackView(views: [header, canvas, legendStack])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            canvas.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            legendStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+    }
+
+    func update(series: [ChartSeriesData], yMode: ChartYMode, emptyHint: String? = nil) {
+        latestSeries = series
+        canvas.update(series: series, yMode: yMode, emptyHint: emptyHint)
+        updateLegendAndHeader(hoverDate: nil)
+    }
+
+    private func updateLegendAndHeader(hoverDate: Date?) {
+        if let hoverDate, let ref = latestSeries.first(where: { !$0.points.isEmpty }),
+           let nearest = ref.points.min(by: { abs($0.timestamp.timeIntervalSince(hoverDate)) < abs($1.timestamp.timeIntervalSince(hoverDate)) })
+        {
+            unitLabel.stringValue = nearest.timestamp.formatted(date: .omitted, time: .standard)
+            unitLabel.textColor = RXNativeColor.accent
+        } else {
+            unitLabel.stringValue = defaultUnit
+            unitLabel.textColor = RXNativeColor.inkSecondary
+        }
+
+        let needsRebuild = legendItems.count != latestSeries.count
+            || zip(legendItems, latestSeries).contains { $0.seriesLabel != $1.label }
+        if needsRebuild {
+            legendStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            legendItems.removeAll()
+            for line in latestSeries {
+                let dot = NSView()
+                dot.wantsLayer = true
+                dot.layer?.cornerRadius = 3.5
+                dot.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 7), dot.heightAnchor.constraint(equalToConstant: 7)])
+
+                let txt = NSTextField(labelWithString: "")
+                txt.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+                txt.textColor = RXNativeColor.inkSecondary
+
+                let item = NSStackView(views: [dot, txt])
+                item.orientation = .horizontal
+                item.alignment = .centerY
+                item.spacing = 5
+                legendStack.addArrangedSubview(item)
+                legendItems.append((dot: dot, label: txt, seriesLabel: line.label))
+            }
+            legendStack.addArrangedSubview(NSView())
+        }
+        for (idx, line) in latestSeries.enumerated() {
+            let val: Double? = if let hoverDate {
+                line.points.min(by: { abs($0.timestamp.timeIntervalSince(hoverDate)) < abs($1.timestamp.timeIntervalSince(hoverDate)) })?.value
             } else {
-                Chart {
-                    ForEach(series) { line in
-                        if line.showsAreaFill {
-                            ForEach(line.points) { point in
-                                AreaMark(
-                                    x: .value("Time", point.timestamp),
-                                    yStart: .value("Baseline", 0),
-                                    yEnd: .value(line.label, point.value),
-                                    series: .value("Series", line.id)
-                                )
-                                .interpolationMethod(.monotone)
-                                .foregroundStyle(
-                                    LinearGradient(
-                                        colors: [line.color.opacity(0.22), line.color.opacity(0.01)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            }
-                        }
-
-                        ForEach(line.points) { point in
-                            LineMark(
-                                x: .value("Time", point.timestamp),
-                                y: .value(line.label, point.value),
-                                series: .value("Series", line.id)
-                            )
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                            .foregroundStyle(line.color)
-                        }
-                    }
-
-                    if let target = snappedTimestamp {
-                        RuleMark(x: .value("Selected", target))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            .foregroundStyle(Color.secondary.opacity(0.55))
-                    }
-                }
-                .chartXScale(domain: xDomain)
-                .chartYScale(domain: 0 ... yUpperBound)
-                .chartXSelection(value: $selectedDate)
-                .chartLegend(.hidden)
-                .frame(height: 156)
-                .padding(.top, 8)
-                .padding(.trailing, 6)
-                .mask(
-                    Rectangle()
-                        .scaleEffect(x: drawProgress, y: 1, anchor: .leading)
-                )
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: latestSampleID)
+                line.points.last?.value
             }
+            legendItems[idx].dot.layer?.backgroundColor = line.color.cgColor
+            legendItems[idx].label.rxSetNumericText(val.map { "\(line.label)  \(formatter($0))" } ?? line.label)
+        }
+    }
+}
 
-            HStack(spacing: 14) {
-                ForEach(series) { line in
-                    let val: Double? = if let target = snappedTimestamp {
-                        line.points.min(by: { abs($0.timestamp.timeIntervalSince(target)) < abs($1.timestamp.timeIntervalSince(target)) })?.value
-                    } else {
-                        line.points.last?.value
-                    }
-                    HStack(spacing: 5) {
-                        Circle().fill(line.color).frame(width: 7, height: 7)
-                        Text(line.label).font(.caption).foregroundStyle(.rxInkSecondary)
-                        if let val {
-                            Text(valueFormatter(val))
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.rxInk)
-                                .contentTransition(.numericText())
-                        }
-                    }
+// MARK: - Pure AppKit 6-Chart Dashboard Controller
+
+@MainActor
+final class MacChartsViewController: NSViewController {
+    private var session: MonitorSession
+    private var model: MacTelemetryChartsStore
+    private var cancellables = Set<AnyCancellable>()
+    private var socketTask: Task<Void, Never>?
+    private var lastColumns = 0
+
+    private let dotView = NSView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let pauseButton = RXNativeButton(title: "", style: .secondary, size: .small)
+    private let gridStack = NSStackView()
+
+    private let cpuCard = TelemetryChartCardView(title: String(localized: "CPU"), unit: "%") { String(format: "%.1f%%", $0) }
+    private let memCard = TelemetryChartCardView(title: String(localized: "Memory / Swap"), unit: "%") { String(format: "%.1f%%", $0) }
+    private let diskCard = TelemetryChartCardView(title: String(localized: "Disk"), unit: "%") { String(format: "%.0f%%", $0) }
+    private let procCard = TelemetryChartCardView(title: String(localized: "Processes"), unit: String(localized: "Count")) { "\(Int($0.rounded()))" }
+    private let netCard = TelemetryChartCardView(title: String(localized: "Upload / Download"), unit: "B/s") { "\(ShortBytes.string($0))/s" }
+    private let sockCard = TelemetryChartCardView(title: String(localized: "TCP / UDP"), unit: String(localized: "Count")) { "\(Int($0.rounded()))" }
+
+    private var allCards: [TelemetryChartCardView] {
+        [cpuCard, memCard, diskCard, procCard, netCard, sockCard]
+    }
+
+    init(session: MonitorSession) {
+        self.session = session
+        model = MacTelemetryChartsStore.of(session.machine.id)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func updateSession(_ next: MonitorSession) {
+        guard next.id != session.id else { return }
+        session = next
+        model = MacTelemetryChartsStore.of(session.machine.id)
+        rebind()
+        restartSocketPolling()
+    }
+
+    override func loadView() {
+        view = NSView()
+        setupUI()
+        rebind()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        model.sync(from: session)
+        render()
+        restartSocketPolling()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        socketTask?.cancel()
+        socketTask = nil
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let cols = columnCount(for: view.bounds.width)
+        if cols != lastColumns {
+            rebuildGrid(columns: cols)
+        }
+    }
+
+    private func setupUI() {
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 3.5
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotView.widthAnchor.constraint(equalToConstant: 7), dotView.heightAnchor.constraint(equalToConstant: 7)])
+
+        statusLabel.font = RXNativeFont.bodyStrong
+        statusLabel.textColor = RXNativeColor.ink
+
+        pauseButton.target = self
+        pauseButton.action = #selector(onTogglePause)
+
+        let topBar = NSStackView(views: [dotView, statusLabel, NSView(), pauseButton])
+        topBar.orientation = .horizontal
+        topBar.alignment = .centerY
+        topBar.spacing = 8
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+
+        gridStack.orientation = .vertical
+        gridStack.alignment = .leading
+        gridStack.spacing = 12
+        gridStack.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(topBar)
+        view.addSubview(gridStack)
+
+        NSLayoutConstraint.activate([
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topBar.topAnchor.constraint(equalTo: view.topAnchor),
+
+            gridStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            gridStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            gridStack.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
+            gridStack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        rebuildGrid(columns: 2)
+    }
+
+    private func columnCount(for width: CGFloat) -> Int {
+        if width >= 1020 { return 3 }
+        if width >= 620 { return 2 }
+        return 1
+    }
+
+    private func rebuildGrid(columns: Int) {
+        lastColumns = columns
+        let cards = allCards
+        for card in cards { card.removeFromSuperview() }
+        gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+
+        var idx = 0
+        while idx < cards.count {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.distribution = .fillEqually
+            row.alignment = .top
+            row.spacing = 12
+            row.translatesAutoresizingMaskIntoConstraints = false
+            for c in 0 ..< columns {
+                if idx + c < cards.count {
+                    row.addArrangedSubview(cards[idx + c])
+                } else {
+                    row.addArrangedSubview(NSView())
                 }
-                Spacer(minLength: 0)
+            }
+            gridStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: gridStack.widthAnchor).isActive = true
+            idx += columns
+        }
+    }
+
+    private func rebind() {
+        cancellables.removeAll()
+        session.$lastUpdate
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.model.sync(from: self.session)
+            }
+            .store(in: &cancellables)
+        model.$samples
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.renderSystemCards() }
+            .store(in: &cancellables)
+        model.$socketSamples
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.renderSocketCard() }
+            .store(in: &cancellables)
+        model.$isPaused
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.renderStatusHeader() }
+            .store(in: &cancellables)
+    }
+
+    private func restartSocketPolling() {
+        socketTask?.cancel()
+        socketTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.model.pollSockets(self.session)
+                try? await Task.sleep(nanoseconds: UInt64(max(2, self.session.refreshInterval)) * NSEC_PER_SEC)
             }
         }
-        .padding(14)
-        .rxCard()
-        .overlay(
-            RoundedRectangle(cornerRadius: RX.Radius.card, style: .continuous)
-                .strokeBorder(isHovered ? accentTint.opacity(0.32) : Color.clear, lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .opacity(appeared || reduceMotion ? 1 : 0)
-        .offset(y: appeared || reduceMotion ? (isHovered && !reduceMotion ? -1.5 : 0) : 12)
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.85).delay(Double(cardIndex) * 0.05),
-            value: appeared
-        )
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
-        .onHover { isHovered = $0 }
-        .onAppear {
-            if reduceMotion {
-                drawProgress = 1
-            } else {
-                drawProgress = 0
-                withAnimation(.easeOut(duration: 0.72).delay(0.06 + Double(cardIndex) * 0.05)) {
-                    drawProgress = 1
-                }
-            }
+    }
+
+    private func render() {
+        renderStatusHeader()
+        renderSystemCards()
+        renderSocketCard()
+    }
+
+    private func renderStatusHeader() {
+        let active = !model.isPaused && session.phase == .connected
+        dotView.layer?.backgroundColor = (active ? RXNativeColor.success : RXNativeColor.warning).cgColor
+        let stateStr = model.isPaused ? String(localized: "Paused") : String(localized: "Live")
+        statusLabel.stringValue = model.samples.isEmpty
+            ? "\(stateStr) · \(session.refreshInterval)s"
+            : "\(stateStr) · \(String(localized: "\(model.samples.count) samples")) · \(session.refreshInterval)s"
+        pauseButton.title = model.isPaused ? String(localized: "Resume") : String(localized: "Pause")
+    }
+
+    private func renderSystemCards() {
+        renderStatusHeader()
+        let s = model.samples
+        cpuCard.update(series: [
+            .init(label: String(localized: "CPU"), color: .systemOrange, points: s.map { ($0.timestamp, $0.cpu) }, fillsArea: true),
+        ], yMode: .percentage)
+
+        memCard.update(series: [
+            .init(label: String(localized: "Memory"), color: .systemBlue, points: s.map { ($0.timestamp, $0.memory) }, fillsArea: true),
+            .init(label: String(localized: "Swap"), color: .systemIndigo, points: s.map { ($0.timestamp, $0.swap) }, fillsArea: false),
+        ], yMode: .percentage)
+
+        diskCard.update(series: [
+            .init(label: String(localized: "Disk"), color: .systemPink, points: s.map { ($0.timestamp, $0.disk) }, fillsArea: true),
+        ], yMode: .percentage)
+
+        procCard.update(series: [
+            .init(label: String(localized: "Processes"), color: .systemTeal, points: s.map { ($0.timestamp, $0.processes) }, fillsArea: true),
+        ], yMode: .count(floor: 20))
+
+        netCard.update(series: [
+            .init(label: String(localized: "Upload"), color: .systemPurple, points: s.map { ($0.timestamp, $0.upload) }, fillsArea: true),
+            .init(label: String(localized: "Download"), color: .systemGreen, points: s.map { ($0.timestamp, $0.download) }, fillsArea: true),
+        ], yMode: .byteRate)
+    }
+
+    private func renderSocketCard() {
+        let sock = model.socketSamples
+        sockCard.update(series: [
+            .init(label: "TCP", color: .systemCyan, points: sock.map { ($0.timestamp, $0.tcp) }, fillsArea: true),
+            .init(label: "UDP", color: .systemBrown, points: sock.map { ($0.timestamp, $0.udp) }, fillsArea: false),
+        ], yMode: .count(floor: 20), emptyHint: model.socketProbed ? nil : String(localized: "Sampling sockets…"))
+    }
+
+    @objc private func onTogglePause() {
+        model.isPaused.toggle()
+        if !model.isPaused {
+            model.sync(from: session)
         }
     }
 }

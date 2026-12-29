@@ -351,12 +351,9 @@ public extension RDMachine {
         return nil
     }
 
-    private static let regionCodes: Set<String> = {
-        if #available(macOS 13, iOS 16, *) {
-            return Set(Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 && $0.allSatisfy(\.isLetter) })
-        }
-        return Set(Locale.isoRegionCodes)
-    }()
+    private static let regionCodes: Set<String> = Set(
+        Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 && $0.allSatisfy(\.isLetter) }
+    )
 
     /// Lowercase 2-letter English words that frequently start non-geographic server names ("my-nas", "db-1", "do-app", "go-api").
     private static let ambiguousLowercaseTwoLetterWords: Set<String> = [

@@ -1,4 +1,4 @@
-import Runestone
+@preconcurrency import Runestone
 import SwiftUI
 import TreeSitterBashRunestone
 import TreeSitterCPPRunestone
@@ -63,8 +63,113 @@ public struct EditorCaret: Equatable, Sendable {
     }
 }
 
-/// A code editor for one file: line numbers, syntax highlighting, matching
-/// brackets and quotes, indentation that follows the file, and find (⌘F).
+/// Pure UIKit Runestone code editor view: line numbers, syntax highlighting,
+/// matching brackets/quotes, indentation detection, and find (⌘F).
+@MainActor
+public final class CodeEditorUIView: UIView, @preconcurrency TextViewDelegate {
+    public let textView = TextView()
+    public var onTextChange: ((String) -> Void)?
+    public var onCaretChange: ((EditorCaret) -> Void)?
+
+    public private(set) var lastText = ""
+    public var language: EditorLanguage = .plain {
+        didSet {
+            guard language != oldValue else { return }
+            textView.setLanguageMode(language.treeSitter.map { TreeSitterLanguageMode(language: $0) } ?? PlainTextLanguageMode())
+        }
+    }
+
+    public var wrapsLines: Bool = false {
+        didSet {
+            if textView.isLineWrappingEnabled != wrapsLines {
+                textView.isLineWrappingEnabled = wrapsLines
+            }
+        }
+    }
+
+    public var fontSize: CGFloat = 13
+    private var loads = 0
+
+    override public init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        textView.backgroundColor = .clear
+        textView.editorDelegate = self
+        textView.showLineNumbers = true
+        textView.lineSelectionDisplayType = .line
+        textView.gutterLeadingPadding = 12
+        textView.gutterTrailingPadding = 8
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 8)
+        textView.lineHeightMultiplier = 1.2
+        textView.autocorrectionType = .no
+        textView.autocapitalizationType = .none
+        textView.smartQuotesType = .no
+        textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
+        textView.spellCheckingType = .no
+        textView.characterPairs = [Pair("(", ")"), Pair("[", "]"), Pair("{", "}"), Pair("\"", "\""), Pair("'", "'")]
+        textView.isFindInteractionEnabled = true
+        textView.verticalOverscrollFactor = 0.4
+        textView.isLineWrappingEnabled = wrapsLines
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textView)
+        NSLayoutConstraint.activate([
+            textView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            textView.topAnchor.constraint(equalTo: topAnchor),
+            textView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    public required init?(coder _: NSCoder) { fatalError() }
+
+    /// Parses on a background queue so a large file doesn't stall the UI.
+    public func load(text: String, language: EditorLanguage, fontSize: CGFloat? = nil) {
+        if let fontSize { self.fontSize = fontSize }
+        lastText = text
+        self.language = language
+        switch EditorIndentation.detect(in: text) {
+        case .tabs: textView.indentStrategy = .tab(length: 4)
+        case let .spaces(width): textView.indentStrategy = .space(length: width)
+        }
+        let theme = EditorTheme(size: self.fontSize)
+        let loaded = language
+        let tsLanguage = loaded.treeSitter
+        textView.isEditable = false
+        loads += 1
+        let loadToken = loads
+        nonisolated(unsafe) let weakView = WeakBox(textView)
+        nonisolated(unsafe) let sendableTheme = theme
+        nonisolated(unsafe) let sendableTS = tsLanguage
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let state: TextViewState = sendableTS.map { TextViewState(text: text, theme: sendableTheme, language: $0) }
+                ?? TextViewState(text: text, theme: sendableTheme)
+            nonisolated(unsafe) let ready = state
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.loads == loadToken, let tv = weakView.value else { return }
+                tv.setState(ready)
+                tv.isEditable = true
+                if self.language != loaded {
+                    tv.setLanguageMode(self.language.treeSitter.map { TreeSitterLanguageMode(language: $0) } ?? PlainTextLanguageMode())
+                }
+            }
+        }
+    }
+
+    public func textViewDidChange(_ textView: TextView) {
+        lastText = textView.text
+        onTextChange?(textView.text)
+    }
+
+    public func textViewDidChangeSelection(_ textView: TextView) {
+        if let location = textView.textLocation(at: textView.selectedRange.location) {
+            onCaretChange?(EditorCaret(line: location.lineNumber + 1, column: location.column + 1))
+        }
+    }
+}
+
+/// Thin SwiftUI bridge over `CodeEditorUIView`.
 public struct CodeEditor: UIViewRepresentable {
     @Binding var text: String
     let language: EditorLanguage
@@ -86,99 +191,23 @@ public struct CodeEditor: UIViewRepresentable {
         self.onCaretChange = onCaretChange
     }
 
-    public func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    public func makeUIView(context: Context) -> TextView {
-        let view = TextView()
-        view.backgroundColor = .clear
-        view.editorDelegate = context.coordinator
-        view.showLineNumbers = true
-        view.lineSelectionDisplayType = .line
-        view.gutterLeadingPadding = 12
-        view.gutterTrailingPadding = 8
-        view.textContainerInset = UIEdgeInsets(top: 8, left: 4, bottom: 8, right: 8)
-        view.lineHeightMultiplier = 1.2
-        view.autocorrectionType = .no
-        view.autocapitalizationType = .none
-        view.smartQuotesType = .no
-        view.smartDashesType = .no
-        view.smartInsertDeleteType = .no
-        view.spellCheckingType = .no
-        view.characterPairs = [Pair("(", ")"), Pair("[", "]"), Pair("{", "}"), Pair("\"", "\""), Pair("'", "'")]
-        view.isFindInteractionEnabled = true
-        view.verticalOverscrollFactor = 0.4
-        view.isLineWrappingEnabled = wrapsLines
-        switch EditorIndentation.detect(in: text) {
-        case .tabs: view.indentStrategy = .tab(length: 4)
-        case let .spaces(width): view.indentStrategy = .space(length: width)
-        }
-        context.coordinator.load(text, into: view)
+    public func makeUIView(context _: Context) -> CodeEditorUIView {
+        let view = CodeEditorUIView()
+        view.wrapsLines = wrapsLines
+        view.onTextChange = { next in text = next }
+        view.onCaretChange = onCaretChange
+        view.load(text: text, language: language, fontSize: fontSize)
         return view
     }
 
-    public func updateUIView(_ view: TextView, context: Context) {
-        context.coordinator.parent = self
-        if view.isLineWrappingEnabled != wrapsLines { view.isLineWrappingEnabled = wrapsLines }
-        // Only text set from outside (a reload) replaces the document; typing
-        // already put the view's own text in the binding.
-        if text != context.coordinator.lastText {
-            context.coordinator.load(text, into: view)
-        } else if language != context.coordinator.lastLanguage {
-            // Another syntax for the same text: the text, the caret and undo stay.
-            context.coordinator.lastLanguage = language
-            view.setLanguageMode(language.treeSitter.map { TreeSitterLanguageMode(language: $0) } ?? PlainTextLanguageMode())
-        }
-    }
-
-    public final class Coordinator: NSObject, TextViewDelegate {
-        var parent: CodeEditor
-        var lastText = ""
-        var lastLanguage = EditorLanguage.plain
-        /// Counts loads, so one that was overtaken is dropped.
-        private var loads = 0
-
-        init(_ parent: CodeEditor) {
-            self.parent = parent
-        }
-
-        /// Parses on a background queue so a large file doesn't stall the UI.
-        func load(_ text: String, into view: TextView) {
-            lastText = text
-            lastLanguage = parent.language
-            let theme = EditorTheme(size: parent.fontSize)
-            let loaded = parent.language
-            let language = loaded.treeSitter
-            nonisolated(unsafe) let weakView = WeakBox(view)
-            // Nothing can be typed into the view until its text is in it: a
-            // keystroke before then would stand for the whole file.
-            view.isEditable = false
-            loads += 1
-            let load = loads
-            DispatchQueue.global(qos: .userInitiated).async {
-                let state: TextViewState = language.map { TextViewState(text: text, theme: theme, language: $0) }
-                    ?? TextViewState(text: text, theme: theme)
-                nonisolated(unsafe) let ready = state
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, loads == load, let view = weakView.value else { return }
-                    view.setState(ready)
-                    view.isEditable = true
-                    // The syntax was changed while this one was being parsed.
-                    if lastLanguage != loaded {
-                        view.setLanguageMode(lastLanguage.treeSitter.map { TreeSitterLanguageMode(language: $0) } ?? PlainTextLanguageMode())
-                    }
-                }
-            }
-        }
-
-        public func textViewDidChange(_ textView: TextView) {
-            lastText = textView.text
-            parent.text = textView.text
-        }
-
-        public func textViewDidChangeSelection(_ textView: TextView) {
-            if let location = textView.textLocation(at: textView.selectedRange.location) {
-                parent.onCaretChange(EditorCaret(line: location.lineNumber + 1, column: location.column + 1))
-            }
+    public func updateUIView(_ view: CodeEditorUIView, context _: Context) {
+        view.onTextChange = { next in text = next }
+        view.onCaretChange = onCaretChange
+        view.wrapsLines = wrapsLines
+        if text != view.lastText {
+            view.load(text: text, language: language, fontSize: fontSize)
+        } else if language != view.language {
+            view.language = language
         }
     }
 }

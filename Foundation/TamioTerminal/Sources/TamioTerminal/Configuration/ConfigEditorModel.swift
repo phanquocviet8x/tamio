@@ -213,15 +213,53 @@ public enum TerminalGlass {
 public enum TamioTerminalAppearance {
     public static let didChangeNotification = TamioTerminalConfiguration.didApply
 
-    public static func backgroundColor(dark: Bool) -> Color {
+    /// Effective background hex rendered by Ghostty for the given system
+    /// appearance, falling back to the live controller's default (#282c34)
+    /// rather than a mismatched light chrome color.
+    public static func backgroundHex(dark: Bool) -> String {
         let document = ConfigEditorModel.shared.document
         if document.overrides["background"] != nil || document.effectiveTheme(dark: dark) != nil {
             let hex = document.effectiveColor("background", dark: dark)
-            if !hex.isEmpty {
-                return Color(configHex: hex)
-            }
+            if !hex.isEmpty { return hex }
         }
-        return Color(configHex: dark ? "#212121" : "#f7f7f7")
+        if let glassTheme = TamioTerminalConfiguration.glassLightTheme(document, dark: dark),
+           let bg = glassTheme.entries.last(where: { $0.0 == "background" })?.1,
+           !bg.isEmpty
+        {
+            return bg
+        }
+        if !document.overrides.isEmpty || RXGlass.isOn {
+            let c = TamioTerminalConfiguration.controller.backgroundColor
+            return String(format: "#%02x%02x%02x", c.red, c.green, c.blue)
+        }
+        return dark ? "#212121" : "#f7f7f7"
+    }
+
+    public static func backgroundColor(dark: Bool) -> Color {
+        Color(configHex: backgroundHex(dark: dark))
+    }
+
+    /// True when the active terminal canvas is visually dark (WCAG luminance < 0.5).
+    public static func isDark(dark: Bool) -> Bool {
+        let color = ConfigHexCodec.platformColor(backgroundHex(dark: dark))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        #if os(macOS)
+            guard let rgb = color.usingColorSpace(.sRGB) else { return true }
+            rgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
+            guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return true }
+        #endif
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5
+    }
+
+    /// True when Ghostty selects between distinct light and dark appearances
+    /// from the system trait collection, so host chrome should not lock the
+    /// scene's color scheme.
+    public static var hasDynamicAppearance: Bool {
+        let document = ConfigEditorModel.shared.document
+        if ConfigDocument.themeSides(document.text("theme")) != nil { return true }
+        if TamioTerminalConfiguration.glassLightTheme(document, dark: false) != nil { return true }
+        return document.overrides.isEmpty && !RXGlass.isOn
     }
 }
 
@@ -244,6 +282,32 @@ public enum TerminalConfigurationSync {
               document != ConfigEditorModel.shared.saved
         else { return }
         ConfigEditorModel.shared.adoptSynced(document)
+    }
+}
+
+/// Persists the font size chosen in an active terminal session so new
+/// sessions, config reloads, and the Settings editor stay in agreement.
+@MainActor
+public enum TerminalFontPreference {
+    public static func saveDefault(_ points: Int, immediately: Bool = true) {
+        let clamped = min(64, max(4, points))
+        let value = String(clamped)
+        let model = ConfigEditorModel.shared
+        guard !model.unreadable else { return }
+        if model.document.overrides["font-size"] != [value] {
+            model.edit { $0.set("font-size", [value]) }
+        }
+        if immediately {
+            if model.isDirty {
+                _ = model.saveNow()
+            } else if TamioTerminalConfiguration.appliedFontSize != Double(clamped) {
+                _ = model.save()
+            }
+        }
+    }
+
+    public static func flushPendingSave() {
+        ConfigEditorModel.shared.flushPendingSave()
     }
 }
 

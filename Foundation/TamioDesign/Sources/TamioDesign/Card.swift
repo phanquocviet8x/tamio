@@ -78,43 +78,6 @@ public struct CapsLabel: View {
     }
 }
 
-/// A card's head row: caption on the left, at most one control on the right.
-public struct CardHead<Trailing: View>: View {
-    let label: CapsLabel
-    let trailing: Trailing
-
-    public init(_ title: LocalizedStringKey, @ViewBuilder trailing: () -> Trailing) {
-        label = CapsLabel(title)
-        self.trailing = trailing()
-    }
-
-    @_disfavoredOverload
-    public init(_ title: some StringProtocol, @ViewBuilder trailing: () -> Trailing) {
-        label = CapsLabel(title)
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
-        HStack(spacing: RX.Space.s2) {
-            label
-            Spacer(minLength: RX.Space.s2)
-            trailing
-        }
-        .frame(minHeight: RX.controlHeight)
-    }
-}
-
-public extension CardHead where Trailing == EmptyView {
-    init(_ title: LocalizedStringKey) {
-        self.init(title) { EmptyView() }
-    }
-
-    @_disfavoredOverload
-    init(_ title: some StringProtocol) {
-        self.init(title) { EmptyView() }
-    }
-}
-
 /// Small scale or source hint (`axis` style, `ink-tertiary`).
 public struct HintText: View {
     let text: Text

@@ -14,537 +14,633 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import TamioDesign
 import TamioModule
 import UniformTypeIdentifiers
 
-struct MacDiagnosticLogView: View {
+struct MacDiagnosticLogView: NSViewRepresentable {
     /// False while Settings is kept mounted in the background.
     var active = true
 
-    @StateObject private var model = DiagnosticLogStore()
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedEntryID: Int?
-    @State private var copiedAll = false
-
-    private var selectedEntry: DiagnosticLogEntry? {
-        guard let selectedEntryID else { return nil }
-        return model.filteredEntries.first(where: { $0.id == selectedEntryID })
-            ?? model.entries.first(where: { $0.id == selectedEntryID })
+    func makeNSView(context _: Context) -> MacDiagnosticLogNSView {
+        MacDiagnosticLogNSView(active: active)
     }
 
-    private var availableSources: [DiagnosticLogSource] {
-        DiagnosticLogSource.allCases.filter { src in
-            src != .previous || model.hasPreviousLog || model.source == .previous
-        }
+    func updateNSView(_ nsView: MacDiagnosticLogNSView, context _: Context) {
+        nsView.setActive(active)
     }
 
-    var body: some View {
-        let shown = model.filteredEntries
+    static func dismantleNSView(_ nsView: MacDiagnosticLogNSView, coordinator _: ()) {
+        nsView.teardown()
+    }
+}
 
-        VStack(alignment: .leading, spacing: RX.Space.s3) {
-            headerBar(shownCount: shown.count)
-            filterAndSessionBar
+// MARK: - Pure AppKit Diagnostic Log Screen
 
-            // Main Master-Detail Card
-            HStack(spacing: 0) {
-                logListPane(shown: shown)
+@MainActor
+final class MacDiagnosticLogNSView: NSView, NSSearchFieldDelegate {
+    private let model = DiagnosticLogStore()
+    private var active: Bool
+    private var selectedEntryID: Int?
+    private var copiedAll = false
+    nonisolated(unsafe) private var copyResetTask: Task<Void, Never>?
+    nonisolated(unsafe) private var cancellable: AnyCancellable?
+    private var renderScheduled = false
 
-                if let entry = selectedEntry {
-                    Rectangle()
-                        .fill(Color.rxHairline)
-                        .frame(width: 1)
+    private let tableVC = DiagnosticLogTableViewController()
+    private let inspector = MacDiagnosticLogInspectorNSView()
+    private let inspectorHairline = NSView()
+    private var inspectorWidthConstraint: NSLayoutConstraint?
 
-                    MacDiagnosticLogInspector(
-                        entry: entry,
-                        source: model.source,
-                        onClose: {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                selectedEntryID = nil
-                            }
-                        },
-                        onFilterLevel: { level in
-                            model.filter.levels = [level]
-                        },
-                        onFilterSubsystem: { subsystem in
-                            model.filter.subsystems = [subsystem]
-                        },
-                        onRevealFile: revealActiveLogFile
-                    )
-                    .frame(width: 332)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+    private let statusPill = NSView()
+    private let statusDot = NSView()
+    private let statusStateLabel = NSTextField(labelWithString: "")
+    private let statusMetaLabel = NSTextField(labelWithString: "")
+    private let errorPill = NSButton()
+    private let warningPill = NSButton()
+    private let searchField = NSSearchField()
+    private let liveBtn = NSButton()
+    private let sortBtn = NSButton()
+    private let refreshBtn = NSButton()
+    private let actionsBtn = NSButton()
+    private let chipsStack = NSStackView()
+    private let sourcePicker = RXMailCategoryPickerView(compact: true, scrollEnabled: false)
+    private let card = RXNativeCardView()
+    private let emptyBox = NSView()
+    private let emptyIcon = NSImageView()
+    private let emptyTitle = NSTextField(labelWithString: "")
+    private let emptyMsg = NSTextField(wrappingLabelWithString: "")
+    private let emptyResetBtn = RXNativeButton(title: String(localized: "Reset Filters"), style: .secondary, size: .small)
+
+    private var lastSourcesKey = ""
+    private var lastChipsKey = ""
+
+    init(active: Bool) {
+        self.active = active
+        super.init(frame: .zero)
+        buildUI()
+        cancellable = model.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.scheduleRender()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .rxCardChrome(radius: RX.Radius.card)
+        if active {
+            model.start()
         }
-        .padding(.horizontal, RX.Space.s6)
-        .padding(.top, RX.Space.s3)
-        .padding(.bottom, RX.Space.s5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear {
-            if active { model.start() }
-        }
-        .onDisappear {
+        render()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    deinit {
+        cancellable?.cancel()
+        copyResetTask?.cancel()
+    }
+
+    func setActive(_ isActive: Bool) {
+        guard isActive != active else { return }
+        active = isActive
+        if isActive {
+            model.start()
+        } else {
             model.stop()
         }
-        .onChange(of: active) { _, isActive in
-            if isActive {
-                model.start()
-            } else {
-                model.stop()
-            }
-        }
-        .task(id: copiedAll) {
-            guard copiedAll else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            copiedAll = false
+    }
+
+    func teardown() {
+        cancellable?.cancel()
+        cancellable = nil
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        model.stop()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        render()
+    }
+
+    private func scheduleRender() {
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderScheduled = false
+            self.render()
         }
     }
 
-    // MARK: - Header Bar
+    private func buildUI() {
+        // Header row
+        let titleLabel = NSTextField(labelWithString: String(localized: "Diagnostic Logs"))
+        titleLabel.font = RXNativeFont.pageTitle
+        titleLabel.textColor = RXNativeColor.ink
 
-    private func headerBar(shownCount: Int) -> some View {
-        HStack(alignment: .center, spacing: RX.Space.s3) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .center, spacing: RX.Space.s2) {
-                    PageTitle("Diagnostic Logs")
+        statusPill.wantsLayer = true
+        statusPill.layer?.cornerRadius = 11
+        statusPill.layer?.cornerCurve = .continuous
+        statusPill.layer?.borderWidth = 0.6
+        statusPill.layer?.borderColor = RXNativeColor.hairline.cgColor
+        statusPill.layer?.backgroundColor = RXNativeColor.surfaceSunken.withAlphaComponent(0.85).cgColor
+        statusDot.wantsLayer = true
+        statusDot.layer?.cornerRadius = 3.25
+        statusDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([statusDot.widthAnchor.constraint(equalToConstant: 6.5), statusDot.heightAnchor.constraint(equalToConstant: 6.5)])
+        statusStateLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        statusMetaLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        statusMetaLabel.textColor = RXNativeColor.inkSecondary
+        let statusInner = NSStackView(views: [statusDot, statusStateLabel, statusMetaLabel])
+        statusInner.orientation = .horizontal
+        statusInner.alignment = .centerY
+        statusInner.spacing = 5
+        statusInner.translatesAutoresizingMaskIntoConstraints = false
+        statusPill.addSubview(statusInner)
+        NSLayoutConstraint.activate([
+            statusInner.leadingAnchor.constraint(equalTo: statusPill.leadingAnchor, constant: 9),
+            statusInner.trailingAnchor.constraint(equalTo: statusPill.trailingAnchor, constant: -9),
+            statusInner.topAnchor.constraint(equalTo: statusPill.topAnchor, constant: 4),
+            statusInner.bottomAnchor.constraint(equalTo: statusPill.bottomAnchor, constant: -4),
+        ])
 
-                    statusBadge(shownCount: shownCount)
+        configureCountPill(errorPill, target: self, action: #selector(toggleErrorFilter))
+        configureCountPill(warningPill, target: self, action: #selector(toggleWarningFilter))
 
-                    if model.errorCount > 0 {
-                        quickCountPill(
-                            count: model.errorCount,
-                            label: String(localized: "Errors"),
-                            tint: .rxDanger,
-                            active: model.filter.levels.contains(.error)
-                        ) {
-                            model.filter.toggle(.error)
-                        }
-                    }
+        let titleGroup = NSStackView(views: [titleLabel, statusPill, errorPill, warningPill])
+        titleGroup.orientation = .horizontal
+        titleGroup.alignment = .centerY
+        titleGroup.spacing = RX.Space.s2
 
-                    if model.warningCount > 0 {
-                        quickCountPill(
-                            count: model.warningCount,
-                            label: String(localized: "Warnings"),
-                            tint: .rxWarning,
-                            active: model.filter.levels.contains(.warning)
-                        ) {
-                            model.filter.toggle(.warning)
-                        }
-                    }
-                }
-            }
+        searchField.placeholderString = String(localized: "Filter logs, module, or #line")
+        searchField.delegate = self
+        searchField.sendsSearchStringImmediately = true
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.widthAnchor.constraint(equalToConstant: 210).isActive = true
 
-            Spacer(minLength: RX.Space.s2)
+        configureIconBtn(liveBtn, symbol: "pause.fill", tip: String(localized: "Pause Live Updates"), action: #selector(toggleLive))
+        configureIconBtn(sortBtn, symbol: "arrow.up.arrow.down", tip: String(localized: "Oldest First"), action: #selector(toggleSort))
+        configureIconBtn(refreshBtn, symbol: "arrow.clockwise", tip: String(localized: "Refresh"), action: #selector(refreshTapped))
+        configureIconBtn(actionsBtn, symbol: "ellipsis", tip: String(localized: "Actions"), action: #selector(actionsMenuTapped))
 
-            HStack(spacing: RX.Space.s2) {
-                RXSearchField("Filter logs, module, or #line", text: $model.searchText, width: 210)
+        let headerRight = NSStackView(views: [searchField, liveBtn, sortBtn, refreshBtn, actionsBtn])
+        headerRight.orientation = .horizontal
+        headerRight.alignment = .centerY
+        headerRight.spacing = RX.Space.s2
 
-                RXIconButton(
-                    model.liveFollow ? "Pause Live Updates" : "Resume Live Updates",
-                    systemImage: model.liveFollow ? "pause.fill" : "play.fill"
-                ) {
-                    model.liveFollow.toggle()
-                }
+        let headerRow = NSStackView(views: [titleGroup, NSView(), headerRight])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = RX.Space.s3
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
 
-                RXIconButton(
-                    model.newestFirst ? "Oldest First" : "Newest First",
-                    systemImage: "arrow.up.arrow.down"
-                ) {
-                    model.newestFirst.toggle()
-                }
+        // Filter strip + source RXMailCategoryPickerView
+        let chipScroll = NSScrollView()
+        chipScroll.drawsBackground = false
+        chipScroll.hasHorizontalScroller = false
+        chipScroll.hasVerticalScroller = false
+        chipScroll.borderType = .noBorder
+        chipScroll.translatesAutoresizingMaskIntoConstraints = false
+        chipsStack.orientation = .horizontal
+        chipsStack.alignment = .centerY
+        chipsStack.spacing = 7
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        let chipDoc = NSView()
+        chipDoc.translatesAutoresizingMaskIntoConstraints = false
+        chipDoc.addSubview(chipsStack)
+        chipScroll.documentView = chipDoc
+        NSLayoutConstraint.activate([
+            chipScroll.heightAnchor.constraint(equalToConstant: 30),
+            chipDoc.leadingAnchor.constraint(equalTo: chipScroll.contentView.leadingAnchor),
+            chipDoc.topAnchor.constraint(equalTo: chipScroll.contentView.topAnchor),
+            chipDoc.bottomAnchor.constraint(equalTo: chipScroll.contentView.bottomAnchor),
+            chipDoc.heightAnchor.constraint(equalToConstant: 30),
+            chipsStack.leadingAnchor.constraint(equalTo: chipDoc.leadingAnchor),
+            chipsStack.trailingAnchor.constraint(equalTo: chipDoc.trailingAnchor),
+            chipsStack.centerYAnchor.constraint(equalTo: chipDoc.centerYAnchor),
+        ])
 
-                RXIconButton("Refresh", systemImage: "arrow.clockwise") {
-                    model.reload(force: true)
-                }
-
-                actionsMenu(hasEntries: !model.filteredEntries.isEmpty)
-            }
+        sourcePicker.setContentHuggingPriority(.required, for: .horizontal)
+        sourcePicker.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sourcePicker.onSelect = { [weak self] id in
+            guard let self, let src = DiagnosticLogSource.allCases.first(where: { $0.rawValue == id }), src != self.model.source else { return }
+            self.model.source = src
         }
+
+        let filterRow = NSStackView(views: [chipScroll, sourcePicker])
+        filterRow.orientation = .horizontal
+        filterRow.alignment = .centerY
+        filterRow.spacing = RX.Space.s3
+        filterRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // Master-detail card
+        card.cornerRadius = RX.Radius.card
+        card.translatesAutoresizingMaskIntoConstraints = false
+
+        let tableView = tableVC.view
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableVC.onSelect = { [weak self] id in
+            guard let self else { return }
+            self.selectedEntryID = (self.selectedEntryID == id) ? nil : id
+            self.render()
+        }
+        tableVC.onFilterLevel = { [weak self] level in self?.model.filter.levels = [level] }
+        tableVC.onFilterSubsystem = { [weak self] sub in self?.model.filter.subsystems = [sub] }
+        tableVC.onRevealFile = { [weak self] in self?.revealActiveLogFile() }
+
+        // Empty state
+        emptyIcon.symbolConfiguration = .init(pointSize: 32, weight: .light)
+        emptyIcon.contentTintColor = RXNativeColor.inkTertiary
+        emptyTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        emptyTitle.textColor = RXNativeColor.ink
+        emptyTitle.alignment = .center
+        emptyMsg.font = RXNativeFont.body
+        emptyMsg.textColor = RXNativeColor.inkSecondary
+        emptyMsg.alignment = .center
+        emptyResetBtn.target = self
+        emptyResetBtn.action = #selector(resetFiltersTapped)
+        let emptyStack = NSStackView(views: [emptyIcon, emptyTitle, emptyMsg, emptyResetBtn])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = RX.Space.s2
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyBox.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            emptyStack.centerXAnchor.constraint(equalTo: emptyBox.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: emptyBox.centerYAnchor),
+            emptyStack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+        ])
+
+        let listHolder = NSView()
+        listHolder.translatesAutoresizingMaskIntoConstraints = false
+        listHolder.addSubview(tableView)
+        listHolder.addSubview(emptyBox)
+        NSLayoutConstraint.activate([
+            tableView.leadingAnchor.constraint(equalTo: listHolder.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: listHolder.trailingAnchor),
+            tableView.topAnchor.constraint(equalTo: listHolder.topAnchor),
+            tableView.bottomAnchor.constraint(equalTo: listHolder.bottomAnchor),
+            emptyBox.leadingAnchor.constraint(equalTo: listHolder.leadingAnchor),
+            emptyBox.trailingAnchor.constraint(equalTo: listHolder.trailingAnchor),
+            emptyBox.topAnchor.constraint(equalTo: listHolder.topAnchor),
+            emptyBox.bottomAnchor.constraint(equalTo: listHolder.bottomAnchor),
+        ])
+
+        inspectorHairline.wantsLayer = true
+        inspectorHairline.translatesAutoresizingMaskIntoConstraints = false
+        inspector.translatesAutoresizingMaskIntoConstraints = false
+        let iw = inspector.widthAnchor.constraint(equalToConstant: 0)
+        iw.isActive = true
+        inspectorWidthConstraint = iw
+
+        card.addSubview(listHolder)
+        card.addSubview(inspectorHairline)
+        card.addSubview(inspector)
+        NSLayoutConstraint.activate([
+            listHolder.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            listHolder.topAnchor.constraint(equalTo: card.topAnchor),
+            listHolder.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            listHolder.trailingAnchor.constraint(equalTo: inspectorHairline.leadingAnchor),
+
+            inspectorHairline.topAnchor.constraint(equalTo: card.topAnchor),
+            inspectorHairline.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            inspectorHairline.widthAnchor.constraint(equalToConstant: 1),
+            inspectorHairline.trailingAnchor.constraint(equalTo: inspector.leadingAnchor),
+
+            inspector.topAnchor.constraint(equalTo: card.topAnchor),
+            inspector.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            inspector.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+        ])
+
+        addSubview(headerRow)
+        addSubview(filterRow)
+        addSubview(card)
+        NSLayoutConstraint.activate([
+            headerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s6),
+            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s6),
+            headerRow.topAnchor.constraint(equalTo: topAnchor, constant: RX.Space.s3),
+
+            filterRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s6),
+            filterRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s6),
+            filterRow.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: RX.Space.s3),
+
+            card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: RX.Space.s6),
+            card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -RX.Space.s6),
+            card.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: RX.Space.s3),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -RX.Space.s5),
+        ])
     }
 
-    private func statusBadge(shownCount: Int) -> some View {
-        let sizeText = ByteCountFormatter.string(fromByteCount: model.fileSizeBytes, countStyle: .file)
-        let countText = shownCount == model.entries.count
-            ? "\(model.entries.count)"
-            : "\(shownCount)/\(model.entries.count)"
-
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(model.liveFollow ? Color.rxSuccess : Color.rxWarning)
-                .frame(width: 6.5, height: 6.5)
-            Text(model.liveFollow ? String(localized: "Live") : String(localized: "Paused"))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(model.liveFollow ? Color.rxSuccess : Color.rxWarning)
-            Text(verbatim: "·")
-                .foregroundStyle(.rxInkTertiary)
-            Text(verbatim: "\(countText) · \(sizeText)")
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Color.rxSurfaceSunken.opacity(0.85), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.rxHairline, lineWidth: 0.6))
+    private func configureCountPill(_ button: NSButton, target: AnyObject, action: Selector) {
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 11
+        button.layer?.cornerCurve = .continuous
+        button.layer?.borderWidth = 0.75
+        button.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        button.target = target
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
 
-    private func quickCountPill(
-        count: Int,
-        label: String,
-        tint: Color,
-        active: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 6, height: 6)
-                Text(verbatim: "\(count) \(label)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(tint)
+    private func configureIconBtn(_ button: NSButton, symbol: String, tip: String, action: Selector) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = RX.controlHeight * 0.5
+        button.layer?.backgroundColor = RXNativeColor.ink.withAlphaComponent(0.07).cgColor
+        button.contentTintColor = RXNativeColor.ink
+        button.toolTip = tip
+        button.target = self
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: RX.controlHeight),
+            button.heightAnchor.constraint(equalToConstant: RX.controlHeight),
+        ])
+    }
+
+    private func render() {
+        let shown = model.filteredEntries
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            statusPill.layer?.borderColor = RXNativeColor.hairline.cgColor
+            statusPill.layer?.backgroundColor = RXNativeColor.surfaceSunken.withAlphaComponent(0.85).cgColor
+            inspectorHairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+            for btn in [liveBtn, sortBtn, refreshBtn, actionsBtn] {
+                btn.layer?.backgroundColor = RXNativeColor.ink.withAlphaComponent(0.07).cgColor
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                tint.opacity(active ? (colorScheme == .dark ? 0.28 : 0.18) : (colorScheme == .dark ? 0.14 : 0.09)),
-                in: Capsule()
+            let liveColor = model.liveFollow ? RXNativeColor.success : RXNativeColor.warning
+            statusDot.layer?.backgroundColor = liveColor.cgColor
+            statusStateLabel.stringValue = model.liveFollow ? String(localized: "Live") : String(localized: "Paused")
+            statusStateLabel.textColor = liveColor
+
+            let sizeText = ByteCountFormatter.string(fromByteCount: model.fileSizeBytes, countStyle: .file)
+            let countText = shown.count == model.entries.count ? "\(model.entries.count)" : "\(shown.count)/\(model.entries.count)"
+            statusMetaLabel.rxSetNumericText("· \(countText) · \(sizeText)")
+
+            updateCountPill(
+                errorPill,
+                count: model.errorCount,
+                label: String(localized: "Errors"),
+                tint: RXNativeColor.danger,
+                active: model.filter.levels.contains(.error),
+                isDark: isDark
             )
-            .overlay(
-                Capsule().strokeBorder(active ? tint.opacity(0.55) : Color.clear, lineWidth: 0.75)
+            updateCountPill(
+                warningPill,
+                count: model.warningCount,
+                label: String(localized: "Warnings"),
+                tint: RXNativeColor.warning,
+                active: model.filter.levels.contains(.warning),
+                isDark: isDark
             )
         }
-        .buttonStyle(.plain)
-    }
 
-    private func actionsMenu(hasEntries: Bool) -> some View {
-        Menu {
-            Button {
-                let text = model.rawTextForExport()
-                guard !text.isEmpty else { return }
-                Dialogs.sendPasteboard(str: text)
-                copiedAll = true
-            } label: {
-                Label(
-                    copiedAll ? String(localized: "Copied") : String(localized: "Copy Visible Logs"),
-                    rx: copiedAll ? "checkmark" : "doc.on.doc"
+        liveBtn.image = NSImage(systemSymbolName: model.liveFollow ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        liveBtn.toolTip = model.liveFollow ? String(localized: "Pause Live Updates") : String(localized: "Resume Live Updates")
+        sortBtn.toolTip = model.newestFirst ? String(localized: "Oldest First") : String(localized: "Newest First")
+
+        if searchField.stringValue != model.searchText {
+            searchField.stringValue = model.searchText
+        }
+
+        let sources = DiagnosticLogSource.allCases.filter { src in
+            src != .previous || model.hasPreviousLog || model.source == .previous
+        }
+        let sKey = sources.map(\.rawValue).joined(separator: ",") + "|" + model.source.rawValue
+        if sKey != lastSourcesKey {
+            lastSourcesKey = sKey
+            let items = sources.map { src -> RXMailPickerItem in
+                let tint: NSColor = switch src {
+                case .current: RXNativeColor.accent
+                case .previous: RXNativeColor.series2
+                case .osLog: RXNativeColor.warning
+                }
+                return RXMailPickerItem(
+                    id: src.rawValue,
+                    title: src.localizedTitle,
+                    systemImage: src.systemImage,
+                    tint: tint,
+                    showsTitleWhenUnselected: true
                 )
             }
-            .disabled(!hasEntries)
-
-            Button {
-                exportVisibleLogs()
-            } label: {
-                Label("Export Log File…", rx: "square.and.arrow.down")
-            }
-            .disabled(!hasEntries)
-
-            if let url = model.activeFileURL, FileManager.default.fileExists(atPath: url.path) {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } label: {
-                    Label("Reveal in Finder", rx: "folder")
-                }
-            }
-
-            if model.source == .current, !model.entries.isEmpty {
-                Divider()
-                Button(role: .destructive) {
-                    confirmClearCurrentLog()
-                } label: {
-                    Label("Clear Current Log…", rx: "trash")
-                }
-            }
-        } label: {
-            Image(rx: "ellipsis")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.rxInk)
-                .frame(width: RX.controlHeight, height: RX.controlHeight)
-                .background(Capsule().fill(Color.primary.opacity(0.07)))
-                .contentShape(Capsule())
+            sourcePicker.configure(items: items, selectedID: model.source.rawValue, animated: true)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .help(Text("Actions"))
-        .accessibilityLabel(Text("Actions"))
-    }
 
-    // MARK: - Filter Strip & Session Switcher
+        rebuildFilterChipsIfNeeded(isDark: isDark)
 
-    private var filterAndSessionBar: some View {
-        HStack(spacing: RX.Space.s3) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    addFilterMenu
-
-                    ForEach(model.filter.activeChips) { chip in
-                        switch chip {
-                        case let .level(level):
-                            activeFilterChip(
-                                title: level.localizedTitle,
-                                tint: level.macTint,
-                                dotColor: level.macTint,
-                                systemImage: nil
-                            ) {
-                                model.filter.remove(chip)
-                            }
-                        case let .subsystem(subsystem):
-                            activeFilterChip(
-                                title: subsystem.localizedTitle,
-                                tint: .rxAccent,
-                                dotColor: nil,
-                                systemImage: subsystem.systemImage
-                            ) {
-                                model.filter.remove(chip)
-                            }
-                        case .stderrOnly:
-                            activeFilterChip(
-                                title: "stderr",
-                                tint: .rxWarning,
-                                dotColor: nil,
-                                systemImage: "exclamationmark.triangle"
-                            ) {
-                                model.filter.remove(chip)
-                            }
-                        }
-                    }
-
-                    if model.filter.isActive {
-                        Button {
-                            model.filter.reset()
-                        } label: {
-                            Text("Reset")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.rxInkSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.vertical, 1)
-            }
-
-            RXSegmented(
-                selection: $model.source,
-                options: availableSources.map { src in
-                    .init(src, src.localizedTitle)
-                },
-                caps: false
-            )
-            .fixedSize()
-        }
-    }
-
-    private var addFilterMenu: some View {
-        Menu {
-            Section(String(localized: "Level")) {
-                ForEach(DiagnosticLogEntry.Level.allCases) { level in
-                    let selected = model.filter.levels.contains(level)
-                    let count = countForLevel(level)
-                    Button {
-                        model.filter.toggle(level)
-                    } label: {
-                        let label = count > 0 ? "\(level.localizedTitle) (\(count))" : level.localizedTitle
-                        if selected {
-                            Label(label, systemImage: "checkmark")
-                        } else {
-                            Text(label)
-                        }
-                    }
-                }
-            }
-
-            Section(String(localized: "Module")) {
-                let counts = model.subsystemCounts
-                ForEach(DiagnosticLogEntry.Subsystem.allCases) { subsystem in
-                    let selected = model.filter.subsystems.contains(subsystem)
-                    let count = counts[subsystem] ?? 0
-                    if count > 0 || selected {
-                        Button {
-                            model.filter.toggle(subsystem)
-                        } label: {
-                            let label = count > 0 ? "\(subsystem.localizedTitle) (\(count))" : subsystem.localizedTitle
-                            if selected {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Label(label, rx: subsystem.systemImage)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Section(String(localized: "Stream")) {
-                Button {
-                    model.filter.stderrOnly.toggle()
-                } label: {
-                    if model.filter.stderrOnly {
-                        Label("stderr", systemImage: "checkmark")
-                    } else {
-                        Text("stderr")
-                    }
-                }
-            }
-
-            if model.filter.isActive {
-                Divider()
-                Button(role: .destructive) {
-                    model.filter.reset()
-                } label: {
-                    Label("Reset Filters", rx: "xmark")
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(rx: "plus")
-                    .font(.system(size: 11.5, weight: .bold))
-                Text("Add Filter")
-                    .font(.system(size: 12.5, weight: .medium))
-            }
-            .foregroundStyle(.rxAccent)
-            .padding(.horizontal, 11)
-            .frame(height: 26)
-            .background(
-                Color.rxAccent.opacity(colorScheme == .dark ? 0.22 : 0.13),
-                in: Capsule()
-            )
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-    }
-
-    private func activeFilterChip(
-        title: String,
-        tint: Color,
-        dotColor: Color?,
-        systemImage: String?,
-        onRemove: @escaping () -> Void
-    ) -> some View {
-        Button(action: onRemove) {
-            HStack(spacing: 5) {
-                if let dotColor {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6.5, height: 6.5)
-                } else if let systemImage {
-                    Image(rx: systemImage)
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                Image(rx: "xmark")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .opacity(0.7)
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(
-                tint.opacity(colorScheme == .dark ? 0.22 : 0.13),
-                in: Capsule()
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - List Pane
-
-    @ViewBuilder
-    private func logListPane(shown: [DiagnosticLogEntry]) -> some View {
-        if shown.isEmpty {
+        // Empty state vs virtualized table
+        let isEmpty = shown.isEmpty
+        tableVC.view.isHidden = isEmpty
+        emptyBox.isHidden = !isEmpty
+        if isEmpty {
             let canReset = !model.entries.isEmpty && (model.filter.isActive || !model.searchText.isEmpty)
-            EmptyStateView(
-                model.entries.isEmpty
-                    ? LocalizedStringKey("No Diagnostic Logs")
-                    : LocalizedStringKey("No Matching Entries"),
-                systemImage: model.entries.isEmpty ? "doc.text" : "magnifyingglass",
-                message: model.entries.isEmpty
-                    ? LocalizedStringKey("Runtime events, SSH diagnostics, and sync logs will appear here.")
-                    : LocalizedStringKey("Try clearing the active filter or search query."),
-                actionTitle: canReset ? LocalizedStringKey("Reset Filters") : nil,
-                action: canReset ? { model.resetFilters() } : nil
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            emptyIcon.image = NSImage(systemSymbolName: model.entries.isEmpty ? "doc.text" : "magnifyingglass", accessibilityDescription: nil)
+            emptyTitle.stringValue = model.entries.isEmpty ? String(localized: "No Diagnostic Logs") : String(localized: "No Matching Entries")
+            emptyMsg.stringValue = model.entries.isEmpty
+                ? String(localized: "Runtime events, SSH diagnostics, and sync logs will appear here.")
+                : String(localized: "Try clearing the active filter or search query.")
+            emptyResetBtn.isHidden = !canReset
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(shown) { entry in
-                        let isSelected = selectedEntryID == entry.id
-                        MacDiagnosticLogRow(
-                            entry: entry,
-                            isSelected: isSelected,
-                            onSelect: {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-                                    selectedEntryID = isSelected ? nil : entry.id
-                                }
-                            }
-                        )
-                        .contextMenu {
-                            rowContextMenu(for: entry)
-                        }
+            tableVC.onRevealFile = model.activeFileURL != nil ? { [weak self] in self?.revealActiveLogFile() } : nil
+            tableVC.apply(entries: shown, selectedID: selectedEntryID)
+        }
 
-                        Divider()
-                            .padding(.leading, 14)
-                            .opacity(colorScheme == .dark ? 0.45 : 0.65)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Inspector split pane
+        let selected = selectedEntryID.flatMap { id in
+            model.filteredEntries.first(where: { $0.id == id }) ?? model.entries.first(where: { $0.id == id })
+        }
+        if let selected {
+            inspectorHairline.isHidden = false
+            inspector.isHidden = false
+            inspectorWidthConstraint?.constant = 332
+            inspector.configure(
+                entry: selected,
+                source: model.source,
+                onClose: { [weak self] in
+                    self?.selectedEntryID = nil
+                    self?.render()
+                },
+                onFilterLevel: { [weak self] level in self?.model.filter.levels = [level] },
+                onFilterSubsystem: { [weak self] sub in self?.model.filter.subsystems = [sub] },
+                onRevealFile: { [weak self] in self?.revealActiveLogFile() }
+            )
+        } else {
+            inspectorHairline.isHidden = true
+            inspector.isHidden = true
+            inspectorWidthConstraint?.constant = 0
         }
     }
 
-    @ViewBuilder
-    private func rowContextMenu(for entry: DiagnosticLogEntry) -> some View {
-        Button {
-            Dialogs.sendPasteboard(str: entry.headline)
-        } label: {
-            Label("Copy Message", rx: "doc.on.doc")
+    private func updateCountPill(_ button: NSButton, count: Int, label: String, tint: NSColor, active: Bool, isDark: Bool) {
+        button.isHidden = count <= 0
+        guard count > 0 else { return }
+        button.title = "  ● \(count) \(label)  "
+        button.contentTintColor = tint
+        let alpha: CGFloat = active ? (isDark ? 0.28 : 0.18) : (isDark ? 0.14 : 0.09)
+        button.layer?.backgroundColor = tint.withAlphaComponent(alpha).cgColor
+        button.layer?.borderColor = (active ? tint.withAlphaComponent(0.55) : .clear).cgColor
+    }
+
+    private func rebuildFilterChipsIfNeeded(isDark: Bool) {
+        let chips = model.filter.activeChips
+        let key = "\(isDark)|\(model.filter.isActive)|" + chips.map { "\($0.id)" }.joined(separator: ",")
+        guard key != lastChipsKey else { return }
+        lastChipsKey = key
+
+        for sub in chipsStack.arrangedSubviews {
+            chipsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
         }
 
-        Button {
-            Dialogs.sendPasteboard(str: entry.rawLine)
-        } label: {
-            Label("Copy Raw Line", rx: "doc.text")
-        }
+        let addBtn = NSButton(title: "  + \(String(localized: "Add Filter"))  ", target: self, action: #selector(addFilterMenuTapped(_:)))
+        addBtn.isBordered = false
+        addBtn.wantsLayer = true
+        addBtn.font = .systemFont(ofSize: 12.5, weight: .medium)
+        addBtn.contentTintColor = RXNativeColor.accent
+        addBtn.layer?.cornerRadius = 13
+        addBtn.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(isDark ? 0.22 : 0.13).cgColor
+        addBtn.translatesAutoresizingMaskIntoConstraints = false
+        addBtn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        chipsStack.addArrangedSubview(addBtn)
 
-        Divider()
-
-        Button {
-            model.filter.subsystems = [entry.subsystem]
-        } label: {
-            Label(
-                String(localized: "Filter by \(entry.subsystem.localizedTitle)"),
-                rx: entry.subsystem.systemImage
-            )
-        }
-
-        Button {
-            model.filter.levels = [entry.level]
-        } label: {
-            Label(
-                String(localized: "Filter by \(entry.level.localizedTitle)"),
-                rx: "slider.horizontal.3"
-            )
-        }
-
-        if model.activeFileURL != nil {
-            Divider()
-            Button {
-                revealActiveLogFile()
-            } label: {
-                Label("Reveal in Finder", rx: "folder")
+        for chip in chips {
+            let (title, tint, symbol): (String, NSColor, String) = switch chip {
+            case let .level(level): (level.localizedTitle, level.macNSColor, "circle.fill")
+            case let .subsystem(sub): (sub.localizedTitle, RXNativeColor.accent, sub.systemImage)
+            case .stderrOnly: ("stderr", RXNativeColor.warning, "exclamationmark.triangle")
             }
+            let pill = NSButton(title: "  \(title)  ✕  ", target: self, action: #selector(removeChipTapped(_:)))
+            pill.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold))
+            pill.imagePosition = .imageLeading
+            pill.isBordered = false
+            pill.wantsLayer = true
+            pill.font = .systemFont(ofSize: 12, weight: .medium)
+            pill.contentTintColor = tint
+            pill.layer?.cornerRadius = 13
+            pill.layer?.backgroundColor = tint.withAlphaComponent(isDark ? 0.22 : 0.13).cgColor
+            pill.identifier = NSUserInterfaceItemIdentifier(String(describing: chip))
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            pill.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            chipsStack.addArrangedSubview(pill)
+        }
+
+        if model.filter.isActive {
+            let reset = NSButton(title: String(localized: "Reset"), target: self, action: #selector(resetFiltersTapped))
+            reset.isBordered = false
+            reset.font = .systemFont(ofSize: 11.5, weight: .medium)
+            reset.contentTintColor = RXNativeColor.inkSecondary
+            chipsStack.addArrangedSubview(reset)
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Actions & Search
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let sf = obj.object as? NSSearchField, sf === searchField else { return }
+        model.searchText = sf.stringValue
+    }
+
+    @objc private func toggleErrorFilter() { model.filter.toggle(.error) }
+    @objc private func toggleWarningFilter() { model.filter.toggle(.warning) }
+    @objc private func toggleLive() { model.liveFollow.toggle() }
+    @objc private func toggleSort() { model.newestFirst.toggle() }
+    @objc private func refreshTapped() { model.reload(force: true) }
+    @objc private func resetFiltersTapped() { model.resetFilters() }
+
+    @objc private func removeChipTapped(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue else { return }
+        if let chip = model.filter.activeChips.first(where: { String(describing: $0) == raw }) {
+            model.filter.remove(chip)
+        }
+    }
+
+    @objc private func addFilterMenuTapped(_ sender: NSButton) {
+        let menu = NSMenu()
+        let levelHeader = NSMenuItem(title: String(localized: "Level"), action: nil, keyEquivalent: "")
+        levelHeader.isEnabled = false
+        menu.addItem(levelHeader)
+        for level in DiagnosticLogEntry.Level.allCases {
+            let count = countForLevel(level)
+            let label = count > 0 ? "\(level.localizedTitle) (\(count))" : level.localizedTitle
+            let item = LogMenuClosureItem(title: label) { [weak self] in self?.model.filter.toggle(level) }
+            item.state = model.filter.levels.contains(level) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let subHeader = NSMenuItem(title: String(localized: "Module"), action: nil, keyEquivalent: "")
+        subHeader.isEnabled = false
+        menu.addItem(subHeader)
+        let counts = model.subsystemCounts
+        for sub in DiagnosticLogEntry.Subsystem.allCases {
+            let count = counts[sub] ?? 0
+            let selected = model.filter.subsystems.contains(sub)
+            guard count > 0 || selected else { continue }
+            let label = count > 0 ? "\(sub.localizedTitle) (\(count))" : sub.localizedTitle
+            let item = LogMenuClosureItem(title: label) { [weak self] in self?.model.filter.toggle(sub) }
+            item.image = NSImage(systemSymbolName: sub.systemImage, accessibilityDescription: nil)
+            item.state = selected ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let stderrItem = LogMenuClosureItem(title: "stderr") { [weak self] in self?.model.filter.stderrOnly.toggle() }
+        stderrItem.state = model.filter.stderrOnly ? .on : .off
+        menu.addItem(stderrItem)
+
+        if model.filter.isActive {
+            menu.addItem(.separator())
+            menu.addItem(LogMenuClosureItem(title: String(localized: "Reset Filters")) { [weak self] in self?.model.filter.reset() })
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+
+    @objc private func actionsMenuTapped(_ sender: NSButton) {
+        let menu = NSMenu()
+        let hasEntries = !model.filteredEntries.isEmpty
+        let copyItem = LogMenuClosureItem(title: copiedAll ? String(localized: "Copied") : String(localized: "Copy Visible Logs")) { [weak self] in
+            guard let self else { return }
+            let text = self.model.rawTextForExport()
+            guard !text.isEmpty else { return }
+            Dialogs.sendPasteboard(str: text)
+            self.copiedAll = true
+            self.copyResetTask?.cancel()
+            self.copyResetTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                self?.copiedAll = false
+            }
+        }
+        copyItem.image = NSImage(systemSymbolName: copiedAll ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
+        copyItem.isEnabled = hasEntries
+        menu.addItem(copyItem)
+
+        let exportItem = LogMenuClosureItem(title: String(localized: "Export Log File…")) { [weak self] in self?.exportVisibleLogs() }
+        exportItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
+        exportItem.isEnabled = hasEntries
+        menu.addItem(exportItem)
+
+        if let url = model.activeFileURL, FileManager.default.fileExists(atPath: url.path) {
+            let revealItem = LogMenuClosureItem(title: String(localized: "Reveal in Finder")) { [weak self] in self?.revealActiveLogFile() }
+            revealItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            menu.addItem(revealItem)
+        }
+
+        if model.source == .current, !model.entries.isEmpty {
+            menu.addItem(.separator())
+            let clearItem = LogMenuClosureItem(title: String(localized: "Clear Current Log…")) { [weak self] in self?.confirmClearCurrentLog() }
+            clearItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            menu.addItem(clearItem)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
 
     private func countForLevel(_ level: DiagnosticLogEntry.Level) -> Int {
         switch level {
@@ -587,467 +683,556 @@ struct MacDiagnosticLogView: View {
             informative: String(localized: "This empties the current session log file. Previous session logs are kept."),
             confirmTitle: String(localized: "Clear"),
             destructive: true
-        ) { confirmed in
+        ) { [weak self] confirmed in
             guard confirmed else { return }
             MainActor.assumeIsolated {
-                selectedEntryID = nil
-                model.clearCurrentLog()
+                self?.selectedEntryID = nil
+                self?.model.clearCurrentLog()
             }
         }
     }
 }
 
-// MARK: - macOS Clean High-Density Row
+private final class LogMenuClosureItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+    @available(*, unavailable) required init(coder _: NSCoder) { fatalError() }
+    @objc private func fire() { handler() }
+}
 
-private struct MacDiagnosticLogRow: View {
-    let entry: DiagnosticLogEntry
-    let isSelected: Bool
-    let onSelect: () -> Void
+// MARK: - Virtualized AppKit Diagnostic Log Table
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
+@MainActor
+private final class DiagnosticLogTableViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    var onSelect: ((Int) -> Void)?
+    var onFilterLevel: ((DiagnosticLogEntry.Level) -> Void)?
+    var onFilterSubsystem: ((DiagnosticLogEntry.Subsystem) -> Void)?
+    var onRevealFile: (() -> Void)?
 
-    var body: some View {
-        Button(action: onSelect) {
-            HStack(alignment: .center, spacing: 11) {
-                subsystemIcon
+    private var entries: [DiagnosticLogEntry] = []
+    private var selectedID: Int?
+    private let tableView = NSTableView()
+    private let scrollView = NSScrollView()
 
-                VStack(alignment: .leading, spacing: 3) {
-                    topMetaLine
+    override func loadView() {
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("log"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.usesAutomaticRowHeights = true
+        tableView.style = .plain
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(onRowClicked)
 
-                    Text(verbatim: entry.headline)
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(.rxInk)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        let menu = NSMenu()
+        menu.delegate = self
+        tableView.menu = menu
 
-                    bottomTagLine
-                }
-
-                Image(rx: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.rxAccent : Color.rxInkTertiary)
-                    .opacity(isSelected || isHovered ? 0.9 : 0.45)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(rowBackground)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        view = scrollView
     }
 
-    private var rowBackground: Color {
-        if isSelected {
-            return Color.rxRowSelected.opacity(colorScheme == .dark ? 0.75 : 0.85)
-        }
-        if isHovered {
-            return Color.rxRowHover.opacity(0.75)
-        }
-        return .clear
-    }
-
-    private var subsystemIcon: some View {
-        let iconTint: Color = switch entry.level {
-        case .error: .rxDanger
-        case .warning: .rxWarning
-        case .info, .debug: .rxInkSecondary
-        }
-
-        return ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(colorScheme == .dark ? Color.rxSurfaceSunken : Color.rxSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.11),
-                            lineWidth: 0.75
-                        )
-                )
-
-            Image(rx: entry.subsystem.systemImage)
-                .font(.system(size: 14.5, weight: .medium))
-                .foregroundStyle(iconTint)
-        }
-        .frame(width: 32, height: 32)
-        .accessibilityHidden(true)
-    }
-
-    private var topMetaLine: some View {
-        MacDiagnosticFlowLayout(horizontalSpacing: 6, verticalSpacing: 2) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(entry.level.macTint)
-                    .frame(width: 7, height: 7)
-                Text(entry.level.localizedTitle)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(entry.level.macTint)
-            }
-
-            Text(verbatim: entry.formattedByteCount)
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.rxInkTertiary)
-
-            HStack(spacing: 4) {
-                Text(verbatim: entry.subsystem.badgeLetter)
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.rxInkSecondary)
-                    .frame(width: 13, height: 13)
-                    .background(
-                        Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.08),
-                        in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                    )
-
-                Text(verbatim: metadataContextText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.rxInkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    func apply(entries: [DiagnosticLogEntry], selectedID: Int?) {
+        let countChanged = (entries.count != self.entries.count)
+        let firstOrLastChanged = (entries.first?.id != self.entries.first?.id) || (entries.last?.id != self.entries.last?.id)
+        let selectionChanged = (selectedID != self.selectedID)
+        self.entries = entries
+        self.selectedID = selectedID
+        if countChanged || firstOrLastChanged || selectionChanged {
+            tableView.reloadData()
         }
     }
 
-    private var metadataContextText: String {
-        if let context = entry.contextLabel, !context.isEmpty {
-            return "\(entry.subsystem.localizedTitle) · \(context)"
-        }
-        if entry.stream == .stderr {
-            return "\(entry.subsystem.localizedTitle) · stderr"
-        }
-        return entry.subsystem.localizedTitle
+    func numberOfRows(in _: NSTableView) -> Int { entries.count }
+
+    func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < entries.count else { return nil }
+        let entry = entries[row]
+        let cellID = NSUserInterfaceItemIdentifier("diag.log.cell")
+        let cell = (tableView.makeView(withIdentifier: cellID, owner: nil) as? DiagnosticLogCellView) ?? DiagnosticLogCellView(identifier: cellID)
+        cell.configure(entry: entry, isSelected: entry.id == selectedID)
+        return cell
     }
 
-    private var bottomTagLine: some View {
-        HStack(spacing: 6) {
-            Text(verbatim: entry.sourceTag)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(tagForeground)
-                .padding(.horizontal, 5.5)
-                .padding(.vertical, 1.5)
-                .background(
-                    tagBackground,
-                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                )
-
-            Text(verbatim: entry.sequenceAndTimeText)
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.rxInkTertiary)
-        }
-        .padding(.top, 1)
+    @objc private func onRowClicked() {
+        let row = tableView.clickedRow
+        guard row >= 0, row < entries.count else { return }
+        onSelect?(entries[row].id)
     }
 
-    private var tagForeground: Color {
-        switch entry.level {
-        case .error: .rxDanger
-        case .warning: .rxWarning
-        case .info, .debug: .rxInkSecondary
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = tableView.clickedRow
+        guard row >= 0, row < entries.count else { return }
+        let entry = entries[row]
+
+        let copyMsg = NSMenuItem(title: String(localized: "Copy Message"), action: #selector(onCopyMsg(_:)), keyEquivalent: "")
+        copyMsg.target = self
+        copyMsg.representedObject = entry.headline
+        menu.addItem(copyMsg)
+
+        let copyRaw = NSMenuItem(title: String(localized: "Copy Raw Line"), action: #selector(onCopyMsg(_:)), keyEquivalent: "")
+        copyRaw.target = self
+        copyRaw.representedObject = entry.rawLine
+        menu.addItem(copyRaw)
+
+        menu.addItem(.separator())
+
+        let filterSub = NSMenuItem(title: String(localized: "Filter by \(entry.subsystem.localizedTitle)"), action: #selector(onFilterSub(_:)), keyEquivalent: "")
+        filterSub.target = self
+        filterSub.representedObject = entry.subsystem
+        menu.addItem(filterSub)
+
+        let filterLvl = NSMenuItem(title: String(localized: "Filter by \(entry.level.localizedTitle)"), action: #selector(onFilterLvl(_:)), keyEquivalent: "")
+        filterLvl.target = self
+        filterLvl.representedObject = entry.level
+        menu.addItem(filterLvl)
+
+        if onRevealFile != nil {
+            menu.addItem(.separator())
+            let reveal = NSMenuItem(title: String(localized: "Reveal in Finder"), action: #selector(onReveal), keyEquivalent: "")
+            reveal.target = self
+            menu.addItem(reveal)
         }
     }
 
-    private var tagBackground: Color {
-        switch entry.level {
-        case .error: Color.rxDanger.opacity(colorScheme == .dark ? 0.2 : 0.11)
-        case .warning: Color.rxWarning.opacity(colorScheme == .dark ? 0.2 : 0.12)
-        case .info, .debug: Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07)
+    @objc private func onCopyMsg(_ sender: NSMenuItem) {
+        if let str = sender.representedObject as? String { Dialogs.sendPasteboard(str: str) }
+    }
+
+    @objc private func onFilterSub(_ sender: NSMenuItem) {
+        if let sub = sender.representedObject as? DiagnosticLogEntry.Subsystem { onFilterSubsystem?(sub) }
+    }
+
+    @objc private func onFilterLvl(_ sender: NSMenuItem) {
+        if let lvl = sender.representedObject as? DiagnosticLogEntry.Level { onFilterLevel?(lvl) }
+    }
+
+    @objc private func onReveal() { onRevealFile?() }
+}
+
+private final class DiagnosticLogCellView: NSTableCellView {
+    private let metaLabel = NSTextField(labelWithString: "")
+    private let headlineLabel = NSTextField(wrappingLabelWithString: "")
+    private let footerLabel = NSTextField(labelWithString: "")
+    private let badgeDot = NSView()
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        wantsLayer = true
+
+        badgeDot.wantsLayer = true
+        badgeDot.layer?.cornerRadius = 3.5
+        badgeDot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            badgeDot.widthAnchor.constraint(equalToConstant: 7),
+            badgeDot.heightAnchor.constraint(equalToConstant: 7),
+        ])
+
+        metaLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        headlineLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        headlineLabel.textColor = RXNativeColor.ink
+        footerLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        footerLabel.textColor = RXNativeColor.inkTertiary
+
+        let metaRow = NSStackView(views: [badgeDot, metaLabel, NSView()])
+        metaRow.orientation = .horizontal
+        metaRow.alignment = .centerY
+        metaRow.spacing = 6
+
+        let stack = NSStackView(views: [metaRow, headlineLabel, footerLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            metaRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            headlineLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(entry: DiagnosticLogEntry, isSelected: Bool) {
+        layer?.backgroundColor = isSelected ? RXNativeColor.rowSelected.cgColor : NSColor.clear.cgColor
+        let tint: NSColor = switch entry.level {
+        case .error: RXNativeColor.danger
+        case .warning: RXNativeColor.warning
+        case .info, .debug: RXNativeColor.inkSecondary
         }
+        badgeDot.layer?.backgroundColor = tint.cgColor
+        metaLabel.textColor = tint
+        let ctx = entry.contextLabel.map { " · \($0)" } ?? (entry.stream == .stderr ? " · stderr" : "")
+        metaLabel.stringValue = "\(entry.level.localizedTitle) · \(entry.subsystem.localizedTitle)\(ctx) · \(entry.formattedByteCount)"
+        headlineLabel.stringValue = entry.headline
+        footerLabel.stringValue = "[\(entry.sourceTag)]  \(entry.sequenceAndTimeText)"
     }
 }
 
-// MARK: - Detail Inspector Pane
+// MARK: - Pure AppKit Detail Inspector Pane
 
-private struct MacDiagnosticLogInspector: View {
-    let entry: DiagnosticLogEntry
-    let source: DiagnosticLogSource
-    let onClose: () -> Void
-    let onFilterLevel: (DiagnosticLogEntry.Level) -> Void
-    let onFilterSubsystem: (DiagnosticLogEntry.Subsystem) -> Void
-    let onRevealFile: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var copiedKind: CopiedKind?
-
-    private enum CopiedKind: Equatable {
-        case message
-        case raw
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: RX.Space.s2) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(entry.level.macTint.opacity(colorScheme == .dark ? 0.2 : 0.12))
-                    Image(rx: entry.subsystem.systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(entry.level.macTint)
-                }
-                .frame(width: 26, height: 26)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(entry.level.macTint)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(entry.level.localizedTitle)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(entry.level.macTint)
-                        Text(verbatim: "#\(entry.sequence)")
-                            .font(.system(size: 11.5).monospacedDigit())
-                            .foregroundStyle(.rxInkTertiary)
-                    }
-                    if let ts = entry.fullTimestampString {
-                        Text(verbatim: ts)
-                            .font(.system(size: 10.5).monospacedDigit())
-                            .foregroundStyle(.rxInkSecondary)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                RXIconButton("Close", systemImage: "xmark", kind: .plain, size: .small, action: onClose)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-
-            Hairline()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: RX.Space.s4) {
-                    // Message Block
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            CapsLabel("Message")
-                            Spacer()
-                            Button {
-                                Dialogs.sendPasteboard(str: entry.headline)
-                                copiedKind = .message
-                            } label: {
-                                Label(
-                                    copiedKind == .message ? String(localized: "Copied") : String(localized: "Copy"),
-                                    rx: copiedKind == .message ? "checkmark" : "doc.on.doc"
-                                )
-                            }
-                            .buttonStyle(.rx(.plain, size: .small))
-                        }
-
-                        Text(verbatim: entry.headline)
-                            .font(.rxBody)
-                            .foregroundStyle(.rxInk)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(
-                                Color.rxSurface.opacity(colorScheme == .dark ? 0.65 : 0.9),
-                                in: RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                                    .strokeBorder(Color.rxHairline, lineWidth: 0.6)
-                            )
-                    }
-
-                    // Metadata Block
-                    VStack(alignment: .leading, spacing: 6) {
-                        CapsLabel("Metadata")
-                        VStack(spacing: 0) {
-                            metadataRow("Line", value: "#\(entry.sequence)")
-                            Hairline()
-                            metadataRow("Module", value: entry.subsystem.localizedTitle)
-                            Hairline()
-                            metadataRow("Tag", value: entry.sourceTag)
-                            Hairline()
-                            metadataRow("Stream", value: entry.stream.localizedTitle)
-                            if let context = entry.contextLabel, !context.isEmpty {
-                                Hairline()
-                                metadataRow("Context", value: context)
-                            }
-                            Hairline()
-                            metadataRow("Size", value: entry.formattedByteCount)
-                            Hairline()
-                            metadataRow("Session", value: source.localizedFullTitle)
-                        }
-                        .padding(.horizontal, 10)
-                        .background(
-                            Color.rxSurface.opacity(colorScheme == .dark ? 0.65 : 0.9),
-                            in: RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                                .strokeBorder(Color.rxHairline, lineWidth: 0.6)
-                        )
-                    }
-
-                    // Raw Entry Block
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            CapsLabel("Raw Entry")
-                            Spacer()
-                            Button {
-                                Dialogs.sendPasteboard(str: entry.rawLine)
-                                copiedKind = .raw
-                            } label: {
-                                Label(
-                                    copiedKind == .raw ? String(localized: "Copied") : String(localized: "Copy Raw Line"),
-                                    rx: copiedKind == .raw ? "checkmark" : "doc.on.doc"
-                                )
-                            }
-                            .buttonStyle(.rx(.plain, size: .small))
-                        }
-
-                        Text(verbatim: entry.rawLine)
-                            .font(.rxCode)
-                            .foregroundStyle(.rxInkSecondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(
-                                Color.rxSurface.opacity(colorScheme == .dark ? 0.65 : 0.9),
-                                in: RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: RX.Radius.lg, style: .continuous)
-                                    .strokeBorder(Color.rxHairline, lineWidth: 0.6)
-                            )
-                    }
-
-                    // Quick Filter Actions
-                    VStack(alignment: .leading, spacing: 6) {
-                        CapsLabel("Quick Filters")
-                        MacDiagnosticFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                            Button {
-                                onFilterSubsystem(entry.subsystem)
-                            } label: {
-                                Label(
-                                    String(localized: "Filter by \(entry.subsystem.localizedTitle)"),
-                                    rx: entry.subsystem.systemImage
-                                )
-                            }
-                            .buttonStyle(.rx(size: .small))
-
-                            Button {
-                                onFilterLevel(entry.level)
-                            } label: {
-                                Label(
-                                    String(localized: "Filter by \(entry.level.localizedTitle)"),
-                                    rx: "slider.horizontal.3"
-                                )
-                            }
-                            .buttonStyle(.rx(size: .small))
-
-                            if source != .osLog {
-                                Button(action: onRevealFile) {
-                                    Label("Reveal in Finder", rx: "folder")
-                                }
-                                .buttonStyle(.rx(size: .small))
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-            }
-        }
-        .background(Color.rxSurfaceSunken.opacity(colorScheme == .dark ? 0.42 : 0.55))
-        .task(id: copiedKind) {
-            guard copiedKind != nil else { return }
-            try? await Task.sleep(for: .seconds(1.4))
-            copiedKind = nil
-        }
-    }
-
-    private func metadataRow(_ title: LocalizedStringKey, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(title)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.rxInkSecondary)
-            Spacer(minLength: 6)
-            Text(verbatim: value)
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(.rxInk)
-                .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 6)
-    }
+private final class InspectorFlippedView: NSView {
+    override var isFlipped: Bool { true }
 }
 
-// MARK: - Wrapping Flow Layout (Zero Truncation)
+@MainActor
+private final class MacDiagnosticLogInspectorNSView: NSView {
+    private let badgeBox = NSView()
+    private let badgeIcon = NSImageView()
+    private let dot = NSView()
+    private let levelLabel = NSTextField(labelWithString: "")
+    private let seqLabel = NSTextField(labelWithString: "")
+    private let tsLabel = NSTextField(labelWithString: "")
+    private let closeBtn = NSButton()
+    private let messageField = NSTextField(wrappingLabelWithString: "")
+    private let copyMsgBtn = NSButton(title: String(localized: "Copy"), target: nil, action: nil)
+    private let metaStack = NSStackView()
+    private let rawField = NSTextField(wrappingLabelWithString: "")
+    private let copyRawBtn = NSButton(title: String(localized: "Copy Raw Line"), target: nil, action: nil)
+    private let filterSubBtn = RXNativeButton(title: "", style: .secondary, size: .small)
+    private let filterLevelBtn = RXNativeButton(title: "", style: .secondary, size: .small)
+    private let revealBtn = RXNativeButton(title: String(localized: "Reveal in Finder"), style: .secondary, size: .small)
 
-private struct MacDiagnosticFlowLayout: Layout {
-    var horizontalSpacing: CGFloat = 6
-    var verticalSpacing: CGFloat = 3
+    private let headerHairline = NSView()
+    private var styledBoxes: [NSView] = []
+    private var entry: DiagnosticLogEntry?
+    private var onClose: (() -> Void)?
+    private var onFilterLevel: ((DiagnosticLogEntry.Level) -> Void)?
+    private var onFilterSubsystem: ((DiagnosticLogEntry.Subsystem) -> Void)?
+    private var onRevealFile: (() -> Void)?
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            if x > 0, x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            usedWidth = max(usedWidth, x + size.width)
-            rowHeight = max(rowHeight, size.height)
-            x += size.width + horizontalSpacing
-        }
-        return CGSize(width: min(usedWidth, maxWidth), height: y + rowHeight)
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setupUI()
+        updateColors()
     }
 
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-        let maxWidth = bounds.width
-        var rows: [[(subview: LayoutSubview, size: CGSize)]] = []
-        var currentRow: [(subview: LayoutSubview, size: CGSize)] = []
-        var currentX: CGFloat = 0
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
 
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            if !currentRow.isEmpty, currentX + size.width > maxWidth {
-                rows.append(currentRow)
-                currentRow = []
-                currentX = 0
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = RXNativeColor.surfaceSunken.withAlphaComponent(0.45).cgColor
+            headerHairline.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+            for box in styledBoxes {
+                box.layer?.backgroundColor = RXNativeColor.surface.cgColor
+                box.layer?.borderColor = RXNativeColor.hairline.cgColor
             }
-            currentRow.append((subview, size))
-            currentX += size.width + horizontalSpacing
-        }
-        if !currentRow.isEmpty {
-            rows.append(currentRow)
-        }
-
-        var y = bounds.minY
-        for row in rows {
-            let rowHeight = row.map(\.size.height).max() ?? 0
-            var x = bounds.minX
-            for item in row {
-                let offsetY = (rowHeight - item.size.height) / 2
-                item.subview.place(
-                    at: CGPoint(x: x, y: y + offsetY),
-                    proposal: ProposedViewSize(width: min(item.size.width, maxWidth), height: item.size.height)
-                )
-                x += item.size.width + horizontalSpacing
-            }
-            y += rowHeight + verticalSpacing
         }
     }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        badgeBox.wantsLayer = true
+        badgeBox.layer?.cornerRadius = 7
+        badgeBox.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([badgeBox.widthAnchor.constraint(equalToConstant: 26), badgeBox.heightAnchor.constraint(equalToConstant: 26)])
+        badgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        badgeBox.addSubview(badgeIcon)
+        NSLayoutConstraint.activate([
+            badgeIcon.centerXAnchor.constraint(equalTo: badgeBox.centerXAnchor),
+            badgeIcon.centerYAnchor.constraint(equalTo: badgeBox.centerYAnchor),
+        ])
+
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.25
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 6.5), dot.heightAnchor.constraint(equalToConstant: 6.5)])
+
+        levelLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        seqLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        seqLabel.textColor = RXNativeColor.inkTertiary
+        tsLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        tsLabel.textColor = RXNativeColor.inkSecondary
+
+        let titleTop = NSStackView(views: [dot, levelLabel, seqLabel])
+        titleTop.orientation = .horizontal
+        titleTop.alignment = .centerY
+        titleTop.spacing = 5
+        let titleCol = NSStackView(views: [titleTop, tsLabel])
+        titleCol.orientation = .vertical
+        titleCol.alignment = .leading
+        titleCol.spacing = 1
+
+        closeBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Close"))
+        closeBtn.isBordered = false
+        closeBtn.contentTintColor = RXNativeColor.inkSecondary
+        closeBtn.target = self
+        closeBtn.action = #selector(onCloseTapped)
+
+        let header = NSStackView(views: [badgeBox, titleCol, NSView(), closeBtn])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = RX.Space.s2
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        headerHairline.wantsLayer = true
+        headerHairline.translatesAutoresizingMaskIntoConstraints = false
+        headerHairline.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        let hair = headerHairline
+
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let doc = InspectorFlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+
+        copyMsgBtn.bezelStyle = .recessed
+        copyMsgBtn.controlSize = .small
+        copyMsgBtn.target = self
+        copyMsgBtn.action = #selector(onCopyMessage)
+
+        messageField.font = RXNativeFont.body
+        messageField.textColor = RXNativeColor.ink
+        messageField.isSelectable = true
+        messageField.maximumNumberOfLines = 0
+
+        let msgHeader = NSStackView(views: [makeCaps(String(localized: "Message")), NSView(), copyMsgBtn])
+        msgHeader.orientation = .horizontal
+        msgHeader.alignment = .centerY
+
+        metaStack.orientation = .vertical
+        metaStack.alignment = .leading
+        metaStack.spacing = 0
+
+        copyRawBtn.bezelStyle = .recessed
+        copyRawBtn.controlSize = .small
+        copyRawBtn.target = self
+        copyRawBtn.action = #selector(onCopyRaw)
+
+        rawField.font = RXNativeFont.mono
+        rawField.textColor = RXNativeColor.inkSecondary
+        rawField.isSelectable = true
+        rawField.maximumNumberOfLines = 0
+
+        let rawHeader = NSStackView(views: [makeCaps(String(localized: "Raw Entry")), NSView(), copyRawBtn])
+        rawHeader.orientation = .horizontal
+        rawHeader.alignment = .centerY
+
+        for btn in [filterSubBtn, filterLevelBtn, revealBtn] {
+            btn.target = self
+        }
+        filterSubBtn.action = #selector(onFilterSubTapped)
+        filterLevelBtn.action = #selector(onFilterLevelTapped)
+        revealBtn.action = #selector(onRevealTapped)
+
+        let filterCol = NSStackView(views: [filterSubBtn, filterLevelBtn, revealBtn])
+        filterCol.orientation = .vertical
+        filterCol.alignment = .leading
+        filterCol.spacing = 6
+
+        let msgCard = makeBox(messageField)
+        let metaCard = makeBox(metaStack, vPad: 4)
+        let rawCard = makeBox(rawField)
+
+        let content = NSStackView(views: [
+            msgHeader, msgCard,
+            makeCaps(String(localized: "Metadata")), metaCard,
+            rawHeader, rawCard,
+            makeCaps(String(localized: "Quick Filters")), filterCol,
+        ])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.setCustomSpacing(16, after: msgCard)
+        content.setCustomSpacing(16, after: metaCard)
+        content.setCustomSpacing(16, after: rawCard)
+
+        doc.addSubview(content)
+        scroll.documentView = doc
+
+        addSubview(header)
+        addSubview(hair)
+        addSubview(scroll)
+
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            hair.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hair.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hair.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: hair.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            content.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 14),
+            content.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -14),
+            content.topAnchor.constraint(equalTo: doc.topAnchor, constant: 14),
+            content.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -14),
+            msgHeader.widthAnchor.constraint(equalTo: content.widthAnchor),
+            msgCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            metaCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+            rawHeader.widthAnchor.constraint(equalTo: content.widthAnchor),
+            rawCard.widthAnchor.constraint(equalTo: content.widthAnchor),
+        ])
+    }
+
+    private func makeCaps(_ text: String) -> NSTextField {
+        let lbl = NSTextField(labelWithString: text.uppercased())
+        lbl.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        lbl.textColor = RXNativeColor.inkTertiary
+        return lbl
+    }
+
+    private func makeBox(_ inner: NSView, vPad: CGFloat = 10) -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = RXNativeColor.surface.cgColor
+        box.layer?.cornerRadius = RX.Radius.lg
+        box.layer?.cornerCurve = .continuous
+        box.layer?.borderWidth = 0.6
+        box.layer?.borderColor = RXNativeColor.hairline.cgColor
+        styledBoxes.append(box)
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: vPad),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -vPad),
+        ])
+        return box
+    }
+
+    func configure(
+        entry: DiagnosticLogEntry,
+        source: DiagnosticLogSource,
+        onClose: @escaping () -> Void,
+        onFilterLevel: @escaping (DiagnosticLogEntry.Level) -> Void,
+        onFilterSubsystem: @escaping (DiagnosticLogEntry.Subsystem) -> Void,
+        onRevealFile: @escaping () -> Void
+    ) {
+        let changed = (self.entry?.id != entry.id)
+        self.entry = entry
+        self.onClose = onClose
+        self.onFilterLevel = onFilterLevel
+        self.onFilterSubsystem = onFilterSubsystem
+        self.onRevealFile = onRevealFile
+
+        let tint: NSColor = switch entry.level {
+        case .error: RXNativeColor.danger
+        case .warning: RXNativeColor.warning
+        case .info: RXNativeColor.success
+        case .debug: RXNativeColor.inkTertiary
+        }
+        badgeBox.layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+        badgeIcon.image = NSImage(systemSymbolName: entry.subsystem.systemImage, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        badgeIcon.contentTintColor = tint
+        dot.layer?.backgroundColor = tint.cgColor
+        levelLabel.stringValue = entry.level.localizedTitle
+        levelLabel.textColor = tint
+        seqLabel.stringValue = "#\(entry.sequence)"
+        tsLabel.stringValue = entry.fullTimestampString ?? ""
+        tsLabel.isHidden = (entry.fullTimestampString ?? "").isEmpty
+
+        if changed {
+            copyMsgBtn.title = String(localized: "Copy")
+            copyRawBtn.title = String(localized: "Copy Raw Line")
+        }
+        messageField.stringValue = entry.headline
+        rawField.stringValue = entry.rawLine
+
+        metaStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var pairs: [(String, String)] = [
+            (String(localized: "Line"), "#\(entry.sequence)"),
+            (String(localized: "Module"), entry.subsystem.localizedTitle),
+            (String(localized: "Tag"), entry.sourceTag),
+            (String(localized: "Stream"), entry.stream.localizedTitle),
+        ]
+        if let ctx = entry.contextLabel, !ctx.isEmpty {
+            pairs.append((String(localized: "Context"), ctx))
+        }
+        pairs.append((String(localized: "Size"), entry.formattedByteCount))
+        pairs.append((String(localized: "Session"), source.localizedFullTitle))
+        for (idx, pair) in pairs.enumerated() {
+            if idx > 0 {
+                let h = NSView()
+                h.wantsLayer = true
+                h.layer?.backgroundColor = RXNativeColor.hairline.cgColor
+                h.translatesAutoresizingMaskIntoConstraints = false
+                h.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                metaStack.addArrangedSubview(h)
+                h.widthAnchor.constraint(equalTo: metaStack.widthAnchor).isActive = true
+            }
+            let k = NSTextField(labelWithString: pair.0)
+            k.font = .systemFont(ofSize: 11.5)
+            k.textColor = RXNativeColor.inkSecondary
+            let v = NSTextField(wrappingLabelWithString: pair.1)
+            v.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            v.textColor = RXNativeColor.ink
+            v.alignment = .right
+            v.isSelectable = true
+            let r = NSStackView(views: [k, NSView(), v])
+            r.orientation = .horizontal
+            r.alignment = .firstBaseline
+            r.edgeInsets = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
+            metaStack.addArrangedSubview(r)
+            r.widthAnchor.constraint(equalTo: metaStack.widthAnchor).isActive = true
+        }
+
+        filterSubBtn.title = String(localized: "Filter by \(entry.subsystem.localizedTitle)")
+        filterSubBtn.image = NSImage(systemSymbolName: entry.subsystem.systemImage, accessibilityDescription: nil)
+        filterLevelBtn.title = String(localized: "Filter by \(entry.level.localizedTitle)")
+        filterLevelBtn.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        revealBtn.isHidden = (source == .osLog)
+    }
+
+    @objc private func onCloseTapped() { onClose?() }
+    @objc private func onCopyMessage() {
+        guard let entry else { return }
+        Dialogs.sendPasteboard(str: entry.headline)
+        copyMsgBtn.title = String(localized: "Copied")
+    }
+    @objc private func onCopyRaw() {
+        guard let entry else { return }
+        Dialogs.sendPasteboard(str: entry.rawLine)
+        copyRawBtn.title = String(localized: "Copied")
+    }
+    @objc private func onFilterSubTapped() { if let entry { onFilterSubsystem?(entry.subsystem) } }
+    @objc private func onFilterLevelTapped() { if let entry { onFilterLevel?(entry.level) } }
+    @objc private func onRevealTapped() { onRevealFile?() }
 }
 
 // MARK: - macOS Level Colors
 
 private extension DiagnosticLogEntry.Level {
-    var macTint: Color {
+    var macNSColor: NSColor {
         switch self {
-        case .error: .rxDanger
-        case .warning: .rxWarning
-        case .info: .rxSuccess
-        case .debug: .rxInkTertiary
+        case .error: RXNativeColor.danger
+        case .warning: RXNativeColor.warning
+        case .info: RXNativeColor.success
+        case .debug: RXNativeColor.inkTertiary
         }
     }
 }

@@ -83,16 +83,39 @@ enum TamioUtil {
         debugPrint("Picking Identity")
         return await withCheckedContinuation { continuation in
             Task { @MainActor in
-                let picker = NavigationStack {
-                    PickIdentityView {
-                        continuation.resume(returning: $0)
-                    }
+                var resumed = false
+                func resumeOnce(_ value: RDIdentity.ID?) {
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: value)
                 }
-                .expended()
-                presentModalSheet(rootView: picker) { presented in
+                let nav = UINavigationController()
+                let vc = PickIdentityTableController(
+                    initialSelection: nil,
+                    onChange: { _ in },
+                    onCancel: { [weak nav] in
+                        if let nav, nav.presentingViewController != nil {
+                            nav.dismissModalSheet(animated: true)
+                        }
+                        resumeOnce(nil)
+                    },
+                    onDone: { [weak nav] chosen in
+                        if let nav, nav.presentingViewController != nil {
+                            nav.dismissModalSheet(animated: true)
+                        }
+                        resumeOnce(chosen)
+                    }
+                )
+                nav.viewControllers = [vc]
+                nav.modalPresentationStyle = .formSheet
+                nav.preferredContentSize = preferredPopOverSize
+                nav.isModalInPresentation = false
+                nav.modalTransitionStyle = .coverVertical
+                nav.presentationController?.delegate = vc
+                PresentationQueue.present(nav) { presented in
                     // No window took the picker: report no selection
                     // instead of leaking the continuation.
-                    if !presented { continuation.resume(returning: nil) }
+                    if !presented { resumeOnce(nil) }
                 }
             }
         }
@@ -102,14 +125,38 @@ enum TamioUtil {
         debugPrint("Picking Machine")
         return await withCheckedContinuation { continuation in
             Task { @MainActor in
-                let picker = NavigationStack {
-                    PickMachineView(completion: {
-                        continuation.resume(returning: $0)
-                    }, canSelectMany: canSelectMany)
+                var resumed = false
+                func resumeOnce(_ value: [RDMachine.ID]) {
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: value)
                 }
-                .expended()
-                presentModalSheet(rootView: picker) { presented in
-                    if !presented { continuation.resume(returning: []) }
+                let nav = UINavigationController()
+                let vc = PickMachineTableController(
+                    canSelectMany: canSelectMany,
+                    initialSelection: [],
+                    onChange: { _ in },
+                    onCancel: { [weak nav] in
+                        if let nav, nav.presentingViewController != nil {
+                            nav.dismissModalSheet(animated: true)
+                        }
+                        resumeOnce([])
+                    },
+                    onDone: { [weak nav] chosen in
+                        if let nav, nav.presentingViewController != nil {
+                            nav.dismissModalSheet(animated: true)
+                        }
+                        resumeOnce(chosen)
+                    }
+                )
+                nav.viewControllers = [vc]
+                nav.modalPresentationStyle = .formSheet
+                nav.preferredContentSize = preferredPopOverSize
+                nav.isModalInPresentation = false
+                nav.modalTransitionStyle = .coverVertical
+                nav.presentationController?.delegate = vc
+                PresentationQueue.present(nav) { presented in
+                    if !presented { resumeOnce([]) }
                 }
             }
         }
@@ -127,17 +174,22 @@ enum TamioUtil {
                 return
             }
             await MainActor.run {
-                let runner = NavigationStack {
-                    let context = SnippetExecuteContext(snippet: snippet, machineGroup: machineIds.map { machineId in
-                        TamioStore.shared.machineGroup[machineId]
-                    })
-                    SnippetExecuteView(context: context)
+                let context = SnippetExecuteContext(snippet: snippet, machineGroup: machineIds.map { machineId in
+                    TamioStore.shared.machineGroup[machineId]
+                })
+                let nav = UINavigationController()
+                let vc = SnippetExecuteViewController(execContext: context) { [weak nav] in
+                    nav?.dismissModalSheet(animated: true)
                 }
-                .expended()
-                .navigationBarTitleDisplayMode(.inline)
+                vc.title = snippet.name
+                nav.viewControllers = [vc]
+                nav.modalPresentationStyle = .formSheet
+                nav.preferredContentSize = preferredPopOverSize
+                nav.isModalInPresentation = true
+                nav.modalTransitionStyle = .coverVertical
                 // The picker sheet is still animating out when the
                 // selection comes back; the queue waits it out.
-                presentModalSheet(rootView: runner)
+                PresentationQueue.present(nav)
             }
         }
     }

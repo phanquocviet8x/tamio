@@ -2,12 +2,14 @@
 //  MacAssistantSidebar.swift
 //  Tamio (macOS)
 //
-//  Floating frosted-glass conversation history rail with debounced full-text
-//  search, pinned filter, 2-line preview cards, live running / approval badges,
-//  and a hover-revealed resize handle.
+//  Pure AppKit virtualized conversation history rail (`NSTableView`) with
+//  search, reasoning-text toggle, pinned filter, live running / approval
+//  badges, hover Pin/Delete actions, right-click `NSMenu`, and a native
+//  cursor-rect resize divider.
 //
 
 import AppKit
+import Observation
 import SwiftUI
 import TamioAssistant
 import TamioAssistantUI
@@ -27,339 +29,530 @@ struct MacAssistantSidebar: View {
     let onCopyAsImage: (AssistantConversation) -> Void
     let onExportImage: (AssistantConversation) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pinnedOnly = false
-    @State private var disintegration = AssistantDisintegrationController()
-    @FocusState private var searchFieldFocused: Bool
+    var body: some View {
+        MacAssistantSidebarBridge(
+            assistant: assistant,
+            bridge: bridge,
+            searchText: searchText,
+            searchFocusTrigger: searchFocusTrigger,
+            matchedSearchIDs: matchedSearchIDs,
+            onSearchChange: { searchText = $0 },
+            onNewConversation: onNewConversation,
+            onNewFromTemplate: onNewFromTemplate,
+            onManageTemplates: onManageTemplates,
+            onRequestRename: onRequestRename,
+            onExportMarkdown: onExportMarkdown,
+            onCopyAsImage: onCopyAsImage,
+            onExportImage: onExportImage
+        )
+    }
+}
 
-    private var hasPinnedConversations: Bool {
-        assistant.conversations.contains(where: \.isPinned)
+private struct MacAssistantSidebarBridge: NSViewRepresentable {
+    let assistant: ServerAssistant
+    let bridge: AssistantAgentBridge
+    let searchText: String
+    let searchFocusTrigger: UUID?
+    let matchedSearchIDs: Set<UUID>?
+    let onSearchChange: (String) -> Void
+    let onNewConversation: () -> Void
+    let onNewFromTemplate: (AssistantChatTemplate) -> Void
+    let onManageTemplates: () -> Void
+    let onRequestRename: (AssistantConversation) -> Void
+    let onExportMarkdown: (AssistantConversation) -> Void
+    let onCopyAsImage: (AssistantConversation) -> Void
+    let onExportImage: (AssistantConversation) -> Void
+
+    func makeNSView(context _: Context) -> MacAssistantSidebarNSView {
+        MacAssistantSidebarNSView(assistant: assistant, bridge: bridge)
     }
 
-    private var visibleConversations: [AssistantConversation] {
+    func updateNSView(_ nsView: MacAssistantSidebarNSView, context _: Context) {
+        nsView.onSearchChange = onSearchChange
+        nsView.onNewConversation = onNewConversation
+        nsView.onNewFromTemplate = onNewFromTemplate
+        nsView.onManageTemplates = onManageTemplates
+        nsView.onRequestRename = onRequestRename
+        nsView.onExportMarkdown = onExportMarkdown
+        nsView.onCopyAsImage = onCopyAsImage
+        nsView.onExportImage = onExportImage
+        nsView.configure(searchText: searchText, searchFocusTrigger: searchFocusTrigger, matchedSearchIDs: matchedSearchIDs)
+    }
+}
+
+@MainActor
+private final class MacAssistantSidebarNSView: RXNativeCardView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    private enum ListItem {
+        case header(String)
+        case conversation(AssistantConversation)
+    }
+
+    private let assistant: ServerAssistant
+    private let bridge: AssistantAgentBridge
+
+    var onSearchChange: ((String) -> Void)?
+    var onNewConversation: (() -> Void)?
+    var onNewFromTemplate: ((AssistantChatTemplate) -> Void)?
+    var onManageTemplates: (() -> Void)?
+    var onRequestRename: ((AssistantConversation) -> Void)?
+    var onExportMarkdown: ((AssistantConversation) -> Void)?
+    var onCopyAsImage: ((AssistantConversation) -> Void)?
+    var onExportImage: ((AssistantConversation) -> Void)?
+
+    private var searchText = ""
+    private var lastFocusTrigger: UUID?
+    private var matchedSearchIDs: Set<UUID>?
+    private var pinnedOnly = false
+    private var items: [ListItem] = []
+    nonisolated(unsafe) private var observationActive = true
+
+    private let countLabel = NSTextField(labelWithString: "0")
+    private let countPill = NSView()
+    private let newButton = NSButton()
+    private let searchField = NSSearchField()
+    private let reasoningButton = NSButton()
+    private let filterRow = NSStackView()
+    private let allChip = SidebarActionButton(title: String(localized: "All"), action: {})
+    private let pinnedChip = SidebarActionButton(title: String(localized: "Pinned"), action: {})
+    private let tableView = NSTableView()
+    private let scrollView = NSScrollView()
+    private let emptyStack = NSStackView()
+    private let emptyIcon = NSImageView()
+    private let emptyTitle = NSTextField(labelWithString: "")
+    private let resetFiltersButton = RXNativeButton(title: String(localized: "Reset Filters"), style: .secondary, size: .small)
+
+    private static let colID = NSUserInterfaceItemIdentifier("ChatCol")
+    private static let headerID = NSUserInterfaceItemIdentifier("ChatHeader")
+    private static let rowID = NSUserInterfaceItemIdentifier("ChatRow")
+
+    init(assistant: ServerAssistant, bridge: AssistantAgentBridge) {
+        self.assistant = assistant
+        self.bridge = bridge
+        super.init(frame: .zero)
+        cornerRadius = RX.Radius.card
+        setupUI()
+        observeStores()
+        reloadList()
+    }
+
+    deinit {
+        observationActive = false
+    }
+
+    private func setupUI() {
+        let title = NSTextField(labelWithString: String(localized: "Chats"))
+        title.font = RXNativeFont.sectionTitle
+        title.textColor = RXNativeColor.ink
+
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        countLabel.textColor = RXNativeColor.inkSecondary
+        countPill.wantsLayer = true
+        countPill.layer?.cornerRadius = 8
+        countLabel.translatesAutoresizingMaskIntoConstraints = false
+        countPill.addSubview(countLabel)
+        NSLayoutConstraint.activate([
+            countLabel.leadingAnchor.constraint(equalTo: countPill.leadingAnchor, constant: 6),
+            countLabel.trailingAnchor.constraint(equalTo: countPill.trailingAnchor, constant: -6),
+            countLabel.topAnchor.constraint(equalTo: countPill.topAnchor, constant: 1.5),
+            countLabel.bottomAnchor.constraint(equalTo: countPill.bottomAnchor, constant: -1.5),
+        ])
+
+        let composeImg = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
+        composeImg?.isTemplate = true
+        newButton.image = composeImg
+        newButton.isBordered = false
+        newButton.wantsLayer = true
+        newButton.layer?.cornerRadius = 7
+        newButton.contentTintColor = RXNativeColor.inkSecondary
+        newButton.toolTip = String(localized: "New Conversation")
+        newButton.target = self
+        newButton.action = #selector(newChatTapped)
+        newButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([newButton.widthAnchor.constraint(equalToConstant: 26), newButton.heightAnchor.constraint(equalToConstant: 24)])
+
+        let menuButton = NSButton()
+        let chevImg = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+        chevImg?.isTemplate = true
+        menuButton.image = chevImg
+        menuButton.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        menuButton.isBordered = false
+        menuButton.contentTintColor = RXNativeColor.inkTertiary
+        menuButton.toolTip = String(localized: "Templates & New Chat Options")
+        menuButton.target = self
+        menuButton.action = #selector(showNewMenu(_:))
+
+        let header = NSStackView(views: [title, countPill, NSView(), newButton, menuButton])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+
+        searchField.placeholderString = String(localized: "Search conversations…")
+        searchField.controlSize = .small
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+
+        reasoningButton.isBordered = false
+        reasoningButton.bezelStyle = .inline
+        reasoningButton.target = self
+        reasoningButton.action = #selector(toggleReasoning)
+        reasoningButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([reasoningButton.widthAnchor.constraint(equalToConstant: 22), reasoningButton.heightAnchor.constraint(equalToConstant: 22)])
+
+        let searchRow = NSStackView(views: [searchField, reasoningButton])
+        searchRow.orientation = .horizontal
+        searchRow.alignment = .centerY
+        searchRow.spacing = 4
+
+        allChip.setAction { [weak self] in self?.pinnedOnly = false; self?.reloadList() }
+        pinnedChip.setAction { [weak self] in self?.pinnedOnly = true; self?.reloadList() }
+        let pinImg = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
+        pinImg?.isTemplate = true
+        pinnedChip.image = pinImg
+        pinnedChip.imagePosition = .imageLeading
+        pinnedChip.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        filterRow.orientation = .horizontal
+        filterRow.alignment = .centerY
+        filterRow.spacing = 6
+        filterRow.addArrangedSubview(allChip)
+        filterRow.addArrangedSubview(pinnedChip)
+        filterRow.addArrangedSubview(NSView())
+
+        let hairline = RXNativeHairlineView()
+
+        let col = NSTableColumn(identifier: Self.colID)
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.style = .plain
+        tableView.backgroundColor = .clear
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
+
+        let ctxMenu = NSMenu()
+        ctxMenu.delegate = self
+        tableView.menu = ctxMenu
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+
+        emptyIcon.contentTintColor = RXNativeColor.inkTertiary
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([emptyIcon.widthAnchor.constraint(equalToConstant: 24), emptyIcon.heightAnchor.constraint(equalToConstant: 24)])
+        emptyTitle.font = RXNativeFont.bodyStrong
+        emptyTitle.textColor = RXNativeColor.inkSecondary
+        resetFiltersButton.target = self
+        resetFiltersButton.action = #selector(resetFiltersTapped)
+
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 8
+        emptyStack.addArrangedSubview(emptyIcon)
+        emptyStack.addArrangedSubview(emptyTitle)
+        emptyStack.addArrangedSubview(resetFiltersButton)
+        emptyStack.isHidden = true
+
+        let listContainer = NSView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        listContainer.addSubview(scrollView)
+        listContainer.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: listContainer.leadingAnchor, constant: 6),
+            scrollView.trailingAnchor.constraint(equalTo: listContainer.trailingAnchor, constant: -6),
+            scrollView.topAnchor.constraint(equalTo: listContainer.topAnchor, constant: 6),
+            scrollView.bottomAnchor.constraint(equalTo: listContainer.bottomAnchor, constant: -6),
+            emptyStack.centerXAnchor.constraint(equalTo: listContainer.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: listContainer.centerYAnchor),
+        ])
+
+        let headerWrap = NSStackView(views: [header, searchRow, filterRow])
+        headerWrap.orientation = .vertical
+        headerWrap.alignment = .leading
+        headerWrap.spacing = 8
+        headerWrap.translatesAutoresizingMaskIntoConstraints = false
+
+        let main = NSStackView(views: [headerWrap, hairline, listContainer])
+        main.orientation = .vertical
+        main.alignment = .leading
+        main.spacing = 0
+        main.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(main)
+
+        NSLayoutConstraint.activate([
+            main.leadingAnchor.constraint(equalTo: leadingAnchor),
+            main.trailingAnchor.constraint(equalTo: trailingAnchor),
+            main.topAnchor.constraint(equalTo: topAnchor),
+            main.bottomAnchor.constraint(equalTo: bottomAnchor),
+            headerWrap.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 12),
+            headerWrap.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -12),
+            headerWrap.topAnchor.constraint(equalTo: main.topAnchor, constant: 12),
+            header.widthAnchor.constraint(equalTo: headerWrap.widthAnchor),
+            searchRow.widthAnchor.constraint(equalTo: headerWrap.widthAnchor),
+            filterRow.widthAnchor.constraint(equalTo: headerWrap.widthAnchor),
+            hairline.widthAnchor.constraint(equalTo: main.widthAnchor),
+            listContainer.widthAnchor.constraint(equalTo: main.widthAnchor),
+        ])
+        updateColors()
+    }
+
+    override func updateColors() {
+        super.updateColors()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            countPill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+            newButton.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+        }
+        updateChipStyles()
+        updateReasoningIcon()
+    }
+
+    private func observeStores() {
+        guard observationActive else { return }
+        final class WeakSidebarBox: @unchecked Sendable {
+            weak var value: MacAssistantSidebarNSView?
+            init(_ value: MacAssistantSidebarNSView) { self.value = value }
+        }
+        let box = WeakSidebarBox(self)
+        withObservationTracking {
+            _ = assistant.conversations.count
+            _ = assistant.conversations.map { "\($0.id):\($0.title):\($0.isPinned):\($0.updatedAt.timeIntervalSince1970):\($0.lastMessagePreview.count)" }
+            _ = assistant.activeConversationID
+            _ = assistant.executingConversationIDs
+            _ = assistant.searchIncludesReasoning
+            _ = assistant.conversations.first.map { bridge.hasPendingApproval(for: $0.id) }
+        } onChange: {
+            Task { @MainActor in
+                guard let view = box.value, view.observationActive else { return }
+                view.reloadList()
+                view.observeStores()
+            }
+        }
+    }
+
+    func configure(searchText: String, searchFocusTrigger: UUID?, matchedSearchIDs: Set<UUID>?) {
+        self.searchText = searchText
+        self.matchedSearchIDs = matchedSearchIDs
+        if searchField.currentEditor() == nil, searchField.stringValue != searchText {
+            searchField.stringValue = searchText
+        }
+        if let trigger = searchFocusTrigger, trigger != lastFocusTrigger {
+            lastFocusTrigger = trigger
+            window?.makeFirstResponder(searchField)
+        }
+        reloadList()
+    }
+
+    private func reloadList() {
+        let total = assistant.conversations.count
+        countLabel.stringValue = "\(total)"
+
+        let hasPinned = assistant.conversations.contains(where: \.isPinned)
+        if !hasPinned { pinnedOnly = false }
+        filterRow.isHidden = !hasPinned
+        updateChipStyles()
+        updateReasoningIcon()
+
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        var list: [AssistantConversation] = if !query.isEmpty, let matchedSearchIDs {
+        var visible: [AssistantConversation] = if !query.isEmpty, let matchedSearchIDs {
             assistant.conversations.filter { matchedSearchIDs.contains($0.id) }
         } else {
             assistant.conversations
         }
         if pinnedOnly {
-            list = list.filter(\.isPinned)
+            visible = visible.filter(\.isPinned)
         }
-        return list
-    }
 
-    private var historySections: [AssistantHistorySection] {
-        AssistantHistoryGrouping.sections(for: visibleConversations)
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            sidebarHeader
-            searchBar
-
-            if hasPinnedConversations {
-                filterBar
-            }
-
-            Hairline()
-
-            if visibleConversations.isEmpty {
-                emptyListState
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(historySections) { section in
-                            VStack(alignment: .leading, spacing: 3) {
-                                CapsLabel(section.title, color: .rxInkTertiary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.top, 2)
-
-                                ForEach(section.conversations) { conv in
-                                    MacConversationSidebarRow(
-                                        conversation: conv,
-                                        isSelected: conv.id == assistant.activeConversationID,
-                                        isRunning: assistant.executingConversationIDs.contains(conv.id),
-                                        needsApproval: bridge.hasPendingApproval(for: conv.id),
-                                        onSelect: {
-                                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                                assistant.selectConversation(conv.id)
-                                            }
-                                        },
-                                        onTogglePin: {
-                                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
-                                                assistant.togglePin(conv.id)
-                                            }
-                                        },
-                                        onDelete: {
-                                            deleteWithDisintegration(conv.id)
-                                        }
-                                    )
-                                    .assistantDisintegrationTarget(id: conv.id, controller: disintegration)
-                                    .contextMenu {
-                                        contextMenuItems(for: conv)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 10)
-                }
-                .assistantDisintegrationHost(
-                    disintegration,
-                    toastAlignment: .bottom,
-                    toastBottomPadding: 12
-                )
+        var nextItems: [ListItem] = []
+        for section in AssistantHistoryGrouping.sections(for: visible) {
+            nextItems.append(.header(section.title))
+            for conv in section.conversations {
+                nextItems.append(.conversation(conv))
             }
         }
-        .rxCardChrome(radius: RX.Radius.card)
-        .onChange(of: hasPinnedConversations) { _, hasPinned in
-            if !hasPinned { pinnedOnly = false }
+        items = nextItems
+        tableView.reloadData()
+
+        let isEmpty = visible.isEmpty
+        scrollView.isHidden = isEmpty
+        emptyStack.isHidden = !isEmpty
+        if isEmpty {
+            let img = NSImage(systemSymbolName: searchText.isEmpty ? "pin.slash" : "magnifyingglass", accessibilityDescription: nil)
+            img?.isTemplate = true
+            emptyIcon.image = img
+            emptyTitle.stringValue = searchText.isEmpty ? String(localized: "No pinned chats") : String(localized: "No matching chats")
+            resetFiltersButton.isHidden = searchText.isEmpty && !pinnedOnly
         }
     }
 
-    private var sidebarHeader: some View {
-        HStack(spacing: 8) {
-            Text("Chats")
-                .font(.rxSectionTitle)
-                .foregroundStyle(.rxInk)
-
-            Text("\(assistant.conversations.count)")
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-
-            Spacer()
-
-            Menu {
-                Button(action: onNewConversation) {
-                    Label("New Conversation", systemImage: "square.and.pencil")
-                }
-                if !assistant.templateStore.templates.isEmpty {
-                    Divider()
-                    Section("Templates") {
-                        ForEach(assistant.templateStore.templates) { template in
-                            Button {
-                                onNewFromTemplate(template)
-                            } label: {
-                                Text("\(template.icon) \(template.name)")
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button(action: onManageTemplates) {
-                    Label("Manage Templates…", systemImage: "slider.horizontal.3")
-                }
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.rxInkSecondary)
-                    .frame(width: 26, height: 24)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            } primaryAction: {
-                onNewConversation()
+    private func updateChipStyles() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for (chip, active) in [(allChip, !pinnedOnly), (pinnedChip, pinnedOnly)] {
+                chip.isBordered = false
+                chip.wantsLayer = true
+                chip.layer?.cornerRadius = 10
+                chip.font = .systemFont(ofSize: 11, weight: active ? .semibold : .medium)
+                chip.contentTintColor = active ? RXNativeColor.accent : RXNativeColor.inkSecondary
+                chip.layer?.backgroundColor = (active ? RXNativeColor.accent.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+                let s = chip.intrinsicContentSize
+                chip.frame.size = NSSize(width: ceil(s.width) + 16, height: 22)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help(String(localized: "New Conversation"))
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.rxInkTertiary)
-            TextField("Search conversations…", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .focused($searchFieldFocused)
-                .onChange(of: searchFocusTrigger) { _, next in
-                    if next != nil {
-                        searchFieldFocused = true
-                    }
-                }
-            Button {
-                assistant.searchIncludesReasoning.toggle()
-            } label: {
-                Image(systemName: assistant.searchIncludesReasoning ? "brain.filled.head.profile" : "brain")
-                    .font(.system(size: 11))
-                    .foregroundStyle(assistant.searchIncludesReasoning ? Color.rxAccent : Color.rxInkTertiary)
+    private func updateReasoningIcon() {
+        let on = assistant.searchIncludesReasoning
+        let img = NSImage(systemSymbolName: on ? "brain.filled.head.profile" : "brain", accessibilityDescription: nil)
+        img?.isTemplate = true
+        reasoningButton.image = img
+        reasoningButton.contentTintColor = on ? RXNativeColor.accent : RXNativeColor.inkTertiary
+        reasoningButton.toolTip = on
+            ? String(localized: "Searching reasoning text (click to exclude)")
+            : String(localized: "Include reasoning in search")
+    }
+
+    @objc private func newChatTapped() { onNewConversation?() }
+    @objc private func toggleReasoning() { assistant.searchIncludesReasoning.toggle(); updateReasoningIcon() }
+    @objc private func resetFiltersTapped() {
+        searchText = ""
+        searchField.stringValue = ""
+        pinnedOnly = false
+        onSearchChange?("")
+        reloadList()
+    }
+
+    @objc private func showNewMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        menu.addItem(SidebarMenuItem(title: String(localized: "New Conversation")) { [weak self] in self?.onNewConversation?() })
+        if !assistant.templateStore.templates.isEmpty {
+            menu.addItem(.separator())
+            let hdr = NSMenuItem(title: String(localized: "Templates"), action: nil, keyEquivalent: "")
+            hdr.isEnabled = false
+            menu.addItem(hdr)
+            for template in assistant.templateStore.templates {
+                menu.addItem(SidebarMenuItem(title: "\(template.icon) \(template.name)") { [weak self] in
+                    self?.onNewFromTemplate?(template)
+                })
             }
-            .buttonStyle(.plain)
-            .help(
-                assistant.searchIncludesReasoning
-                    ? String(localized: "Searching reasoning text (click to exclude)")
-                    : String(localized: "Include reasoning in search")
+        }
+        menu.addItem(.separator())
+        menu.addItem(SidebarMenuItem(title: String(localized: "Manage Templates…")) { [weak self] in self?.onManageTemplates?() })
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+    }
+
+    @objc private func searchChanged() {
+        searchText = searchField.stringValue
+        onSearchChange?(searchText)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if let f = obj.object as? NSSearchField {
+            searchText = f.stringValue
+            onSearchChange?(searchText)
+        }
+    }
+
+    @objc private func rowClicked() {
+        let idx = tableView.clickedRow
+        guard items.indices.contains(idx), case let .conversation(conv) = items[idx] else { return }
+        assistant.selectConversation(conv.id)
+        reloadList()
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { items.count }
+
+    func tableView(_: NSTableView, heightOfRow row: Int) -> CGFloat {
+        switch items[row] {
+        case .header: 22
+        case .conversation: 50
+        }
+    }
+
+    func tableView(_: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if case .conversation = items[row] { return true }
+        return false
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        switch items[row] {
+        case let .header(title):
+            let cell = (tableView.makeView(withIdentifier: Self.headerID, owner: self) as? NSTableCellView) ?? {
+                let c = NSTableCellView()
+                c.identifier = Self.headerID
+                let tf = NSTextField(labelWithString: "")
+                tf.font = .systemFont(ofSize: 10.5, weight: .semibold)
+                tf.textColor = RXNativeColor.inkTertiary
+                tf.translatesAutoresizingMaskIntoConstraints = false
+                c.textField = tf
+                c.addSubview(tf)
+                NSLayoutConstraint.activate([
+                    tf.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 10),
+                    tf.bottomAnchor.constraint(equalTo: c.bottomAnchor, constant: -2),
+                ])
+                return c
+            }()
+            cell.textField?.stringValue = title.uppercased()
+            return cell
+        case let .conversation(conv):
+            let cell = (tableView.makeView(withIdentifier: Self.rowID, owner: self) as? MacConversationRowCell) ?? MacConversationRowCell()
+            cell.identifier = Self.rowID
+            cell.configure(
+                conversation: conv,
+                isSelected: conv.id == assistant.activeConversationID,
+                isRunning: assistant.executingConversationIDs.contains(conv.id),
+                needsApproval: bridge.hasPendingApproval(for: conv.id),
+                onTogglePin: { [weak self] in self?.assistant.togglePin(conv.id) },
+                onDelete: { [weak self] in self?.assistant.deleteConversation(conv.id) }
             )
-            if !searchText.isEmpty {
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) { searchText = "" }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.rxInkTertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color.rxSurfaceSunken.opacity(0.75), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.rxHairline, lineWidth: 0.5)
-        )
-        .padding(.horizontal, 10)
-        .padding(.bottom, hasPinnedConversations ? 8 : 10)
-    }
-
-    private var filterBar: some View {
-        HStack(spacing: 6) {
-            filterChip(title: String(localized: "All"), active: !pinnedOnly) {
-                pinnedOnly = false
-            }
-            filterChip(title: String(localized: "Pinned"), icon: "pin.fill", active: pinnedOnly) {
-                pinnedOnly = true
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 10)
-    }
-
-    private func filterChip(title: String, icon: String? = nil, active: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { action() }
-        } label: {
-            HStack(spacing: 4) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-            }
-            .foregroundStyle(active ? Color.rxAccent : .rxInkSecondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(
-                active ? Color.rxAccentFill : Color.primary.opacity(0.05),
-                in: Capsule()
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var emptyListState: some View {
-        VStack(spacing: 8) {
-            Spacer()
-            Image(systemName: searchText.isEmpty ? "pin.slash" : "magnifyingglass")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.rxInkTertiary)
-            Text(searchText.isEmpty ? String(localized: "No pinned chats") : String(localized: "No matching chats"))
-                .font(.rxBodyStrong)
-                .foregroundStyle(.rxInkSecondary)
-            if !searchText.isEmpty || pinnedOnly {
-                Button("Reset Filters") {
-                    searchText = ""
-                    pinnedOnly = false
-                }
-                .buttonStyle(.rx(size: .small))
-            }
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
-    }
-
-    @ViewBuilder
-    private func contextMenuItems(for conv: AssistantConversation) -> some View {
-        Button {
-            onRequestRename(conv)
-        } label: {
-            Label("Rename…", systemImage: "pencil")
-        }
-
-        Button {
-            assistant.togglePin(conv.id)
-        } label: {
-            Label(
-                conv.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
-                systemImage: conv.isPinned ? "pin.slash" : "pin"
-            )
-        }
-
-        Button {
-            _ = assistant.duplicateConversation(conv.id)
-        } label: {
-            Label("Duplicate", systemImage: "plus.square.on.square")
-        }
-
-        Button {
-            assistant.compressConversation(conv.id)
-        } label: {
-            Label("Compress into New Chat", systemImage: "arrow.down.right.and.arrow.up.left")
-        }
-
-        Button {
-            onExportMarkdown(conv)
-        } label: {
-            Label("Export Markdown…", systemImage: "square.and.arrow.up")
-        }
-
-        Button {
-            onCopyAsImage(conv)
-        } label: {
-            Label("Copy as Image", systemImage: "photo")
-        }
-
-        Button {
-            onExportImage(conv)
-        } label: {
-            Label("Export Image…", systemImage: "photo.badge.arrow.down")
-        }
-
-        Divider()
-
-        Button(role: .destructive) {
-            deleteWithDisintegration(conv.id)
-        } label: {
-            Label("Delete", systemImage: "trash")
+            return cell
         }
     }
 
-    private func deleteWithDisintegration(_ id: UUID) {
-        disintegration.disintegrate(
-            id: id,
-            reduceMotion: reduceMotion,
-            toast: AssistantDisintegrationController.conversationDeletedToast
-        ) {
-            assistant.deleteConversation(id)
-        }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = tableView.clickedRow
+        guard items.indices.contains(row), case let .conversation(conv) = items[row] else { return }
+        menu.addItem(SidebarMenuItem(title: String(localized: "Rename…")) { [weak self] in self?.onRequestRename?(conv) })
+        menu.addItem(SidebarMenuItem(title: conv.isPinned ? String(localized: "Unpin") : String(localized: "Pin")) { [weak self] in
+            self?.assistant.togglePin(conv.id)
+        })
+        menu.addItem(SidebarMenuItem(title: String(localized: "Duplicate")) { [weak self] in
+            _ = self?.assistant.duplicateConversation(conv.id)
+        })
+        menu.addItem(SidebarMenuItem(title: String(localized: "Compress into New Chat")) { [weak self] in
+            self?.assistant.compressConversation(conv.id)
+        })
+        menu.addItem(SidebarMenuItem(title: String(localized: "Export Markdown…")) { [weak self] in self?.onExportMarkdown?(conv) })
+        menu.addItem(SidebarMenuItem(title: String(localized: "Copy as Image")) { [weak self] in self?.onCopyAsImage?(conv) })
+        menu.addItem(SidebarMenuItem(title: String(localized: "Export Image…")) { [weak self] in self?.onExportImage?(conv) })
+        menu.addItem(.separator())
+        menu.addItem(SidebarMenuItem(title: String(localized: "Delete")) { [weak self] in
+            self?.assistant.deleteConversation(conv.id)
+        })
     }
 }
 
-// MARK: - Conversation Row
+@MainActor
+private final class MacConversationRowCell: NSTableCellView {
+    private let indicator = NSView()
+    private let pinIcon = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let previewLabel = NSTextField(labelWithString: "")
+    private let trailingBadge = NSTextField(labelWithString: "")
+    private let statusIcon = NSImageView()
+    private let hoverActions = NSStackView()
+    private let pinBtn = SidebarActionButton(title: "", action: {})
+    private let delBtn = SidebarActionButton(title: "", action: {})
 
-private struct MacConversationSidebarRow: View {
-    let conversation: AssistantConversation
-    let isSelected: Bool
-    let isRunning: Bool
-    let needsApproval: Bool
-    let onSelect: () -> Void
-    let onTogglePin: () -> Void
-    let onDelete: () -> Void
-
-    @State private var isHovered = false
-    @State private var runningPulse = false
+    private var isRowSelected = false
+    private var isRowRunning = false
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
 
     private static let relativeFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -367,149 +560,211 @@ private struct MacConversationSidebarRow: View {
         return f
     }()
 
-    private var customEmoji: String? {
-        let trimmed = conversation.icon.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "💬" else { return nil }
-        return trimmed
-    }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
 
-    private var previewText: String {
-        let raw = conversation.lastMessagePreview
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty { return raw }
-        return String(localized: "Empty conversation")
-    }
+        indicator.wantsLayer = true
+        indicator.layer?.cornerRadius = 1.25
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            indicator.widthAnchor.constraint(equalToConstant: 2.5),
+            indicator.heightAnchor.constraint(equalToConstant: 26),
+        ])
 
-    private var relativeTime: String {
-        let interval = Date().timeIntervalSince(conversation.updatedAt)
-        if interval < 60 { return String(localized: "Now") }
-        return Self.relativeFormatter.localizedString(for: conversation.updatedAt, relativeTo: Date())
-    }
+        let pImg = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
+        pImg?.isTemplate = true
+        pinIcon.image = pImg
+        pinIcon.contentTintColor = .systemOrange
+        pinIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([pinIcon.widthAnchor.constraint(equalToConstant: 10), pinIcon.heightAnchor.constraint(equalToConstant: 10)])
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 7) {
-            Capsule()
-                .fill(isSelected ? Color.rxAccent : Color.clear)
-                .frame(width: 2.5, height: isSelected ? 26 : 8)
-                .padding(.top, 3)
-                .animation(.spring(response: 0.24, dampingFraction: 0.82), value: isSelected)
+        titleLabel.textColor = RXNativeColor.ink
+        titleLabel.lineBreakMode = .byTruncatingTail
+        trailingBadge.font = .systemFont(ofSize: 10, weight: .medium)
+        trailingBadge.textColor = RXNativeColor.inkTertiary
+        trailingBadge.setContentHuggingPriority(.required, for: .horizontal)
+        statusIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([statusIcon.widthAnchor.constraint(equalToConstant: 11), statusIcon.heightAnchor.constraint(equalToConstant: 11)])
 
-            Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .center, spacing: 5) {
-                        if conversation.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.orange)
-                        }
-                        if let emoji = customEmoji {
-                            Text(emoji)
-                                .font(.system(size: 11.5))
-                        }
-                        Text(conversation.title)
-                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? .rxInk : .rxInk.opacity(0.86))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-
-                        Spacer(minLength: 4)
-
-                        if needsApproval {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.orange)
-                        } else if isRunning {
-                            Circle()
-                                .fill(Color.rxAccent)
-                                .frame(width: 6.5, height: 6.5)
-                                .scaleEffect(runningPulse ? 1.3 : 0.78)
-                                .opacity(runningPulse ? 1 : 0.45)
-                                .onAppear {
-                                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                                        runningPulse = true
-                                    }
-                                }
-                                .onDisappear { runningPulse = false }
-                        } else if !isHovered {
-                            Text(relativeTime)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.rxInkTertiary)
-                        }
-                    }
-
-                    HStack(spacing: 5) {
-                        if needsApproval {
-                            Text("Approval needed")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.orange)
-                        } else if isRunning {
-                            Text("Running…")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.rxAccent)
-                        } else {
-                            Text(previewText)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.rxInkSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isHovered, !isRunning {
-                HStack(spacing: 2) {
-                    rowActionButton(
-                        conversation.isPinned ? "pin.slash" : "pin",
-                        help: conversation.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
-                        action: onTogglePin
-                    )
-                    rowActionButton(
-                        "trash",
-                        help: String(localized: "Delete"),
-                        action: onDelete
-                    )
-                }
-                .padding(.top, 1)
-                .transition(.opacity.combined(with: .scale(scale: 0.92)))
-            }
+        for (btn, sym) in [(pinBtn, "pin"), (delBtn, "trash")] {
+            let img = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
+            img?.isTemplate = true
+            btn.image = img
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = 5
+            btn.contentTintColor = RXNativeColor.inkSecondary
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([btn.widthAnchor.constraint(equalToConstant: 20), btn.heightAnchor.constraint(equalToConstant: 20)])
         }
-        .padding(.leading, 4)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .background(
-            isSelected
-                ? Color.rxAccentFill
-                : (isHovered ? Color.primary.opacity(0.05) : Color.clear),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(isSelected ? Color.rxAccent.opacity(0.22) : Color.clear, lineWidth: 0.5)
-        )
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) { isHovered = hovering }
-        }
+        hoverActions.orientation = .horizontal
+        hoverActions.spacing = 2
+        hoverActions.addArrangedSubview(pinBtn)
+        hoverActions.addArrangedSubview(delBtn)
+        hoverActions.isHidden = true
+
+        let topLine = NSStackView(views: [pinIcon, titleLabel, NSView(), statusIcon, trailingBadge, hoverActions])
+        topLine.orientation = .horizontal
+        topLine.alignment = .centerY
+        topLine.spacing = 4
+
+        previewLabel.font = .systemFont(ofSize: 11)
+        previewLabel.textColor = RXNativeColor.inkSecondary
+        previewLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: [topLine, previewLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+
+        let row = NSStackView(views: [indicator, textStack])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 7
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            topLine.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            previewLabel.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor),
+        ])
     }
 
-    private func rowActionButton(_ systemImage: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.rxInkSecondary)
-                .frame(width: 20, height: 20)
-                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        isHovered = true
+        updateVisuals()
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        isHovered = false
+        updateVisuals()
+    }
+
+    func configure(
+        conversation: AssistantConversation,
+        isSelected: Bool,
+        isRunning: Bool,
+        needsApproval: Bool,
+        onTogglePin: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        isRowSelected = isSelected
+        isRowRunning = isRunning
+        pinIcon.isHidden = !conversation.isPinned
+
+        let emojiTrimmed = conversation.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = (!emojiTrimmed.isEmpty && emojiTrimmed != "💬") ? "\(emojiTrimmed) " : ""
+        titleLabel.stringValue = prefix + conversation.title
+        titleLabel.font = .systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
+        toolTip = conversation.title
+
+        let pImg = NSImage(systemSymbolName: conversation.isPinned ? "pin.slash" : "pin", accessibilityDescription: nil)
+        pImg?.isTemplate = true
+        pinBtn.image = pImg
+        pinBtn.toolTip = conversation.isPinned ? String(localized: "Unpin") : String(localized: "Pin")
+        pinBtn.setAction(onTogglePin)
+        delBtn.toolTip = String(localized: "Delete")
+        delBtn.setAction(onDelete)
+
+        if needsApproval {
+            let img = NSImage(systemSymbolName: "checkmark.shield.fill", accessibilityDescription: nil)
+            img?.isTemplate = true
+            statusIcon.image = img
+            statusIcon.contentTintColor = .systemOrange
+            statusIcon.isHidden = false
+            trailingBadge.isHidden = true
+            previewLabel.stringValue = String(localized: "Approval needed")
+            previewLabel.textColor = .systemOrange
+        } else if isRunning {
+            let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
+            img?.isTemplate = true
+            statusIcon.image = img
+            statusIcon.contentTintColor = RXNativeColor.accent
+            statusIcon.isHidden = false
+            trailingBadge.isHidden = true
+            previewLabel.stringValue = String(localized: "Running…")
+            previewLabel.textColor = RXNativeColor.accent
+        } else {
+            statusIcon.isHidden = true
+            let interval = Date().timeIntervalSince(conversation.updatedAt)
+            trailingBadge.stringValue = interval < 60
+                ? String(localized: "Now")
+                : Self.relativeFormatter.localizedString(for: conversation.updatedAt, relativeTo: Date())
+            let raw = conversation.lastMessagePreview.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            previewLabel.stringValue = raw.isEmpty ? String(localized: "Empty conversation") : raw
+            previewLabel.textColor = RXNativeColor.inkSecondary
         }
-        .buttonStyle(.plain)
-        .help(help)
+        updateVisuals()
+    }
+
+    private func updateVisuals() {
+        hoverActions.isHidden = !(isHovered && !isRowRunning)
+        trailingBadge.isHidden = isHovered || !statusIcon.isHidden
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            indicator.layer?.backgroundColor = (isRowSelected ? RXNativeColor.accent : .clear).cgColor
+            layer?.backgroundColor = isRowSelected
+                ? RXNativeColor.accent.withAlphaComponent(0.12).cgColor
+                : (isHovered ? NSColor.labelColor.withAlphaComponent(0.05).cgColor : nil)
+            layer?.borderWidth = isRowSelected ? 0.5 : 0
+            layer?.borderColor = RXNativeColor.accent.withAlphaComponent(0.22).cgColor
+            pinBtn.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+            delBtn.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+        }
     }
 }
 
-// MARK: - Subtle Hover Resize Handle
+@MainActor
+private final class SidebarActionButton: NSButton {
+    private var handler: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        handler = action
+        super.init(frame: .zero)
+        self.title = title
+        target = self
+        self.action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func setAction(_ action: @escaping () -> Void) { handler = action }
+    @objc private func fire() { handler() }
+}
+
+@MainActor
+private final class SidebarMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        handler = action
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder _: NSCoder) { fatalError() }
+
+    @objc private func fire() { handler() }
+}
+
+// MARK: - Native AppKit Resize Handle
 
 struct AssistantSidebarResizeHandle: View {
     @Binding var width: Double
@@ -517,63 +772,134 @@ struct AssistantSidebarResizeHandle: View {
     let maxWidth: CGFloat
     let defaultWidth: CGFloat
 
-    @State private var isHovered = false
-    @State private var isDragging = false
-    @State private var cursorPushed = false
-    @State private var startWidth: CGFloat?
+    var body: some View {
+        NativeVerticalResizeHandleBridge(
+            width: width,
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            defaultWidth: defaultWidth,
+            inverted: false,
+            onWidthChange: { width = $0 }
+        )
+        .frame(width: 10)
+    }
+}
 
-    private func syncCursor() {
-        let shouldShow = isHovered || isDragging
-        if shouldShow, !cursorPushed {
-            NSCursor.resizeLeftRight.push()
-            cursorPushed = true
-        } else if !shouldShow, cursorPushed {
-            NSCursor.pop()
-            cursorPushed = false
-        }
+struct NativeVerticalResizeHandleBridge: NSViewRepresentable {
+    let width: Double
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let defaultWidth: CGFloat
+    let inverted: Bool
+    var onDragBegan: (() -> Void)?
+    let onWidthChange: (Double) -> Void
+
+    func makeNSView(context _: Context) -> NativeVerticalResizeHandleNSView {
+        NativeVerticalResizeHandleNSView()
     }
 
-    var body: some View {
-        ZStack {
-            Color.clear
-            Capsule()
-                .fill(isDragging ? Color.rxAccent : (isHovered ? Color.primary.opacity(0.28) : Color.clear))
-                .frame(width: isDragging || isHovered ? 3 : 2, height: isDragging || isHovered ? 44 : 24)
-                .animation(.easeOut(duration: 0.14), value: isHovered || isDragging)
+    func updateNSView(_ nsView: NativeVerticalResizeHandleNSView, context _: Context) {
+        nsView.currentWidth = width
+        nsView.minWidth = minWidth
+        nsView.maxWidth = maxWidth
+        nsView.defaultWidth = defaultWidth
+        nsView.inverted = inverted
+        nsView.onDragBegan = onDragBegan
+        nsView.onWidthChange = onWidthChange
+    }
+}
+
+@MainActor
+final class NativeVerticalResizeHandleNSView: NSView {
+    var currentWidth: Double = 256
+    var minWidth: CGFloat = 212
+    var maxWidth: CGFloat = 340
+    var defaultWidth: CGFloat = 256
+    var inverted = false
+    var onDragBegan: (() -> Void)?
+    var onWidthChange: ((Double) -> Void)?
+
+    private let grip = NSView()
+    private var isHovered = false
+    private var isDragging = false
+    private var dragStartX: CGFloat = 0
+    private var dragStartWidth: CGFloat = 0
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        grip.wantsLayer = true
+        grip.layer?.cornerRadius = 1.5
+        addSubview(grip)
+        toolTip = String(localized: "Drag to resize · Double-click to reset")
+        updateGrip()
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func layout() {
+        super.layout()
+        let w: CGFloat = (isHovered || isDragging) ? 3.5 : 2
+        let h: CGFloat = (isHovered || isDragging) ? 46 : 26
+        grip.frame = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    }
+
+    override func mouseEntered(with _: NSEvent) { isHovered = true; needsLayout = true; updateGrip() }
+    override func mouseExited(with _: NSEvent) { isHovered = false; needsLayout = true; updateGrip() }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onWidthChange?(Double(defaultWidth))
+            return
         }
-        .frame(width: 10)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            isHovered = hovering
-            syncCursor()
-        }
-        .onDisappear {
-            isHovered = false
-            isDragging = false
-            syncCursor()
-        }
-        .onTapGesture(count: 2) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                width = Double(defaultWidth)
+        isDragging = true
+        dragStartX = NSEvent.mouseLocation.x
+        dragStartWidth = CGFloat(currentWidth)
+        onDragBegan?()
+        needsLayout = true
+        updateGrip()
+    }
+
+    override func mouseDragged(with _: NSEvent) {
+        guard isDragging else { return }
+        let delta = NSEvent.mouseLocation.x - dragStartX
+        let proposed = inverted ? (dragStartWidth - delta) : (dragStartWidth + delta)
+        onWidthChange?(Double(min(maxWidth, max(minWidth, proposed))))
+    }
+
+    override func mouseUp(with _: NSEvent) {
+        isDragging = false
+        needsLayout = true
+        updateGrip()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateGrip()
+    }
+
+    private func updateGrip() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isDragging {
+                grip.layer?.backgroundColor = RXNativeColor.accent.cgColor
+            } else if isHovered {
+                grip.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.30).cgColor
+            } else {
+                grip.layer?.backgroundColor = (inverted ? NSColor.labelColor.withAlphaComponent(0.10) : .clear).cgColor
             }
         }
-        .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    if startWidth == nil {
-                        startWidth = CGFloat(width)
-                        isDragging = true
-                        syncCursor()
-                    }
-                    let proposed = (startWidth ?? CGFloat(width)) + value.translation.width
-                    width = Double(min(maxWidth, max(minWidth, proposed)))
-                }
-                .onEnded { _ in
-                    startWidth = nil
-                    isDragging = false
-                    syncCursor()
-                }
-        )
-        .help(String(localized: "Drag to resize · Double-click to reset"))
     }
 }

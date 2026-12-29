@@ -6,15 +6,13 @@
 import SwiftUI
 import TamioDesign
 
-/// A setting drawn with the settings-row vocabulary: name and the catalog's first
-/// sentence on the left, the control right-aligned. Wide editors sit underneath.
+/// A setting drawn with native AppKit / UIKit controls behind a thin bridge.
 struct ConfigSettingRow: View {
     let model: ConfigEditorModel
     let setting: ConfigSetting
     var query = ""
     /// The row is drawn again when its setting changes, not when any does.
     @ObservedObject private var scope: ConfigEditorModel.Scope
-    @State private var help = false
 
     init(model: ConfigEditorModel, setting: ConfigSetting, query: String = "") {
         self.model = model
@@ -23,305 +21,63 @@ struct ConfigSettingRow: View {
         scope = model.scope(setting.key)
     }
 
-    private var highlightedName: AttributedString {
-        var text = AttributedString(ConfigLayout.title(setting))
-        for token in query.split(whereSeparator: \.isWhitespace) {
-            if let range = text.range(of: String(token), options: .caseInsensitive) {
-                text[range].foregroundColor = Color.rxAccent
-                text[range].underlineStyle = .single
-            }
-        }
-        return text
-    }
-
-    private var widgetType: String {
-        setting.widget?.type ?? (setting.repeatable == true ? "repeatable-text" : "text")
-    }
-
-    /// Editors that need the full row width.
-    private var stacked: Bool {
-        if setting.key == "keybind" { return true }
-        if setting.key.hasPrefix("font-family") { return false }
-        if setting.key.hasPrefix("font-variation") || setting.key == "font-feature" || setting.key == "font-codepoint-map" { return true }
-        return ["theme", "palette", "repeatable-text", "feature-list"].contains(widgetType)
-    }
-
-    private var isModified: Bool { model.document.overrides[setting.key] != nil }
-
-    #if os(iOS) && !targetEnvironment(macCatalyst)
-        @Environment(\.horizontalSizeClass) private var sizeClass
-        /// On a narrow iPhone screen every control goes under its title.
-        private var widgetBelow: Bool { stacked || sizeClass == .compact }
-    #else
-        private var widgetBelow: Bool { stacked }
-    #endif
-
-    /// Tamio's wording, else the catalog description's first sentence, without markdown.
-    private var summary: String { ConfigLayout.summary(setting) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: RX.Space.s3) {
-            RXRowLayout(alignTop: stacked) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(highlightedName)
-                            .font(.rxBody)
-                            .foregroundStyle(.rxInk)
-                        if setting.deprecated != nil {
-                            RXTag(ConfigLayout.tr("badge.deprecated", default: "Deprecated"), style: .warning)
-                        }
-                    }
-                    if !summary.isEmpty {
-                        HelpText(summary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(String(format: ConfigLayout.tr("help.ghostty_setting", default: "Ghostty setting: %@"), setting.key))
-                HStack(spacing: RX.Space.s2) {
-                    if !widgetBelow {
-                        ConfigWidgetView(model: model, setting: setting)
-                            .disabled(setting.disabled == true)
-                    }
-                    Button { help.toggle() } label: {
-                        Label(String(format: ConfigLayout.tr("action.about_setting", default: "About %@"), ConfigLayout.title(setting)), rx: "questionmark.circle")
-                    }
-                    .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-                    .help(String(format: ConfigLayout.tr("action.about_setting", default: "About %@"), ConfigLayout.title(setting)))
-                    .popover(isPresented: $help) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: RX.Space.s3) {
-                                Text(ConfigLayout.title(setting)).font(.rxSheetTitle)
-                                Text(setting.key)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.rxInkSecondary)
-                                    .textSelection(.enabled)
-                                Text(.init(setting.description)).font(.rxBody)
-                                if let note = setting.note {
-                                    HelpText(note.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
-                                }
-                                Link(ConfigLayout.tr("link.ghostty_docs", default: "Ghostty documentation"), destination: URL(string: "https://ghostty.org/docs/config/reference#" + setting.key)!)
-                            }
-                            .padding(RX.Space.s4)
-                            #if os(macOS) || targetEnvironment(macCatalyst)
-                                .frame(width: 430, alignment: .leading)
-                            #else
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            #endif
-                        }
-                        #if os(macOS) || targetEnvironment(macCatalyst)
-                        .frame(maxHeight: 500)
-                        #else
-                        .frame(minWidth: 320, idealWidth: 430, minHeight: 240, idealHeight: 420)
-                        #endif
-                    }
-                    // Only a changed setting can be reset; the slot stays so controls don't shift.
-                    Button { model.reset(setting.key) } label: {
-                        Label(ConfigLayout.tr("action.reset_default", default: "Reset to Default"), rx: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.rx(.plain, size: .small, iconOnly: true))
-                    .opacity(isModified ? 1 : 0)
-                    .disabled(!isModified)
-                    .help(String(format: ConfigLayout.tr("help.reset_setting_default", default: "Reset %@ to its default"), ConfigLayout.title(setting)))
-                    .animation(.easeOut(duration: 0.15), value: isModified)
-                }
-            }
-            if widgetBelow {
-                ConfigWidgetView(model: model, setting: setting)
-                    .disabled(setting.disabled == true)
-            }
-        }
-        .padding(.vertical, 12)
-        .frame(minHeight: RX.formRowMinHeight)
-        .environment(\.configRevision, scope.revision)
+        #if os(macOS)
+            ConfigSettingRowMacBridge(model: model, setting: setting, query: query, revision: scope.revision)
+        #else
+            ConfigSettingRowIOSBridge(model: model, setting: setting, query: query, revision: scope.revision)
+        #endif
     }
 }
 
-/// How every widget type in the catalog is drawn (see the design system's SettingControls).
-struct ConfigWidgetView: View {
-    let model: ConfigEditorModel
-    /// Its row says when to draw again (see `ConfigEditorModel.Scope`).
-    @Environment(\.configRevision) private var revision
-    let setting: ConfigSetting
-    @Environment(\.colorScheme) private var scheme
-    private var value: Binding<String> { model.binding(setting.key) }
-    private var widget: ConfigWidget? { setting.widget }
-    private var effective: String {
-        value.wrappedValue.isEmpty ? setting.defaultValue.values.first ?? "" : value.wrappedValue
-    }
+#if os(macOS)
+    private struct ConfigSettingRowMacBridge: NSViewRepresentable {
+        let model: ConfigEditorModel
+        let setting: ConfigSetting
+        let query: String
+        let revision: Int
 
-    var body: some View {
-        switch setting.key {
-        case "font-family":
-            ConfigFontFamilyEditor(model: model, key: setting.key, placeholder: ConfigLayout.tr("placeholder.builtin_font", default: "Built-in (JetBrains Mono)"))
-        case "font-family-bold", "font-family-italic", "font-family-bold-italic":
-            ConfigFontFamilyEditor(model: model, key: setting.key, placeholder: ConfigLayout.tr("placeholder.same_as_main_font", default: "Same as main font"))
-        case "font-style", "font-style-bold", "font-style-italic", "font-style-bold-italic":
-            ConfigFontStylePicker(model: model, key: setting.key)
-        case "scrollback-limit", "image-storage-limit":
-            ConfigByteInput(value: value, fallback: setting.defaultValue.values.first ?? "0")
-        case "font-feature":
-            ConfigFontFeatureEditor(model: model)
-        case "font-variation", "font-variation-bold", "font-variation-italic", "font-variation-bold-italic":
-            ConfigFontVariationEditor(model: model, key: setting.key)
-        case "font-codepoint-map":
-            ConfigCodepointMapEditor(model: model)
-        default:
-            catalogWidget
+        func makeNSView(context _: Context) -> ConfigSettingRowNSView {
+            ConfigSettingRowNSView(model: model, setting: setting, query: query)
+        }
+
+        func updateNSView(_ nsView: ConfigSettingRowNSView, context _: Context) {
+            nsView.configure(query: query, revision: revision)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConfigSettingRowNSView, context _: Context) -> CGSize? {
+            let width = max(280, proposal.width ?? 600)
+            guard width.isFinite else { return nil }
+            return CGSize(width: width, height: nsView.preferredHeight(forWidth: width))
         }
     }
+#else
+    private struct ConfigSettingRowIOSBridge: UIViewRepresentable {
+        let model: ConfigEditorModel
+        let setting: ConfigSetting
+        let query: String
+        let revision: Int
 
-    @ViewBuilder private var catalogWidget: some View {
-        switch widget?.type ?? (setting.repeatable == true ? "repeatable-text" : "text") {
-        case "switch":
-            Toggle(setting.name, isOn: Binding(get: { effective.lowercased() == "true" }, set: { value.wrappedValue = String($0) }))
-                .labelsHidden()
-                .rxSwitchToggle()
-                .controlSize(.small)
-                .tint(.rxAccent)
-        case "range":
-            RXSlider(
-                value: Binding(get: { Double(effective) ?? widget?.min ?? 0 }, set: { value.wrappedValue = String(format: "%g", $0) }),
-                in: (widget?.min ?? 0) ... (widget?.max ?? 1),
-                step: widget?.step ?? 0.01
+        func makeUIView(context _: Context) -> ConfigSettingRowUIView {
+            ConfigSettingRowUIView(model: model, setting: setting, query: query)
+        }
+
+        func updateUIView(_ uiView: ConfigSettingRowUIView, context _: Context) {
+            uiView.configure(query: query, revision: revision)
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: ConfigSettingRowUIView, context _: Context) -> CGSize? {
+            let width = max(260, proposal.width ?? 360)
+            guard width.isFinite else { return nil }
+            let fitted = uiView.systemLayoutSizeFitting(
+                CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel
             )
-        case "pill" where (widget?.options ?? []).count <= 4 && !(widget?.options ?? []).isEmpty:
-            RXSegmented(
-                selection: Binding(get: { effective }, set: { value.wrappedValue = $0 }),
-                options: (widget?.options ?? []).map { .init($0.value, ConfigLayout.optionName(setting.key, value: $0.value, fallback: $0.name)) },
-                caps: false
-            )
-        case "dropdown", "pill":
-            optionPicker
-        case "color": colorInput
-        case "custom-color", "custom-number":
-            HStack(spacing: RX.Space.s2) {
-                Menu {
-                    ForEach(widget?.presets ?? []) { option in Button(option.name) { value.wrappedValue = option.value } }
-                } label: {
-                    Text(ConfigLayout.tr("menu.presets", default: "Presets"))
-                }
-                .rxButtonMenu()
-                .buttonStyle(.rx(size: .small))
-                .fixedSize()
-                .help(ConfigLayout.tr("help.choose_common_value", default: "Choose a common value"))
-                if widget?.type == "custom-color" { colorInput } else { numericInput }
-            }
-        case "number": numericInput
-        case "theme": ConfigThemePicker(value: value, onClear: { model.reset("theme") })
-        case "palette": ConfigPaletteEditor(model: model)
-        case "repeatable-text": ConfigRepeatableEditor(model: model, key: setting.key)
-        case "feature-list":
-            RXFlowLayout(spacing: 6) {
-                ForEach(widget?.features ?? []) { feature in
-                    RXChip(feature.label, isOn: featureValue(feature)) {
-                        var state = Dictionary(uniqueKeysWithValues: (widget?.features ?? []).map { ($0.id, featureValue($0)) })
-                        state[feature.id] = !featureValue(feature)
-                        value.wrappedValue = (widget?.features ?? []).filter { state[$0.id] != $0.defaultValue }
-                            .map { state[$0.id] == true ? $0.id : "no-" + $0.id }.joined(separator: ",")
-                    }
-                    .help(feature.description ?? "")
-                }
-            }
-        case "dual-number", "scroll-multiplier":
-            ConfigPairInput(
-                value: value,
-                scroll: widget?.type == "scroll-multiplier",
-                labels: widget?.labels ?? ["First", "Second"],
-                scrollDefaults: ConfigPairCodec.parse(setting.defaultValue.text, scroll: true).values
-            )
-        case "duration": ConfigDurationInput(value: value, allowEmpty: widget?.allowEmpty == true)
-        case "number-units": ConfigUnitInput(value: value, units: ["px", "%"])
-        default:
-            if setting.key == "keybind" {
-                ConfigKeybindingList(model: model)
-            } else {
-                TextField(widget?.placeholder ?? ConfigLayout.tr("placeholder.not_set", default: "Not set"), text: value)
-                    .textFieldStyle(.rx)
-                    .frame(width: 240)
-            }
+            return CGSize(width: width, height: max(RX.formRowMinHeight, fitted.height))
         }
     }
-
-    private var optionPicker: some View {
-        let optionsAllowEmpty = (widget?.options ?? []).contains { $0.value.isEmpty }
-        let selection = Binding<String>(
-            get: { value.wrappedValue },
-            set: { next in
-                if next.isEmpty, !optionsAllowEmpty {
-                    model.reset(setting.key)
-                } else {
-                    value.wrappedValue = next
-                }
-            }
-        )
-        return Picker(setting.name, selection: selection) {
-            Text(ConfigLayout.tr("option.default", default: "Default")).tag("")
-            Divider()
-            ForEach(widget?.options ?? []) { option in
-                Text(ConfigLayout.optionName(setting.key, value: option.value, fallback: option.name)).tag(option.value).disabled(option.disabled == true)
-            }
-            if !selection.wrappedValue.isEmpty, !(widget?.options ?? []).contains(where: { $0.value == selection.wrappedValue }) {
-                Text(selection.wrappedValue).tag(selection.wrappedValue)
-            }
-        }
-        .labelsHidden()
-        .fixedSize()
-    }
-
-    private var numericInput: some View {
-        HStack(spacing: RX.Space.s1) {
-            TextField(widget?.placeholder ?? (setting.defaultValue.values.first ?? ConfigLayout.tr("option.default", default: "Default")), text: value)
-                .multilineTextAlignment(.trailing)
-                .textFieldStyle(.rx)
-                .frame(width: 96)
-            Stepper(setting.name, onIncrement: { step(1) }, onDecrement: { step(-1) })
-                .labelsHidden()
-                .help(rangeHelp)
-        }
-    }
-
-    private var rangeHelp: String {
-        switch (widget?.min, widget?.max) {
-        case let (min?, max?): String(format: ConfigLayout.tr("range.from_to", default: "From %@ to %@"), min.formatted(), max.formatted())
-        case let (min?, nil): String(format: ConfigLayout.tr("range.at_least", default: "At least %@"), min.formatted())
-        case let (nil, max?): String(format: ConfigLayout.tr("range.at_most", default: "At most %@"), max.formatted())
-        default: ConfigLayout.tr("range.adjust", default: "Adjust")
-        }
-    }
-
-    private func step(_ sign: Double) {
-        let next = min(widget?.max ?? .greatestFiniteMagnitude, max(widget?.min ?? -.greatestFiniteMagnitude,
-                                                                    (Double(effective) ?? 0) + sign * (widget?.step ?? 1)))
-        value.wrappedValue = String(format: "%g", next)
-    }
-
-    private var colorInput: some View {
-        HStack(spacing: RX.Space.s2) {
-            Text(model.document.overrides[setting.key] != nil ? ConfigLayout.tr("option.custom", default: "Custom") : model.document.effectiveTheme(dark: scheme == .dark) != nil ? ConfigLayout.tr("option.theme", default: "Theme") : ConfigLayout.tr("option.default", default: "Default"))
-                .font(.rxHelp)
-                .foregroundStyle(.rxInkSecondary)
-                .fixedSize()
-            ColorPicker(setting.name, selection: Binding(get: { Color(configHex: model.document.effectiveColor(setting.key, dark: scheme == .dark)) }, set: { value.wrappedValue = $0.configHex }), supportsOpacity: false)
-                .labelsHidden()
-                .frame(width: 44)
-            TextField("#RRGGBB", text: Binding(get: {
-                widget?.type == "color" ? model.document.effectiveColor(setting.key, dark: scheme == .dark) : value.wrappedValue
-            }, set: { value.wrappedValue = $0 }))
-                .textFieldStyle(.rxMono)
-                .frame(width: 96)
-        }
-    }
-
-    private func featureValue(_ feature: ConfigFeature) -> Bool {
-        let raw = value.wrappedValue
-        if raw == "true" || raw == "false" { return raw == "true" }
-        var result = feature.defaultValue
-        for token in raw.components(separatedBy: ",").map({ $0.trimmingCharacters(in: .whitespaces) }) {
-            if token == feature.id { result = true }; if token == "no-" + feature.id { result = false }
-        }
-        return result
-    }
-}
+#endif
 
 extension Color {
     /// The basic CSS color names Ghostty also accepts in a configuration.
@@ -373,134 +129,583 @@ extension Color {
     }
 }
 
-struct ConfigUnitInput: View {
-    @Binding var value: String
-    let units: [String]
-    private var unit: String { units.first(where: { value.hasSuffix($0) }) ?? units[0] }
-    private var number: String { units.first(where: { value.hasSuffix($0) }).map { String(value.dropLast($0.count)) } ?? value }
-    var body: some View {
-        HStack(spacing: RX.Space.s2) {
-            TextField(ConfigLayout.tr("option.default", default: "Default"), text: Binding(get: { number }, set: { value = $0.isEmpty ? "" : $0 + (unit == "px" ? "" : unit) }))
-                .multilineTextAlignment(.trailing)
-                .textFieldStyle(.rx)
-                .frame(width: 96)
-            Picker(ConfigLayout.tr("field.unit", default: "Unit"), selection: Binding(get: { unit }, set: { value = number.isEmpty ? "" : number + ($0 == "px" ? "" : $0) })) {
-                ForEach(units, id: \.self) { Text($0).tag($0) }
-            }.labelsHidden().fixedSize()
+#if os(macOS)
+    @MainActor
+    final class ConfigUnitInputNSView: NSView, NSTextFieldDelegate {
+        var onChange: ((String) -> Void)?
+        private let units: [String]
+        private let field = NSTextField(string: "")
+        private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+
+        init(units: [String]) {
+            self.units = units
+            super.init(frame: .zero)
+            field.placeholderString = ConfigLayout.tr("option.default", default: "Default")
+            field.alignment = .right
+            field.font = RXNativeFont.body
+            field.delegate = self
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.widthAnchor.constraint(equalToConstant: 96).isActive = true
+
+            popup.addItems(withTitles: units)
+            popup.target = self
+            popup.action = #selector(unitChanged)
+
+            let row = NSStackView(views: [field, popup])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = RX.Space.s2
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                row.topAnchor.constraint(equalTo: topAnchor),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func configure(value: String) {
+            let matched = units.first(where: { value.hasSuffix($0) })
+            let unit = matched ?? units[0]
+            let number = matched.map { String(value.dropLast($0.count)) } ?? value
+            if field.currentEditor() == nil, field.stringValue != number { field.stringValue = number }
+            popup.selectItem(withTitle: unit)
+        }
+
+        private func emit() {
+            let num = field.stringValue
+            let unit = popup.titleOfSelectedItem ?? units[0]
+            onChange?(num.isEmpty ? "" : num + (unit == "px" ? "" : unit))
+        }
+
+        func controlTextDidChange(_: Notification) { emit() }
+        @objc private func unitChanged() { emit() }
+    }
+
+    @MainActor
+    final class ConfigPairInputNSView: NSView, NSTextFieldDelegate {
+        var onChange: ((String) -> Void)?
+        private let scroll: Bool
+        private let labels: [String]
+        private let scrollDefaults: [String]
+        private var linked = false
+        private let firstField = NSTextField(string: "")
+        private let secondField = NSTextField(string: "")
+        private let linkButton = NSButton()
+
+        init(scroll: Bool, labels: [String], scrollDefaults: [String]) {
+            self.scroll = scroll
+            self.labels = labels
+            self.scrollDefaults = scrollDefaults
+            super.init(frame: .zero)
+            let names = scroll
+                ? [ConfigLayout.tr("pair.trackpad", default: "Trackpad"), ConfigLayout.tr("pair.wheel", default: "Wheel")]
+                : labels.map { ConfigLayout.tr("pair.\($0.lowercased())", default: $0) }
+
+            let l1 = NSTextField(labelWithString: names[0])
+            l1.font = RXNativeFont.help
+            l1.textColor = RXNativeColor.inkSecondary
+            let l2 = NSTextField(labelWithString: names[1])
+            l2.font = RXNativeFont.help
+            l2.textColor = RXNativeColor.inkSecondary
+
+            for f in [firstField, secondField] {
+                f.alignment = .right
+                f.font = RXNativeFont.body
+                f.delegate = self
+                f.translatesAutoresizingMaskIntoConstraints = false
+                f.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            }
+            firstField.placeholderString = names[0]
+            secondField.placeholderString = names[1]
+
+            linkButton.isBordered = false
+            linkButton.bezelStyle = .inline
+            linkButton.contentTintColor = RXNativeColor.inkSecondary
+            linkButton.target = self
+            linkButton.action = #selector(toggleLink)
+            linkButton.isHidden = scroll
+
+            let row = NSStackView(views: [l1, firstField, linkButton, l2, secondField])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = RX.Space.s2
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                row.topAnchor.constraint(equalTo: topAnchor),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func configure(value: String) {
+            let parsed = ConfigPairCodec.parse(value, scroll: scroll, fallback: scrollDefaults)
+            linked = parsed.linked
+            if firstField.currentEditor() == nil, firstField.stringValue != parsed.values[0] { firstField.stringValue = parsed.values[0] }
+            if secondField.currentEditor() == nil, secondField.stringValue != parsed.values[1] { secondField.stringValue = parsed.values[1] }
+            let iconName = linked ? "link" : "link.badge.plus"
+            let img = RXIcon.appKitImage(iconName) ?? NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
+            img?.isTemplate = true
+            linkButton.image = img
+        }
+
+        private func emit(_ a: String, _ b: String, _ linked: Bool) {
+            onChange?(linked ? a : scroll ? "precision:\(a),discrete:\(b)" : "\(a),\(b)")
+        }
+
+        @objc private func toggleLink() {
+            linked.toggle()
+            emit(firstField.stringValue, secondField.stringValue, linked)
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            if let f = obj.object as? NSTextField, f === firstField {
+                emit(firstField.stringValue, linked ? firstField.stringValue : secondField.stringValue, linked)
+            } else {
+                emit(linked ? secondField.stringValue : firstField.stringValue, secondField.stringValue, linked)
+            }
         }
     }
-}
 
-struct ConfigPairInput: View {
-    @Binding var value: String
-    let scroll: Bool
-    let labels: [String]
-    /// The catalog's own scroll multipliers, so an upstream default change follows through.
-    var scrollDefaults: [String] = ["1", "3"]
-    private var parts: [String] { ConfigPairCodec.parse(value, scroll: scroll, fallback: scrollDefaults).values }
-    private var linked: Bool { ConfigPairCodec.parse(value, scroll: scroll, fallback: scrollDefaults).linked }
-    private var names: [String] { scroll ? [ConfigLayout.tr("pair.trackpad", default: "Trackpad"), ConfigLayout.tr("pair.wheel", default: "Wheel")] : labels }
+    @MainActor
+    final class ConfigRepeatableEditorNSView: NSView {
+        private let model: ConfigEditorModel
+        private let key: String
+        private let placeholder: String
+        private let stack = NSStackView()
+        private var lastSig = ""
 
-    var body: some View {
-        // Side by side when there is room; in a narrow window each caption
-        // goes above its field instead of being squeezed a letter per line.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: RX.Space.s2) {
-                caption(names[0])
-                firstField
-                linkButton
-                caption(names[1])
-                secondField
-            }
-            HStack(alignment: .bottom, spacing: RX.Space.s2) {
-                VStack(alignment: .leading, spacing: 3) { caption(names[0]); firstField }
-                linkButton
-                VStack(alignment: .leading, spacing: 3) { caption(names[1]); secondField }
+        init(model: ConfigEditorModel, key: String, placeholder: String) {
+            self.model = model
+            self.key = key
+            self.placeholder = placeholder
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.cornerRadius = RX.Radius.md
+            layer?.cornerCurve = .continuous
+            layer?.borderWidth = 0.75
+            layer?.masksToBounds = true
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 0
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+                stack.topAnchor.constraint(equalTo: topAnchor),
+                stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+            updateColors()
+            rebuild(force: true)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateColors()
+        }
+
+        private func updateColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = RXNativeColor.surface.cgColor
+                layer?.borderColor = RXNativeColor.hairline.cgColor
             }
         }
-    }
 
-    private var firstField: some View {
-        TextField(names[0], text: Binding(get: { parts[0] }, set: { write($0, linked ? $0 : parts[1], linked) }))
-            .multilineTextAlignment(.trailing)
-            .textFieldStyle(.rx)
-            .frame(width: 56)
-    }
+        func configure(revision _: Int) { rebuild(force: false) }
 
-    private var secondField: some View {
-        TextField(names[1], text: Binding(get: { parts[1] }, set: { write(linked ? $0 : parts[0], $0, linked) }))
-            .multilineTextAlignment(.trailing)
-            .textFieldStyle(.rx)
-            .frame(width: 56)
-    }
+        private func rebuild(force: Bool) {
+            let values = model.document.values(key)
+            let sig = values.joined(separator: "\u{1F}")
+            guard force || sig != lastSig else { return }
+            lastSig = sig
 
-    @ViewBuilder private var linkButton: some View {
-        if !scroll {
-            RXIconButton(linked ? String(format: ConfigLayout.tr("action.unlink_pair", default: "Unlink: set %@ and %@ separately"), names[0], names[1]) : ConfigLayout.tr("action.link_pair", default: "Link: use one value for both"),
-                         systemImage: linked ? "link" : "link.badge.plus", kind: .plain)
-            {
-                write(parts[0], parts[1], !linked)
-            }
-        }
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text)
-            .font(.rxHelp)
-            .foregroundStyle(.rxInkSecondary)
-            .lineLimit(1)
-            .fixedSize()
-    }
-
-    private func write(_ a: String, _ b: String, _ linked: Bool) { value = linked ? a : scroll ? "precision:\(a),discrete:\(b)" : "\(a),\(b)" }
-}
-
-struct ConfigRepeatableEditor: View {
-    let model: ConfigEditorModel
-    /// Its row says when to draw again (see `ConfigEditorModel.Scope`).
-    @Environment(\.configRevision) private var revision
-    let key: String
-    var placeholder = ConfigLayout.tr("field.value", default: "Value")
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(model.document.values(key).enumerated()), id: \.offset) { index, _ in
-                HStack(spacing: RX.Space.s1) {
-                    TextField(placeholder, text: Binding(get: { let a = model.document.values(key); return a.indices.contains(index) ? a[index] : "" }, set: { text in
-                        model.edit { var a = $0.values(key); guard a.indices.contains(index) else { return }; a[index] = text; $0.set(key, a) }
-                    }))
-                    .textFieldStyle(.plain)
-                    .font(.rxCode)
-                    RXIconButton(ConfigLayout.tr("action.move_up", default: "Move Up"), systemImage: "arrow.up", kind: .plain, size: .small) {
-                        model.edit { var a = $0.values(key); a.swapAt(index, index - 1); $0.set(key, a) }
-                    }
-                    .disabled(index == 0)
-                    RXIconButton(ConfigLayout.tr("action.remove", default: "Remove"), systemImage: "minus.circle", kind: .plain, size: .small) {
-                        model.edit { var a = $0.values(key); a.remove(at: index); $0.set(key, a) }
+            for sub in stack.arrangedSubviews { stack.removeArrangedSubview(sub); sub.removeFromSuperview() }
+            for (index, val) in values.enumerated() {
+                let tf = RepeatableLineField(text: val, placeholder: placeholder) { [weak self] text in
+                    guard let self else { return }
+                    self.model.edit {
+                        var a = $0.values(self.key)
+                        guard a.indices.contains(index) else { return }
+                        a[index] = text
+                        $0.set(self.key, a)
                     }
                 }
-                .padding(.horizontal, RX.Space.s2)
-                .frame(height: RX.controlHeight)
-                Hairline()
+                let up = makeIconButton("arrow.up", tooltip: ConfigLayout.tr("action.move_up", default: "Move Up"), enabled: index > 0) { [weak self] in
+                    guard let self else { return }
+                    self.model.edit { var a = $0.values(self.key); a.swapAt(index, index - 1); $0.set(self.key, a) }
+                    self.rebuild(force: true)
+                }
+                let rm = makeIconButton("minus.circle", tooltip: ConfigLayout.tr("action.remove", default: "Remove"), enabled: true) { [weak self] in
+                    guard let self else { return }
+                    self.model.edit { var a = $0.values(self.key); a.remove(at: index); $0.set(self.key, a) }
+                    self.rebuild(force: true)
+                }
+                let row = NSStackView(views: [tf, up, rm])
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = RX.Space.s1
+                let wrap = NSView()
+                wrap.translatesAutoresizingMaskIntoConstraints = false
+                wrap.heightAnchor.constraint(equalToConstant: RX.controlHeight).isActive = true
+                row.translatesAutoresizingMaskIntoConstraints = false
+                wrap.addSubview(row)
+                NSLayoutConstraint.activate([
+                    row.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: RX.Space.s2),
+                    row.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -RX.Space.s2),
+                    row.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+                ])
+                stack.addArrangedSubview(wrap)
+                wrap.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+                let sep = RXNativeHairlineView()
+                stack.addArrangedSubview(sep)
+                sep.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
-            Button {
-                model.edit { $0.set(key, $0.values(key) + [""]) }
-            } label: {
-                Label(ConfigLayout.tr("action.add_value", default: "Add Value"), rx: "plus")
-                    .font(.rxBody)
-                    .foregroundStyle(.rxInkSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, RX.Space.s2)
-                    .frame(height: RX.controlHeight)
-                    .background(Color.rxSurfaceSunken)
-                    .contentShape(Rectangle())
+
+            let addBtn = CallbackButton(title: ConfigLayout.tr("action.add_value", default: "Add Value")) { [weak self] in
+                guard let self else { return }
+                self.model.edit { $0.set(self.key, $0.values(self.key) + [""]) }
+                self.rebuild(force: true)
             }
-            .buttonStyle(.plain)
+            let plus = RXIcon.appKitImage("plus") ?? NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            plus?.isTemplate = true
+            addBtn.image = plus
+            addBtn.imagePosition = .imageLeading
+            addBtn.isBordered = false
+            addBtn.alignment = .left
+            addBtn.font = RXNativeFont.body
+            addBtn.contentTintColor = RXNativeColor.inkSecondary
+            let addWrap = NSView()
+            addWrap.wantsLayer = true
+            addWrap.layer?.backgroundColor = RXNativeColor.surfaceSunken.cgColor
+            addWrap.translatesAutoresizingMaskIntoConstraints = false
+            addWrap.heightAnchor.constraint(equalToConstant: RX.controlHeight).isActive = true
+            addBtn.translatesAutoresizingMaskIntoConstraints = false
+            addWrap.addSubview(addBtn)
+            NSLayoutConstraint.activate([
+                addBtn.leadingAnchor.constraint(equalTo: addWrap.leadingAnchor, constant: RX.Space.s2),
+                addBtn.trailingAnchor.constraint(equalTo: addWrap.trailingAnchor, constant: -RX.Space.s2),
+                addBtn.centerYAnchor.constraint(equalTo: addWrap.centerYAnchor),
+            ])
+            stack.addArrangedSubview(addWrap)
+            addWrap.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            invalidateIntrinsicContentSize()
         }
-        .frame(maxWidth: 420)
-        .clipShape(RoundedRectangle(cornerRadius: RX.Radius.md, style: .continuous))
-        .rxFieldBackground()
+
+        private func makeIconButton(_ symbol: String, tooltip: String, enabled: Bool, action: @escaping () -> Void) -> NSButton {
+            let btn = CallbackButton(title: "", action: action)
+            let img = RXIcon.appKitImage(symbol) ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            img?.isTemplate = true
+            btn.image = img
+            btn.isBordered = false
+            btn.bezelStyle = .inline
+            btn.isEnabled = enabled
+            btn.contentTintColor = RXNativeColor.inkSecondary
+            btn.toolTip = tooltip
+            btn.setAccessibilityLabel(tooltip)
+            return btn
+        }
     }
-}
+
+    @MainActor
+    private final class RepeatableLineField: NSTextField, NSTextFieldDelegate {
+        private let onText: (String) -> Void
+
+        init(text: String, placeholder: String, onText: @escaping (String) -> Void) {
+            self.onText = onText
+            super.init(frame: .zero)
+            stringValue = text
+            placeholderString = placeholder
+            isBordered = false
+            drawsBackground = false
+            focusRingType = .none
+            font = RXNativeFont.mono
+            delegate = self
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func controlTextDidChange(_: Notification) { onText(stringValue) }
+    }
+#else
+    @MainActor
+    final class ConfigUnitInputUIView: UIView {
+        var onChange: ((String) -> Void)?
+        private let units: [String]
+        private var currentUnit: String
+        private let field = UITextField()
+        private let unitButton = UIButton(type: .system)
+
+        init(units: [String]) {
+            self.units = units
+            currentUnit = units[0]
+            super.init(frame: .zero)
+            field.placeholder = ConfigLayout.tr("option.default", default: "Default")
+            field.textAlignment = .right
+            field.font = RXNativeFont.body
+            field.borderStyle = .roundedRect
+            field.keyboardType = .decimalPad
+            field.addTarget(self, action: #selector(changed), for: .editingChanged)
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.widthAnchor.constraint(equalToConstant: 96).isActive = true
+
+            var cfg = UIButton.Configuration.gray()
+            cfg.title = currentUnit
+            cfg.buttonSize = .small
+            unitButton.configuration = cfg
+            unitButton.showsMenuAsPrimaryAction = true
+            unitButton.menu = UIMenu(children: units.map { u in
+                UIAction(title: u) { [weak self] _ in
+                    self?.currentUnit = u
+                    var c = self?.unitButton.configuration ?? UIButton.Configuration.gray()
+                    c.title = u
+                    self?.unitButton.configuration = c
+                    self?.changed()
+                }
+            })
+
+            let row = UIStackView(arrangedSubviews: [field, unitButton])
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = RX.Space.s2
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                row.topAnchor.constraint(equalTo: topAnchor),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func configure(value: String) {
+            let matched = units.first(where: { value.hasSuffix($0) })
+            currentUnit = matched ?? units[0]
+            let num = matched.map { String(value.dropLast($0.count)) } ?? value
+            if !field.isFirstResponder, field.text != num { field.text = num }
+            var c = unitButton.configuration ?? UIButton.Configuration.gray()
+            c.title = currentUnit
+            unitButton.configuration = c
+        }
+
+        @objc private func changed() {
+            let num = field.text ?? ""
+            onChange?(num.isEmpty ? "" : num + (currentUnit == "px" ? "" : currentUnit))
+        }
+    }
+
+    @MainActor
+    final class ConfigPairInputUIView: UIView {
+        var onChange: ((String) -> Void)?
+        private let scroll: Bool
+        private let scrollDefaults: [String]
+        private var linked = false
+        private let firstField = UITextField()
+        private let secondField = UITextField()
+        private let linkButton = UIButton(type: .system)
+
+        init(scroll: Bool, labels: [String], scrollDefaults: [String]) {
+            self.scroll = scroll
+            self.scrollDefaults = scrollDefaults
+            super.init(frame: .zero)
+            let names = scroll
+                ? [ConfigLayout.tr("pair.trackpad", default: "Trackpad"), ConfigLayout.tr("pair.wheel", default: "Wheel")]
+                : labels.map { ConfigLayout.tr("pair.\($0.lowercased())", default: $0) }
+
+            for (f, name) in [(firstField, names[0]), (secondField, names[1])] {
+                f.placeholder = name
+                f.textAlignment = .right
+                f.font = RXNativeFont.body
+                f.borderStyle = .roundedRect
+                f.keyboardType = .decimalPad
+                f.translatesAutoresizingMaskIntoConstraints = false
+                f.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            }
+            firstField.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let a = self.firstField.text ?? ""
+                self.emit(a, self.linked ? a : (self.secondField.text ?? ""), self.linked)
+            }, for: .editingChanged)
+            secondField.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let b = self.secondField.text ?? ""
+                self.emit(self.linked ? b : (self.firstField.text ?? ""), b, self.linked)
+            }, for: .editingChanged)
+
+            linkButton.isHidden = scroll
+            linkButton.tintColor = RXNativeColor.inkSecondary
+            linkButton.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.linked.toggle()
+                self.emit(self.firstField.text ?? "", self.secondField.text ?? "", self.linked)
+            }, for: .touchUpInside)
+
+            func pairBox(_ caption: String, _ field: UITextField) -> UIStackView {
+                let lbl = UILabel()
+                lbl.text = caption
+                lbl.font = RXNativeFont.help
+                lbl.textColor = RXNativeColor.inkSecondary
+                let s = UIStackView(arrangedSubviews: [lbl, field])
+                s.axis = .vertical
+                s.spacing = 3
+                return s
+            }
+            let row = UIStackView(arrangedSubviews: [pairBox(names[0], firstField), linkButton, pairBox(names[1], secondField)])
+            row.axis = .horizontal
+            row.alignment = .bottom
+            row.spacing = RX.Space.s2
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor),
+                row.topAnchor.constraint(equalTo: topAnchor),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func configure(value: String) {
+            let parsed = ConfigPairCodec.parse(value, scroll: scroll, fallback: scrollDefaults)
+            linked = parsed.linked
+            if !firstField.isFirstResponder, firstField.text != parsed.values[0] { firstField.text = parsed.values[0] }
+            if !secondField.isFirstResponder, secondField.text != parsed.values[1] { secondField.text = parsed.values[1] }
+            linkButton.setImage(UIImage(systemName: linked ? "link" : "link.badge.plus"), for: .normal)
+        }
+
+        private func emit(_ a: String, _ b: String, _ linked: Bool) {
+            onChange?(linked ? a : scroll ? "precision:\(a),discrete:\(b)" : "\(a),\(b)")
+        }
+    }
+
+    @MainActor
+    final class ConfigRepeatableEditorUIView: UIView {
+        private let model: ConfigEditorModel
+        private let key: String
+        private let placeholder: String
+        private let stack = UIStackView()
+        private var lastSig = ""
+
+        init(model: ConfigEditorModel, key: String, placeholder: String) {
+            self.model = model
+            self.key = key
+            self.placeholder = placeholder
+            super.init(frame: .zero)
+            backgroundColor = RXNativeColor.surface
+            layer.cornerRadius = RX.Radius.md
+            layer.cornerCurve = .continuous
+            layer.borderWidth = 0.75
+            layer.borderColor = RXNativeColor.hairline.cgColor
+            clipsToBounds = true
+            stack.axis = .vertical
+            stack.spacing = 0
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+                stack.topAnchor.constraint(equalTo: topAnchor),
+                stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+            rebuild(force: true)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        func configure(revision _: Int) { rebuild(force: false) }
+
+        private func rebuild(force: Bool) {
+            let values = model.document.values(key)
+            let sig = values.joined(separator: "\u{1F}")
+            guard force || sig != lastSig else { return }
+            lastSig = sig
+
+            for sub in stack.arrangedSubviews { stack.removeArrangedSubview(sub); sub.removeFromSuperview() }
+            for (index, val) in values.enumerated() {
+                let tf = UITextField()
+                tf.text = val
+                tf.placeholder = placeholder
+                tf.font = RXNativeFont.mono
+                tf.autocapitalizationType = .none
+                tf.autocorrectionType = .no
+                tf.addAction(UIAction { [weak self, weak tf] _ in
+                    guard let self else { return }
+                    let text = tf?.text ?? ""
+                    self.model.edit {
+                        var a = $0.values(self.key)
+                        guard a.indices.contains(index) else { return }
+                        a[index] = text
+                        $0.set(self.key, a)
+                    }
+                }, for: .editingChanged)
+                let up = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "arrow.up")) { [weak self] _ in
+                    guard let self else { return }
+                    self.model.edit { var a = $0.values(self.key); a.swapAt(index, index - 1); $0.set(self.key, a) }
+                    self.rebuild(force: true)
+                })
+                up.isEnabled = index > 0
+                up.tintColor = RXNativeColor.inkSecondary
+                let rm = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "minus.circle")) { [weak self] _ in
+                    guard let self else { return }
+                    self.model.edit { var a = $0.values(self.key); a.remove(at: index); $0.set(self.key, a) }
+                    self.rebuild(force: true)
+                })
+                rm.tintColor = RXNativeColor.inkSecondary
+
+                let row = UIStackView(arrangedSubviews: [tf, up, rm])
+                row.axis = .horizontal
+                row.alignment = .center
+                row.spacing = RX.Space.s1
+                row.isLayoutMarginsRelativeArrangement = true
+                row.layoutMargins = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+                stack.addArrangedSubview(row)
+
+                let sep = UIView()
+                sep.backgroundColor = RXNativeColor.hairline
+                sep.translatesAutoresizingMaskIntoConstraints = false
+                sep.heightAnchor.constraint(equalToConstant: 1.0 / UIScreen.main.scale).isActive = true
+                stack.addArrangedSubview(sep)
+            }
+
+            var cfg = UIButton.Configuration.plain()
+            cfg.title = ConfigLayout.tr("action.add_value", default: "Add Value")
+            cfg.image = UIImage(systemName: "plus")
+            cfg.imagePadding = 6
+            cfg.baseForegroundColor = RXNativeColor.inkSecondary
+            let addBtn = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                self.model.edit { $0.set(self.key, $0.values(self.key) + [""]) }
+                self.rebuild(force: true)
+            })
+            addBtn.contentHorizontalAlignment = .leading
+            addBtn.backgroundColor = RXNativeColor.surfaceSunken
+            addBtn.translatesAutoresizingMaskIntoConstraints = false
+            addBtn.heightAnchor.constraint(equalToConstant: 38).isActive = true
+            stack.addArrangedSubview(addBtn)
+            invalidateIntrinsicContentSize()
+        }
+    }
+#endif
 
 enum ConfigPairCodec {
     static func parse(_ raw: String, scroll: Bool, fallback: [String] = ["1", "3"]) -> (values: [String], linked: Bool) {

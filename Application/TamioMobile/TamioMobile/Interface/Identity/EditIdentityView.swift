@@ -2,15 +2,16 @@
 //  EditIdentityView.swift
 //  TamioMobile
 //
-//  Pure credential editor aligned with the Mac app: SSH keys (generate Ed25519,
-//  import, paste, sealed private key display), legacy password identities, and
-//  read-only preservation for macOS SSH agent identities synced via iCloud.
+//  Pure UIKit credential editor aligned with the Mac app: SSH keys (generate
+//  Ed25519, import via `UIDocumentPickerViewController`, paste, sealed private
+//  key display), legacy password identities, and read-only preservation for
+//  macOS SSH agent identities synced via iCloud.
 //
 
-import SwiftUI
 import TamioDesign
 import TamioModule
 import UIKit
+import UniformTypeIdentifiers
 
 struct IdentityDraft: Equatable {
     enum Method: Hashable {
@@ -122,315 +123,59 @@ struct IdentityDraft: Equatable {
     }
 }
 
-struct EditIdentityView: View {
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var store = TamioStore.shared
+@MainActor
+final class EditIdentityTableController: UITableViewController, UITextViewDelegate, UIDocumentPickerDelegate {
+    private let store = TamioStore.shared
+    private var editID: UUID?
+    private let embedded: Bool
+    private let onSaved: ((RDIdentity.ID) -> Void)?
+    private let onClose: () -> Void
 
-    let inEditWith: UUID?
-    let onSaved: ((RDIdentity.ID) -> Void)?
-    let embedded: Bool
+    private var draft = IdentityDraft()
+    private var showsSecret = false
+    private let methodPicker = RXMailCategoryPickerView(compact: true, scrollEnabled: true, horizontalPadding: 12)
+    private lazy var methodPickerCell: UITableViewCell = makeMethodPickerCell()
+    private var savedPrivateKey = false
+    private var allowsPassword = false
+    private var allowsAgent = false
+    private var pickingPublicKey = false
 
-    init(requestIdentity: UUID? = nil, embedded: Bool = false, onSaved: ((RDIdentity.ID) -> Void)? = nil) {
-        inEditWith = requestIdentity
-        self.embedded = embedded
-        self.onSaved = onSaved
-    }
+    private weak var saveButton: UIBarButtonItem?
 
-    @State private var initializedOnce = false
-    @State private var draft = IdentityDraft()
-    @State private var showsSecret = false
-    @State private var savedPrivateKey = false
-    @State private var allowsPassword = false
-    @State private var allowsAgent = false
-
-    private var isNew: Bool { inEditWith == nil }
-
-    private var original: RDIdentity? {
-        inEditWith.map { store.identityGroup[$0] }
-    }
-
+    private var isNew: Bool { editID == nil }
+    private var original: RDIdentity? { editID.map { store.identityGroup[$0] } }
     private var existingGroups: [String] {
         Set(store.identityGroup.shared.map(\.group)).filter { !$0.isEmpty }.sorted()
     }
-
     private var usedBy: [String] {
-        guard let inEditWith else { return [] }
-        return store.machineGroup.machines
-            .filter { $0.associatedIdentity == inEditWith.uuidString }
-            .map(\.name)
+        guard let editID else { return [] }
+        return store.machineGroup.machines.filter { $0.associatedIdentity == editID.uuidString }.map(\.name)
     }
-
     private var algorithm: String? {
         RDIdentity.keyAlgorithm(publicKey: draft.publicKey, privateKey: draft.privateKey)
     }
 
-    var body: some View {
-        List {
-            if !usedBy.isEmpty {
-                Section {
-                    let names = usedBy.prefix(4).joined(separator: ", ")
-                    let more = usedBy.count > 4 ? " " + String(localized: "and \(usedBy.count - 4) more") : ""
-                    HelpText(String(localized: "Used by \(names)\(more)"))
-                }
-            }
-
-            Section {
-                TextField(draft.method == .password ? String(localized: "Office password") : String(localized: "Deploy key"), text: $draft.name)
-                    .disableAutocorrection(true)
-                HStack(spacing: RX.Space.s2) {
-                    TextField("Group (optional)", text: $draft.group)
-                        .textInputAutocapitalization(.never)
-                    if !existingGroups.isEmpty {
-                        Menu {
-                            ForEach(existingGroups, id: \.self) { item in
-                                Button(item) { draft.group = item }
-                            }
-                        } label: {
-                            Image(rx: "chevron.down")
-                                .foregroundStyle(.rxInkSecondary)
-                        }
-                    }
-                }
-                TextField("Comment (optional)", text: $draft.comment)
-            } header: {
-                RXSectionHeader("General")
-            }
-
-            if allowsPassword || allowsAgent {
-                Section {
-                    Picker("Authentication", selection: $draft.method) {
-                        Text("SSH key").tag(IdentityDraft.Method.key)
-                        if allowsAgent {
-                            Text("SSH agent").tag(IdentityDraft.Method.agent)
-                        }
-                        if allowsPassword {
-                            Text("Password").tag(IdentityDraft.Method.password)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                } header: {
-                    RXSectionHeader("Authentication")
-                }
-            }
-
-            switch draft.method {
-            case .agent:
-                agentSection
-            case .password:
-                passwordSection
-            case .key:
-                keySections
-            }
-
-            if let problem = draft.problem, !(draft.method == .key && draft.trimmedPrivateKey.isEmpty) {
-                Section {
-                    HelpText(problem, isError: true)
-                }
-            }
-
-            if let id = inEditWith {
-                Section {
-                    Button(role: .destructive) {
-                        IdentityActions.delete(id)
-                        if !embedded { dismiss() }
-                    } label: {
-                        Label("Delete Identity", rx: "trash")
-                            .foregroundStyle(.rxDanger)
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle(isNew ? String(localized: "New SSH Key") : (draft.name.isEmpty ? String(localized: "Edit Identity") : draft.name))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !embedded {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(isNew ? String(localized: "Add Key") : String(localized: "Save")) {
-                    save()
-                }
-                .bold()
-                .disabled(!draft.isValid || (!isNew && original.map { !draft.differs(from: $0) } == true))
-            }
-        }
-        .onAppear { loadIfNeeded() }
-        .onChange(of: inEditWith) { _, _ in
-            initializedOnce = false
-            loadIfNeeded()
-        }
+    init(editID: UUID?, embedded: Bool, onSaved: ((RDIdentity.ID) -> Void)?, onClose: @escaping () -> Void) {
+        self.editID = editID
+        self.embedded = embedded
+        self.onSaved = onSaved
+        self.onClose = onClose
+        super.init(style: .insetGrouped)
+        loadDraft()
     }
 
-    // MARK: - Sections
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
 
-    private var agentSection: some View {
-        Section {
-            HelpText("This identity uses an SSH agent on macOS. iOS cannot connect to external SSH agents; its configuration is kept intact so Mac sync continues working.")
-            if !draft.agentSocket.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    CapsLabel("Socket")
-                    Text(draft.agentSocket)
-                        .font(.rxCode)
-                        .foregroundStyle(.rxInkSecondary)
-                }
-            }
-            if !draft.publicKey.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    CapsLabel("Public Key")
-                    Text(draft.publicKey)
-                        .font(.rxCode)
-                        .foregroundStyle(.rxInkSecondary)
-                }
-                Button {
-                    UIBridge.sendPasteboard(str: draft.publicKey)
-                } label: {
-                    Label("Copy Public Key", rx: "doc.on.clipboard")
-                }
-            }
-        } header: {
-            RXSectionHeader("SSH Agent")
-        }
+    func updateEditID(_ next: UUID?) {
+        guard next != editID else { return }
+        editID = next
+        loadDraft()
+        tableView.reloadData()
+        syncNav()
     }
 
-    private var passwordSection: some View {
-        Section {
-            secretFieldRow(placeholder: "Password", text: $draft.password, protectWithBiometrics: !isNew)
-        } header: {
-            RXSectionHeader("Password")
-        }
-    }
-
-    @ViewBuilder private var keySections: some View {
-        Section {
-            if !draft.privateKey.isEmpty, savedPrivateKey {
-                // Once stored, a private key is never displayed again: only replaced.
-                HStack(spacing: RX.Space.s2) {
-                    Image(rx: "lock.fill")
-                        .foregroundStyle(.rxInkSecondary)
-                    Text("••••••")
-                        .font(.rxCode)
-                        .foregroundStyle(.rxInkSecondary)
-                    Text(algorithm.map(Self.algorithmTitle) ?? String(localized: "Private key"))
-                        .font(.rxBody)
-                        .foregroundStyle(.rxInk)
-                    Spacer()
-                    Button("Replace…") { replacePrivateKey() }
-                        .buttonStyle(.rx(size: .small))
-                }
-            } else {
-                TextEditor(text: $draft.privateKey)
-                    .font(.rxCode)
-                    .frame(minHeight: 110)
-                    .disableAutocorrection(true)
-                    .textInputAutocapitalization(.never)
-                Button {
-                    generateEd25519()
-                } label: {
-                    Label("Generate Ed25519 Key", rx: "key")
-                }
-                FilePicker(types: [.item], allowMultiple: false) { urls in
-                    guard let url = urls.first else { return }
-                    loadPrivateKey(url: url)
-                } label: {
-                    Label("Import from File…", rx: "square.and.arrow.down")
-                }
-                Button {
-                    loadPrivateKey(str: UIPasteboard.general.string)
-                } label: {
-                    Label("Paste from Clipboard", rx: "doc.on.clipboard")
-                }
-                if !draft.privateKey.isEmpty {
-                    Button(role: .destructive) {
-                        draft.privateKey = ""
-                    } label: {
-                        Label("Clear Private Key", rx: "trash")
-                    }
-                }
-            }
-        } header: {
-            RXSectionHeader("Private Key")
-        } footer: {
-            if draft.privateKey.isEmpty {
-                Text("Ed25519, RSA and ECDSA keys work, in OpenSSH or PEM format.")
-            } else if savedPrivateKey {
-                Text("Private keys are sealed once saved and cannot be viewed again.")
-            }
-        }
-
-        Section {
-            TextEditor(text: $draft.publicKey)
-                .font(.rxCode)
-                .frame(minHeight: 68)
-                .disableAutocorrection(true)
-                .textInputAutocapitalization(.never)
-            if !draft.publicKey.isEmpty {
-                Button {
-                    UIBridge.sendPasteboard(str: draft.publicKey)
-                } label: {
-                    Label("Copy Public Key", rx: "doc.on.clipboard")
-                }
-            }
-            FilePicker(types: [.item], allowMultiple: false) { urls in
-                guard let url = urls.first else { return }
-                loadPublicKey(url: url)
-            } label: {
-                Label("Import from File…", rx: "square.and.arrow.down")
-            }
-            Button {
-                loadPublicKey(str: UIPasteboard.general.string)
-            } label: {
-                Label("Paste from Clipboard", rx: "doc.on.clipboard")
-            }
-        } header: {
-            RXSectionHeader("Public Key")
-        } footer: {
-            Text("Goes in the server's ~/.ssh/authorized_keys. Optional for signing in.")
-        }
-
-        Section {
-            secretFieldRow(placeholder: "Passphrase (optional)", text: $draft.password, protectWithBiometrics: !isNew && !draft.password.isEmpty)
-        } header: {
-            RXSectionHeader("Passphrase")
-        }
-    }
-
-    private func secretFieldRow(placeholder: LocalizedStringKey, text: Binding<String>, protectWithBiometrics: Bool) -> some View {
-        HStack(spacing: RX.Space.s2) {
-            Group {
-                if showsSecret {
-                    TextField(placeholder, text: text)
-                } else {
-                    SecureField(placeholder, text: text)
-                }
-            }
-            .textInputAutocapitalization(.never)
-            .disableAutocorrection(true)
-            Button {
-                if showsSecret {
-                    showsSecret = false
-                } else if protectWithBiometrics {
-                    TamioUtil.deviceOwnershipAuthenticate { success in
-                        if success { showsSecret = true }
-                    }
-                } else {
-                    showsSecret = true
-                }
-            } label: {
-                Image(rx: showsSecret ? "eye.slash" : "eye")
-                    .foregroundStyle(.rxInkSecondary)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    // MARK: - Actions
-
-    private func loadIfNeeded() {
-        guard !initializedOnce else { return }
-        initializedOnce = true
+    private func loadDraft() {
         if let original {
             draft = IdentityDraft(original)
             savedPrivateKey = !original.privateKey.isEmpty
@@ -445,6 +190,493 @@ struct EditIdentityView: View {
         showsSecret = false
     }
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.applySoftTopEdgeEffect()
+        tableView.backgroundColor = RXNativeColor.window
+        tableView.keyboardDismissMode = .onDrag
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 48
+        syncNav()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        syncNav()
+    }
+
+    private func syncNav() {
+        title = isNew ? String(localized: "New SSH Key") : (draft.name.isEmpty ? String(localized: "Edit Identity") : draft.name)
+        if !embedded {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(title: String(localized: "Cancel"), style: .plain, target: self, action: #selector(handleCancel))
+        }
+        let save = UIBarButtonItem(title: isNew ? String(localized: "Add Key") : String(localized: "Save"), style: .done, target: self, action: #selector(handleSave))
+        save.isEnabled = canSave()
+        saveButton = save
+        navigationItem.rightBarButtonItem = save
+    }
+
+    private func canSave() -> Bool {
+        draft.isValid && (isNew || original.map { draft.differs(from: $0) } == true)
+    }
+
+    private enum SectionKind {
+        case usedBy, general, method, agent, password, privateKey, publicKey, passphrase, problem, delete
+    }
+
+    private var sections: [SectionKind] {
+        var list: [SectionKind] = []
+        if !usedBy.isEmpty { list.append(.usedBy) }
+        list.append(.general)
+        if allowsPassword || allowsAgent { list.append(.method) }
+        switch draft.method {
+        case .agent: list.append(.agent)
+        case .password: list.append(.password)
+        case .key: list.append(contentsOf: [.privateKey, .publicKey, .passphrase])
+        }
+        if draft.problem != nil, !(draft.method == .key && draft.trimmedPrivateKey.isEmpty) {
+            list.append(.problem)
+        }
+        if editID != nil { list.append(.delete) }
+        return list
+    }
+
+    override func numberOfSections(in _: UITableView) -> Int { sections.count }
+
+    override func tableView(_: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch sections[section] {
+        case .general: String(localized: "General")
+        case .method: String(localized: "Authentication")
+        case .agent: String(localized: "SSH Agent")
+        case .password: String(localized: "Password")
+        case .privateKey: String(localized: "Private Key")
+        case .publicKey: String(localized: "Public Key")
+        case .passphrase: String(localized: "Passphrase")
+        default: nil
+        }
+    }
+
+    override func tableView(_: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch sections[section] {
+        case .privateKey:
+            if draft.privateKey.isEmpty { return String(localized: "Ed25519, RSA and ECDSA keys work, in OpenSSH or PEM format.") }
+            if savedPrivateKey { return String(localized: "Private keys are sealed once saved and cannot be viewed again.") }
+            return nil
+        case .publicKey:
+            return String(localized: "Goes in the server's ~/.ssh/authorized_keys. Optional for signing in.")
+        default:
+            return nil
+        }
+    }
+
+    override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch sections[section] {
+        case .usedBy, .method, .password, .passphrase, .problem, .delete: 1
+        case .general: 3
+        case .agent: 1 + (draft.agentSocket.isEmpty ? 0 : 1) + (draft.publicKey.isEmpty ? 0 : 2)
+        case .privateKey: (!draft.privateKey.isEmpty && savedPrivateKey) ? 1 : (draft.privateKey.isEmpty ? 4 : 5)
+        case .publicKey: draft.publicKey.isEmpty ? 3 : 4
+        }
+    }
+
+    override func tableView(_: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let kind = sections[indexPath.section]
+        switch kind {
+        case .usedBy:
+            let names = usedBy.prefix(4).joined(separator: ", ")
+            let more = usedBy.count > 4 ? " " + String(localized: "and \(usedBy.count - 4) more") : ""
+            return makeTextCell(String(localized: "Used by \(names)\(more)"), color: RXNativeColor.inkSecondary, font: RXNativeFont.help)
+        case .general:
+            switch indexPath.row {
+            case 0:
+                return makeFieldCell(placeholder: draft.method == .password ? String(localized: "Office password") : String(localized: "Deploy key"), text: draft.name, tag: 0)
+            case 1:
+                return makeGroupCell()
+            default:
+                return makeFieldCell(placeholder: String(localized: "Comment (optional)"), text: draft.comment, tag: 2)
+            }
+        case .method:
+            updateMethodPicker(animated: false)
+            return methodPickerCell
+        case .agent:
+            if indexPath.row == 0 {
+                return makeTextCell(String(localized: "This identity uses an SSH agent on macOS. iOS cannot connect to external SSH agents; its configuration is kept intact so Mac sync continues working."), color: RXNativeColor.inkSecondary, font: RXNativeFont.help)
+            }
+            if !draft.agentSocket.isEmpty, indexPath.row == 1 {
+                return makeTextCell(draft.agentSocket, color: RXNativeColor.inkSecondary, font: UIFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+            }
+            let pubRow = draft.agentSocket.isEmpty ? 1 : 2
+            if indexPath.row == pubRow {
+                return makeTextCell(draft.publicKey, color: RXNativeColor.inkSecondary, font: UIFont.monospacedSystemFont(ofSize: 11, weight: .regular))
+            }
+            return makeActionCell(title: String(localized: "Copy Public Key"), symbol: "doc.on.clipboard", tint: RXNativeColor.accent)
+        case .password:
+            return makeSecretCell(placeholder: String(localized: "Password"), value: draft.password, protectWithBiometrics: !isNew)
+        case .passphrase:
+            return makeSecretCell(placeholder: String(localized: "Passphrase (optional)"), value: draft.password, protectWithBiometrics: !isNew && !draft.password.isEmpty)
+        case .privateKey:
+            if !draft.privateKey.isEmpty, savedPrivateKey {
+                return makeSealedKeyCell()
+            }
+            switch indexPath.row {
+            case 0: return makeKeyEditorCell(text: draft.privateKey, tag: 10, minHeight: 110)
+            case 1: return makeActionCell(title: String(localized: "Generate Ed25519 Key"), symbol: "key", tint: RXNativeColor.accent)
+            case 2: return makeActionCell(title: String(localized: "Import from File…"), symbol: "square.and.arrow.down", tint: RXNativeColor.accent)
+            case 3: return makeActionCell(title: String(localized: "Paste from Clipboard"), symbol: "doc.on.clipboard", tint: RXNativeColor.accent)
+            default: return makeActionCell(title: String(localized: "Clear Private Key"), symbol: "trash", tint: RXNativeColor.danger)
+            }
+        case .publicKey:
+            let hasPub = !draft.publicKey.isEmpty
+            switch indexPath.row {
+            case 0: return makeKeyEditorCell(text: draft.publicKey, tag: 11, minHeight: 72)
+            case 1 where hasPub: return makeActionCell(title: String(localized: "Copy Public Key"), symbol: "doc.on.clipboard", tint: RXNativeColor.accent)
+            case (hasPub ? 2 : 1): return makeActionCell(title: String(localized: "Import from File…"), symbol: "square.and.arrow.down", tint: RXNativeColor.accent)
+            default: return makeActionCell(title: String(localized: "Paste from Clipboard"), symbol: "doc.on.clipboard", tint: RXNativeColor.accent)
+            }
+        case .problem:
+            return makeTextCell(draft.problem ?? "", color: RXNativeColor.danger, font: RXNativeFont.help)
+        case .delete:
+            return makeActionCell(title: String(localized: "Delete Identity"), symbol: "trash", tint: RXNativeColor.danger)
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let kind = sections[indexPath.section]
+        switch kind {
+        case .agent:
+            let copyRow = (draft.agentSocket.isEmpty ? 1 : 2) + 1
+            if indexPath.row == copyRow { UIBridge.sendPasteboard(str: draft.publicKey) }
+        case .privateKey:
+            if !draft.privateKey.isEmpty, savedPrivateKey { return }
+            switch indexPath.row {
+            case 1: generateEd25519()
+            case 2: pickKeyFile(publicKey: false)
+            case 3: loadPrivateKey(str: UIPasteboard.general.string)
+            case 4: draft.privateKey = ""; tableView.reloadData(); syncNav()
+            default: break
+            }
+        case .publicKey:
+            let hasPub = !draft.publicKey.isEmpty
+            if hasPub, indexPath.row == 1 {
+                UIBridge.sendPasteboard(str: draft.publicKey)
+            } else if indexPath.row == (hasPub ? 2 : 1) {
+                pickKeyFile(publicKey: true)
+            } else if indexPath.row == (hasPub ? 3 : 2) {
+                loadPublicKey(str: UIPasteboard.general.string)
+            }
+        case .delete:
+            if let editID {
+                IdentityActions.delete(editID)
+                if !embedded { onClose() }
+            }
+        default: break
+        }
+    }
+
+    // MARK: Cell Builders
+
+    private func makeTextCell(_ text: String, color: UIColor, font: UIFont) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        cell.textLabel?.text = text
+        cell.textLabel?.textColor = color
+        cell.textLabel?.font = font
+        cell.textLabel?.numberOfLines = 0
+        return cell
+    }
+
+    private func makeActionCell(title: String, symbol: String, tint: UIColor) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        var cfg = cell.defaultContentConfiguration()
+        cfg.image = UIImage(systemName: symbol)
+        cfg.imageProperties.preferredSymbolConfiguration = .init(pointSize: 16, weight: .medium)
+        cfg.imageProperties.maximumSize = CGSize(width: 22, height: 22)
+        cfg.imageProperties.tintColor = tint
+        cfg.text = title
+        cfg.textProperties.color = tint
+        cell.contentConfiguration = cfg
+        return cell
+    }
+
+    private func applyPlaceholder(_ text: String, to tf: UITextField) {
+        tf.attributedPlaceholder = NSAttributedString(
+            string: text,
+            attributes: [.foregroundColor: RXNativeColor.inkTertiary]
+        )
+    }
+
+    private func makeFieldCell(placeholder: String, text: String, tag: Int) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        let tf = UITextField()
+        applyPlaceholder(placeholder, to: tf)
+        tf.text = text
+        tf.tag = tag
+        tf.autocorrectionType = .no
+        tf.font = RXNativeFont.body
+        tf.textColor = RXNativeColor.ink
+        tf.addTarget(self, action: #selector(fieldChanged(_:)), for: .editingChanged)
+        tf.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(tf)
+        NSLayoutConstraint.activate([
+            tf.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            tf.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+            tf.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 11),
+            tf.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -11),
+        ])
+        return cell
+    }
+
+    private func makeGroupCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        let tf = UITextField()
+        applyPlaceholder(String(localized: "Group (optional)"), to: tf)
+        tf.text = draft.group
+        tf.tag = 1
+        tf.autocapitalizationType = .none
+        tf.font = RXNativeFont.body
+        tf.textColor = RXNativeColor.ink
+        tf.addTarget(self, action: #selector(fieldChanged(_:)), for: .editingChanged)
+        let row = UIStackView(arrangedSubviews: [tf])
+        row.axis = .horizontal
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        if !existingGroups.isEmpty {
+            let btn = UIButton(type: .system)
+            btn.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+            btn.tintColor = RXNativeColor.inkSecondary
+            btn.showsMenuAsPrimaryAction = true
+            btn.menu = UIMenu(children: existingGroups.map { g in
+                UIAction(title: g) { [weak self, weak tf] _ in
+                    self?.draft.group = g
+                    tf?.text = g
+                    self?.syncNav()
+                }
+            })
+            row.addArrangedSubview(btn)
+        }
+        cell.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 11),
+            row.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -11),
+        ])
+        return cell
+    }
+
+    private func makeSealedKeyCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        let lock = UIImageView(image: UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        lock.tintColor = RXNativeColor.inkSecondary
+        lock.contentMode = .scaleAspectFit
+        lock.setContentHuggingPriority(.required, for: .horizontal)
+        lock.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let dots = UILabel(); dots.text = "••••••"; dots.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular); dots.textColor = RXNativeColor.inkSecondary
+        let alg = UILabel(); alg.text = algorithm.map { $0 == "ed25519" ? "Ed25519" : $0.uppercased() } ?? String(localized: "Private key"); alg.font = RXNativeFont.body; alg.textColor = RXNativeColor.ink
+        var cfg = UIButton.Configuration.tinted(); cfg.title = String(localized: "Replace…"); cfg.buttonSize = .small
+        let btn = UIButton(configuration: cfg)
+        btn.addTarget(self, action: #selector(replacePrivateKey), for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [lock, dots, alg, UIView(), btn])
+        row.axis = .horizontal; row.alignment = .center; row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+            row.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+        ])
+        return cell
+    }
+
+    private func makeKeyEditorCell(text: String, tag: Int, minHeight: CGFloat) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        let tv = UITextView()
+        tv.text = text
+        tv.tag = tag
+        tv.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        tv.textColor = RXNativeColor.ink
+        tv.backgroundColor = .clear
+        tv.autocapitalizationType = .none
+        tv.autocorrectionType = .no
+        tv.delegate = self
+        tv.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(tv)
+        NSLayoutConstraint.activate([
+            tv.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 12),
+            tv.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -12),
+            tv.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 8),
+            tv.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -8),
+            tv.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight),
+        ])
+        return cell
+    }
+
+    private func makeSecretCell(placeholder: String, value: String, protectWithBiometrics: Bool) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        let tf = UITextField()
+        applyPlaceholder(placeholder, to: tf)
+        tf.text = value
+        tf.tag = 3
+        tf.isSecureTextEntry = !showsSecret
+        tf.autocapitalizationType = .none
+        tf.autocorrectionType = .no
+        tf.font = RXNativeFont.body
+        tf.textColor = RXNativeColor.ink
+        tf.addTarget(self, action: #selector(fieldChanged(_:)), for: .editingChanged)
+        let eye = UIButton(type: .system)
+        eye.setImage(UIImage(systemName: showsSecret ? "eye.slash" : "eye"), for: .normal)
+        eye.tintColor = RXNativeColor.inkSecondary
+        eye.tag = protectWithBiometrics ? 1 : 0
+        eye.addTarget(self, action: #selector(toggleSecret(_:)), for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [tf, eye])
+        row.axis = .horizontal; row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+        ])
+        return cell
+    }
+
+    // MARK: Actions
+
+    func textViewDidChange(_ textView: UITextView) {
+        if textView.tag == 10 { draft.privateKey = textView.text ?? "" }
+        if textView.tag == 11 { draft.publicKey = textView.text ?? "" }
+        syncNav()
+    }
+
+    @objc private func fieldChanged(_ sender: UITextField) {
+        switch sender.tag {
+        case 0: draft.name = sender.text ?? ""
+        case 1: draft.group = sender.text ?? ""
+        case 2: draft.comment = sender.text ?? ""
+        case 3: draft.password = sender.text ?? ""
+        default: break
+        }
+        syncNav()
+    }
+
+    private func makeMethodPickerCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = RXNativeColor.surface
+        cell.selectionStyle = .none
+        methodPicker.onSelect = { [weak self] id in
+            self?.methodSelected(id)
+        }
+        methodPicker.translatesAutoresizingMaskIntoConstraints = false
+        cell.contentView.addSubview(methodPicker)
+        NSLayoutConstraint.activate([
+            methodPicker.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor),
+            methodPicker.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor),
+            methodPicker.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 8),
+            methodPicker.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -8),
+            methodPicker.heightAnchor.constraint(equalToConstant: 40),
+        ])
+        updateMethodPicker(animated: false)
+        return cell
+    }
+
+    private func updateMethodPicker(animated: Bool) {
+        var items: [RXMailPickerItem] = [
+            RXMailPickerItem(
+                id: "key",
+                title: String(localized: "SSH key"),
+                systemImage: "key.horizontal.fill",
+                tint: .systemBlue,
+                showsTitleWhenUnselected: true
+            ),
+        ]
+        if allowsAgent {
+            items.append(RXMailPickerItem(
+                id: "agent",
+                title: String(localized: "SSH agent"),
+                systemImage: "person.badge.key.fill",
+                tint: .systemIndigo,
+                showsTitleWhenUnselected: true
+            ))
+        }
+        if allowsPassword {
+            items.append(RXMailPickerItem(
+                id: "password",
+                title: String(localized: "Password"),
+                systemImage: "key.fill",
+                tint: .systemOrange,
+                showsTitleWhenUnselected: true
+            ))
+        }
+        let selected: String = switch draft.method {
+        case .key: "key"
+        case .agent: allowsAgent ? "agent" : "key"
+        case .password: allowsPassword ? "password" : "key"
+        }
+        methodPicker.configure(items: items, selectedID: selected, animated: animated)
+    }
+
+    private func methodSelected(_ id: String) {
+        let next: IdentityDraft.Method = switch id {
+        case "agent" where allowsAgent: .agent
+        case "password" where allowsPassword: .password
+        default: .key
+        }
+        guard next != draft.method else { return }
+        let oldSections = sections
+        let oldMethodIdx = oldSections.firstIndex(of: .method)
+        draft.method = next
+        let newSections = sections
+        updateMethodPicker(animated: true)
+        if let methodIdx = oldMethodIdx, newSections.firstIndex(of: .method) == methodIdx {
+            tableView.performBatchUpdates {
+                if methodIdx + 1 < oldSections.count {
+                    tableView.deleteSections(IndexSet((methodIdx + 1) ..< oldSections.count), with: .fade)
+                }
+                if methodIdx + 1 < newSections.count {
+                    tableView.insertSections(IndexSet((methodIdx + 1) ..< newSections.count), with: .fade)
+                }
+            }
+            if let generalIdx = newSections.firstIndex(of: .general),
+               let cell = tableView.cellForRow(at: IndexPath(row: 0, section: generalIdx)),
+               let tf = cell.contentView.viewWithTag(0) as? UITextField
+            {
+                applyPlaceholder(draft.method == .password ? String(localized: "Office password") : String(localized: "Deploy key"), to: tf)
+            }
+        } else {
+            tableView.reloadData()
+        }
+        syncNav()
+    }
+
+    @objc private func toggleSecret(_ sender: UIButton) {
+        if showsSecret {
+            showsSecret = false
+            tableView.reloadData()
+        } else if sender.tag == 1 {
+            TamioUtil.deviceOwnershipAuthenticate { [weak self] ok in
+                if ok { self?.showsSecret = true; self?.tableView.reloadData() }
+            }
+        } else {
+            showsSecret = true
+            tableView.reloadData()
+        }
+    }
+
     private func generateEd25519() {
         let comment = draft.name.isEmpty ? "tamio" : draft.name.replacingOccurrences(of: " ", with: "-")
         let pair = SSHKeyGenerator.ed25519(comment: comment)
@@ -453,41 +685,41 @@ struct EditIdentityView: View {
         draft.password = ""
         savedPrivateKey = true
         if draft.name.isEmpty { draft.name = "Ed25519 key" }
+        tableView.reloadData()
+        syncNav()
     }
 
-    private func replacePrivateKey() {
+    @objc private func replacePrivateKey() {
         UIBridge.requiresConfirmation(
             message: String(localized: "Replace this private key?"),
             informative: String(localized: "The saved key is discarded when you save. Servers that trust it will not accept a new key until its public key is added."),
             confirmTitle: String(localized: "Replace"),
             destructive: true
-        ) { confirmed in
-            guard confirmed else { return }
-            draft.privateKey = ""
-            draft.publicKey = ""
-            draft.password = ""
-            savedPrivateKey = false
+        ) { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            self.draft.privateKey = ""
+            self.draft.publicKey = ""
+            self.draft.password = ""
+            self.savedPrivateKey = false
+            self.tableView.reloadData()
+            self.syncNav()
         }
     }
 
-    private func loadPrivateKey(url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let string = String(data: data, encoding: .utf8) else {
-            UIBridge.presentError(with: String(localized: "The file could not be read as text."))
-            return
-        }
-        loadPrivateKey(str: string)
+    private func pickKeyFile(publicKey: Bool) {
+        pickingPublicKey = publicKey
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = self
+        present(picker, animated: true)
     }
 
-    private func loadPublicKey(url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let string = String(data: data, encoding: .utf8) else {
+    func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first, let data = try? Data(contentsOf: url), let string = String(data: data, encoding: .utf8) else {
             UIBridge.presentError(with: String(localized: "The file could not be read as text."))
             return
         }
-        loadPublicKey(str: string)
+        if pickingPublicKey { loadPublicKey(str: string) } else { loadPrivateKey(str: string) }
     }
 
     private func loadPrivateKey(str: String?) {
@@ -498,16 +730,19 @@ struct EditIdentityView: View {
         if raw.contains("PRIVATE KEY") || PuTTYKeyConverter.isPuTTYKey(raw) {
             draft.privateKey = raw
             savedPrivateKey = false
+            tableView.reloadData()
+            syncNav()
         } else {
             UIBridge.requiresConfirmation(
                 message: String(localized: "This does not look like a private key. Load it anyway?"),
                 confirmTitle: String(localized: "Load"),
                 destructive: false
-            ) { confirmed in
-                if confirmed {
-                    draft.privateKey = raw
-                    savedPrivateKey = false
-                }
+            ) { [weak self] confirmed in
+                guard confirmed, let self else { return }
+                self.draft.privateKey = raw
+                self.savedPrivateKey = false
+                self.tableView.reloadData()
+                self.syncNav()
             }
         }
     }
@@ -518,9 +753,13 @@ struct EditIdentityView: View {
             return
         }
         draft.publicKey = raw
+        tableView.reloadData()
+        syncNav()
     }
 
-    private func save() {
+    @objc private func handleCancel() { onClose() }
+
+    @objc private func handleSave() {
         guard draft.isValid else {
             if let problem = draft.problem { UIBridge.presentError(with: problem) }
             return
@@ -530,10 +769,6 @@ struct EditIdentityView: View {
         store.identityGroup.insert(updated)
         savedPrivateKey = !updated.privateKey.isEmpty
         onSaved?(updated.id)
-        if !embedded { dismiss() }
-    }
-
-    private static func algorithmTitle(_ algorithm: String) -> String {
-        algorithm == "ed25519" ? "Ed25519" : algorithm.uppercased()
+        if !embedded { onClose() }
     }
 }

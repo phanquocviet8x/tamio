@@ -3,9 +3,12 @@
 //  Tamio
 //
 //  Wraps `AssistantUI`'s model switcher and context budget popovers while
-//  preserving Tamio's server-scope filter popover (`MacHostScopePopover`).
+//  implementing Tamio's server-scope filter (`MacHostScopePopover`) and model
+//  presets (`MacModelPresetsPopover`) in pure virtualized AppKit (`NSTableView`).
 //
 
+import AppKit
+import Combine
 import MachineStatusView
 import SwiftUI
 import TamioAssistant
@@ -54,170 +57,323 @@ struct MacContextUsagePopover: View {
     }
 }
 
+// MARK: - Host Scope Popover (Pure AppKit NSTableView)
+
 struct MacHostScopePopover: View {
     let machines: [RDMachine]
     @Binding var scope: AssistantTargetScope
-    @ObservedObject private var live = LiveStatusCenter.shared
-    @State private var search = ""
+
+    var body: some View {
+        MacHostScopePopoverBridge(machines: machines, scope: scope) { next in
+            scope = next
+        }
+        .frame(width: 310, height: 340)
+    }
+}
+
+private struct MacHostScopePopoverBridge: NSViewRepresentable {
+    let machines: [RDMachine]
+    let scope: AssistantTargetScope
+    let onScopeChange: (AssistantTargetScope) -> Void
+
+    func makeNSView(context _: Context) -> MacHostScopePopoverNSView {
+        MacHostScopePopoverNSView()
+    }
+
+    func updateNSView(_ nsView: MacHostScopePopoverNSView, context _: Context) {
+        nsView.onScopeChange = onScopeChange
+        nsView.configure(machines: machines, scope: scope)
+    }
+}
+
+@MainActor
+private final class MacHostScopePopoverNSView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    var onScopeChange: ((AssistantTargetScope) -> Void)?
+
+    private var machines: [RDMachine] = []
+    private var filtered: [RDMachine] = []
+    private var scope: AssistantTargetScope = .all
+    private var query = ""
+    private var lastMachineSig = ""
+    private var liveCancellable: AnyCancellable?
+
+    private let resetButton = NSButton(title: String(localized: "Reset to All"), target: nil, action: nil)
+    private let chipsStack = NSStackView()
+    private let searchField = NSSearchField()
+    private let tableView = NSTableView()
+    private let scrollView = NSScrollView()
+
+    private static let colID = NSUserInterfaceItemIdentifier("HostScopeCol")
+    private static let cellID = NSUserInterfaceItemIdentifier("HostScopeCell")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupUI()
+        liveCancellable = LiveStatusCenter.shared.objectWillChange
+            .throttle(for: .milliseconds(400), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in
+                self?.tableView.reloadData()
+            }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        let title = NSTextField(labelWithString: String(localized: "Target Servers"))
+        title.font = RXNativeFont.bodyStrong
+        title.textColor = RXNativeColor.ink
+
+        resetButton.bezelStyle = .inline
+        resetButton.isBordered = false
+        resetButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+        resetButton.contentTintColor = RXNativeColor.accent
+        resetButton.target = self
+        resetButton.action = #selector(resetTapped)
+
+        let head = NSStackView(views: [title, NSView(), resetButton])
+        head.orientation = .horizontal
+        head.alignment = .centerY
+
+        chipsStack.orientation = .horizontal
+        chipsStack.alignment = .centerY
+        chipsStack.spacing = 6
+        let chipsScroll = NSScrollView()
+        chipsScroll.drawsBackground = false
+        chipsScroll.hasHorizontalScroller = false
+        chipsScroll.hasVerticalScroller = false
+        chipsScroll.borderType = .noBorder
+        let chipsDoc = NSView()
+        chipsDoc.translatesAutoresizingMaskIntoConstraints = false
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+        chipsDoc.addSubview(chipsStack)
+        chipsScroll.documentView = chipsDoc
+        chipsScroll.translatesAutoresizingMaskIntoConstraints = false
+        chipsScroll.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        NSLayoutConstraint.activate([
+            chipsStack.leadingAnchor.constraint(equalTo: chipsDoc.leadingAnchor),
+            chipsStack.trailingAnchor.constraint(equalTo: chipsDoc.trailingAnchor),
+            chipsStack.topAnchor.constraint(equalTo: chipsDoc.topAnchor),
+            chipsStack.bottomAnchor.constraint(equalTo: chipsDoc.bottomAnchor),
+            chipsDoc.heightAnchor.constraint(equalTo: chipsScroll.contentView.heightAnchor),
+        ])
+
+        searchField.placeholderString = String(localized: "Filter servers…")
+        searchField.controlSize = .small
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+
+        let col = NSTableColumn(identifier: Self.colID)
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.rowHeight = 42
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.backgroundColor = .clear
+        tableView.style = .plain
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+
+        let root = NSStackView(views: [head, chipsScroll, searchField, scrollView])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 10
+        root.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(root)
+
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            root.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            head.widthAnchor.constraint(equalTo: root.widthAnchor),
+            chipsScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
+            searchField.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scrollView.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+        ])
+    }
+
+    func configure(machines: [RDMachine], scope: AssistantTargetScope) {
+        self.machines = machines
+        self.scope = scope
+        resetButton.isHidden = !scope.isFiltered
+        let sig = "\(scope)|" + machines.map { "\($0.id):\($0.name):\($0.group)" }.joined(separator: ",")
+        guard sig != lastMachineSig else { return }
+        lastMachineSig = sig
+        rebuildChips()
+        applyFilter()
+    }
 
     private var selectedIDs: Set<RDMachine.ID> {
         if case let .hosts(ids) = scope { return ids }
         return []
     }
 
-    private var groups: [String] {
-        Array(Set(machines.map(\.group).filter { !$0.isEmpty })).sorted()
+    private func rebuildChips() {
+        for sub in chipsStack.arrangedSubviews { chipsStack.removeArrangedSubview(sub); sub.removeFromSuperview() }
+        let groups = Array(Set(machines.map(\.group).filter { !$0.isEmpty })).sorted()
+        chipsStack.addArrangedSubview(makeChip(title: String(localized: "All (\(machines.count))"), selected: scope == .all) { [weak self] in
+            self?.onScopeChange?(.all)
+        })
+        for group in groups {
+            let count = machines.filter { $0.group == group }.count
+            chipsStack.addArrangedSubview(makeChip(title: "\(group) (\(count))", selected: scope == .group(group)) { [weak self] in
+                self?.onScopeChange?(.group(group))
+            })
+        }
     }
 
-    private var filtered: [RDMachine] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return machines }
-        return machines.filter {
+    private func makeChip(title: String, selected: Bool, action: @escaping () -> Void) -> NSButton {
+        let btn = PopoverCallbackButton(title: title, action: action)
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.layer?.cornerRadius = 11
+        btn.layer?.borderWidth = selected ? 0.75 : 0
+        btn.font = .systemFont(ofSize: 11, weight: .medium)
+        btn.contentTintColor = selected ? RXNativeColor.accent : RXNativeColor.inkSecondary
+        btn.effectiveAppearance.performAsCurrentDrawingAppearance {
+            btn.layer?.backgroundColor = (selected ? RXNativeColor.accent.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+            btn.layer?.borderColor = RXNativeColor.accent.withAlphaComponent(0.32).cgColor
+        }
+        let s = btn.intrinsicContentSize
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: ceil(s.width) + 16),
+            btn.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        return btn
+    }
+
+    private func applyFilter() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        filtered = q.isEmpty ? machines : machines.filter {
             $0.name.lowercased().contains(q)
                 || $0.remoteAddress.lowercased().contains(q)
                 || $0.group.lowercased().contains(q)
         }
+        tableView.reloadData()
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Target Servers")
-                    .font(.rxBodyStrong)
-                Spacer()
-                if scope.isFiltered {
-                    Button("Reset to All") { scope = .all }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-            }
+    @objc private func resetTapped() { onScopeChange?(.all) }
 
-            // Quick scope chips: All + Groups
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    scopeQuickChip(
-                        title: String(localized: "All (\(machines.count))"),
-                        icon: "server.rack",
-                        selected: scope == .all
-                    ) {
-                        scope = .all
-                    }
-
-                    ForEach(groups, id: \.self) { group in
-                        let count = machines.filter { $0.group == group }.count
-                        scopeQuickChip(
-                            title: "\(group) (\(count))",
-                            icon: "folder",
-                            selected: scope == .group(group)
-                        ) {
-                            scope = .group(group)
-                        }
-                    }
-                }
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.rxInkTertiary)
-                TextField("Filter servers…", text: $search)
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                if !search.isEmpty {
-                    Button { search = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.rxInkTertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.rxSurfaceSunken, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.rxHairline, lineWidth: 0.5)
-            )
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(filtered) { machine in
-                        let checked = selectedIDs.contains(machine.id)
-                        let online = live.session(for: machine.id)?.phase == .connected
-                        Button {
-                            var next = selectedIDs
-                            if checked { next.remove(machine.id) } else { next.insert(machine.id) }
-                            scope = next.isEmpty ? .all : .hosts(next)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(checked ? Color.rxAccent : .rxInkTertiary)
-
-                                if let flag = machine.countryFlag, !flag.isEmpty {
-                                    Text(flag)
-                                        .font(.system(size: 12))
-                                }
-
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(machine.name)
-                                        .font(.system(size: 12.5, weight: checked ? .semibold : .regular))
-                                        .foregroundStyle(.rxInk)
-                                    Text(machine.remoteAddress)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.rxInkSecondary)
-                                }
-
-                                Spacer()
-
-                                Circle()
-                                    .fill(online ? Color.rxSuccess : Color.rxInkTertiary.opacity(0.4))
-                                    .frame(width: 6, height: 6)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 5)
-                            .background(
-                                checked ? Color.rxAccentFill : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .frame(maxHeight: 240)
-        }
-        .padding(12)
-        .frame(width: 310)
+    @objc private func searchChanged() {
+        query = searchField.stringValue
+        applyFilter()
     }
 
-    private func scopeQuickChip(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(.caption.weight(.medium))
-            }
-            .foregroundStyle(selected ? Color.rxAccent : .rxInkSecondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(
-                selected ? Color.rxAccentFill : Color.primary.opacity(0.05),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(selected ? Color.rxAccent.opacity(0.32) : Color.clear, lineWidth: 0.6)
-            )
+    func controlTextDidChange(_ obj: Notification) {
+        if let f = obj.object as? NSSearchField {
+            query = f.stringValue
+            applyFilter()
         }
-        .buttonStyle(.plain)
+    }
+
+    @objc private func rowClicked() {
+        let idx = tableView.clickedRow
+        guard filtered.indices.contains(idx) else { return }
+        let machine = filtered[idx]
+        var next = selectedIDs
+        if next.contains(machine.id) { next.remove(machine.id) } else { next.insert(machine.id) }
+        onScopeChange?(next.isEmpty ? .all : .hosts(next))
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { filtered.count }
+
+    func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        let machine = filtered[row]
+        let checked = selectedIDs.contains(machine.id)
+        let online = LiveStatusCenter.shared.session(for: machine.id)?.phase == .connected
+        let cell = (tableView.makeView(withIdentifier: Self.cellID, owner: self) as? HostScopeRowCell) ?? HostScopeRowCell()
+        cell.identifier = Self.cellID
+        cell.configure(machine: machine, checked: checked, online: online)
+        return cell
     }
 }
 
-// MARK: - Model Presets Popover
+@MainActor
+private final class HostScopeRowCell: NSTableCellView {
+    private let checkIcon = NSImageView()
+    private let flagLabel = NSTextField(labelWithString: "")
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let addrLabel = NSTextField(labelWithString: "")
+    private let dot = NSView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+
+        checkIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([checkIcon.widthAnchor.constraint(equalToConstant: 14), checkIcon.heightAnchor.constraint(equalToConstant: 14)])
+        flagLabel.font = .systemFont(ofSize: 12)
+        nameLabel.textColor = RXNativeColor.ink
+        nameLabel.lineBreakMode = .byTruncatingTail
+        addrLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        addrLabel.textColor = RXNativeColor.inkSecondary
+        addrLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: [nameLabel, addrLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 6), dot.heightAnchor.constraint(equalToConstant: 6)])
+
+        let row = NSStackView(views: [checkIcon, flagLabel, textStack, NSView(), dot])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 7
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(machine: RDMachine, checked: Bool, online: Bool) {
+        let symName = checked ? "checkmark.square.fill" : "square"
+        let img = NSImage(systemSymbolName: symName, accessibilityDescription: nil)
+        img?.isTemplate = true
+        checkIcon.image = img
+        checkIcon.contentTintColor = checked ? RXNativeColor.accent : RXNativeColor.inkTertiary
+
+        if let flag = machine.countryFlag, !flag.isEmpty {
+            flagLabel.stringValue = flag
+            flagLabel.isHidden = false
+        } else {
+            flagLabel.isHidden = true
+        }
+        nameLabel.stringValue = machine.name
+        nameLabel.font = .systemFont(ofSize: 12.5, weight: checked ? .semibold : .regular)
+        addrLabel.stringValue = machine.remoteAddress
+        toolTip = "\(machine.name) (\(machine.remoteAddress))"
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = checked ? RXNativeColor.accent.withAlphaComponent(0.12).cgColor : nil
+            dot.layer?.backgroundColor = (online ? RXNativeColor.success : RXNativeColor.inkTertiary.withAlphaComponent(0.4)).cgColor
+        }
+    }
+}
+
+// MARK: - Model Presets Popover (Pure AppKit NSTableView)
 
 struct MacModelPresetsPopover: View {
     let models: [String]
@@ -225,71 +381,226 @@ struct MacModelPresetsPopover: View {
     @Binding var selectedModel: String
     let onSelect: () -> Void
 
-    @State private var search = ""
-
-    private var filtered: [String] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return models }
-        return models.filter { $0.lowercased().contains(q) }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Select Model")
-                    .font(.rxBodyStrong)
-                Spacer()
-                Text("\(filtered.count)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.rxInkTertiary)
-            }
-
-            TextField("Filter models…", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(filtered, id: \.self) { m in
-                        let isCurrent = selectedModel == m
-                        Button {
-                            selectedModel = m
-                            onSelect()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: isCurrent ? "checkmark" : "cpu")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(isCurrent ? Color.rxAccent : .rxInkSecondary)
-                                    .frame(width: 14)
-                                Text(m)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(isCurrent ? Color.rxAccent : .rxInk)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 4)
-                                if recommended.contains(m) {
-                                    Text("Recommended")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.rxAccent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color.rxAccentFill, in: Capsule())
-                                }
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                            .background(
-                                isCurrent ? Color.rxAccentFill : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .frame(maxHeight: 280)
+        MacModelPresetsPopoverBridge(models: models, recommended: recommended, selectedModel: selectedModel) { next in
+            selectedModel = next
+            onSelect()
         }
-        .padding(12)
-        .frame(width: 320)
+        .frame(width: 320, height: 340)
     }
+}
+
+private struct MacModelPresetsPopoverBridge: NSViewRepresentable {
+    let models: [String]
+    let recommended: Set<String>
+    let selectedModel: String
+    let onSelect: (String) -> Void
+
+    func makeNSView(context _: Context) -> MacModelPresetsPopoverNSView {
+        MacModelPresetsPopoverNSView()
+    }
+
+    func updateNSView(_ nsView: MacModelPresetsPopoverNSView, context _: Context) {
+        nsView.onSelect = onSelect
+        nsView.configure(models: models, recommended: recommended, selectedModel: selectedModel)
+    }
+}
+
+@MainActor
+private final class MacModelPresetsPopoverNSView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    var onSelect: ((String) -> Void)?
+    private var models: [String] = []
+    private var filtered: [String] = []
+    private var recommended: Set<String> = []
+    private var selectedModel = ""
+    private var query = ""
+    private var lastSig = ""
+
+    private let countLabel = NSTextField(labelWithString: "0")
+    private let searchField = NSSearchField()
+    private let tableView = NSTableView()
+    private let scrollView = NSScrollView()
+
+    private static let colID = NSUserInterfaceItemIdentifier("ModelCol")
+    private static let cellID = NSUserInterfaceItemIdentifier("ModelCell")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let title = NSTextField(labelWithString: String(localized: "Select Model"))
+        title.font = RXNativeFont.bodyStrong
+        title.textColor = RXNativeColor.ink
+
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        countLabel.textColor = RXNativeColor.inkTertiary
+
+        let head = NSStackView(views: [title, NSView(), countLabel])
+        head.orientation = .horizontal
+        head.alignment = .centerY
+
+        searchField.placeholderString = String(localized: "Filter models…")
+        searchField.controlSize = .small
+        searchField.delegate = self
+
+        let col = NSTableColumn(identifier: Self.colID)
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.rowHeight = 28
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.backgroundColor = .clear
+        tableView.style = .plain
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+
+        let root = NSStackView(views: [head, searchField, scrollView])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 8
+        root.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(root)
+
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            root.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            head.widthAnchor.constraint(equalTo: root.widthAnchor),
+            searchField.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scrollView.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(models: [String], recommended: Set<String>, selectedModel: String) {
+        let sig = "\(selectedModel)|\(models.count)|\(recommended.count)"
+        guard sig != lastSig else { return }
+        lastSig = sig
+        self.models = models
+        self.recommended = recommended
+        self.selectedModel = selectedModel
+        applyFilter()
+    }
+
+    private func applyFilter() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        filtered = q.isEmpty ? models : models.filter { $0.lowercased().contains(q) }
+        countLabel.stringValue = "\(filtered.count)"
+        tableView.reloadData()
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if let f = obj.object as? NSSearchField {
+            query = f.stringValue
+            applyFilter()
+        }
+    }
+
+    @objc private func rowClicked() {
+        let idx = tableView.clickedRow
+        guard filtered.indices.contains(idx) else { return }
+        onSelect?(filtered[idx])
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { filtered.count }
+
+    func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        let model = filtered[row]
+        let isCurrent = model == selectedModel
+        let cell = (tableView.makeView(withIdentifier: Self.cellID, owner: self) as? ModelPresetRowCell) ?? ModelPresetRowCell()
+        cell.identifier = Self.cellID
+        cell.configure(model: model, isCurrent: isCurrent, isRecommended: recommended.contains(model))
+        return cell
+    }
+}
+
+@MainActor
+private final class ModelPresetRowCell: NSTableCellView {
+    private let icon = NSImageView()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let badge = NSTextField(labelWithString: String(localized: "Recommended"))
+    private let badgeBox = NSView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 14), icon.heightAnchor.constraint(equalToConstant: 14)])
+        nameLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        badge.font = .systemFont(ofSize: 10, weight: .medium)
+        badge.textColor = RXNativeColor.accent
+        badgeBox.wantsLayer = true
+        badgeBox.layer?.cornerRadius = 7
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badgeBox.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badge.leadingAnchor.constraint(equalTo: badgeBox.leadingAnchor, constant: 5),
+            badge.trailingAnchor.constraint(equalTo: badgeBox.trailingAnchor, constant: -5),
+            badge.topAnchor.constraint(equalTo: badgeBox.topAnchor, constant: 1.5),
+            badge.bottomAnchor.constraint(equalTo: badgeBox.bottomAnchor, constant: -1.5),
+        ])
+
+        let row = NSStackView(views: [icon, nameLabel, NSView(), badgeBox])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(model: String, isCurrent: Bool, isRecommended: Bool) {
+        let img = NSImage(systemSymbolName: isCurrent ? "checkmark" : "cpu", accessibilityDescription: nil)
+        img?.isTemplate = true
+        icon.image = img
+        icon.contentTintColor = isCurrent ? RXNativeColor.accent : RXNativeColor.inkSecondary
+        nameLabel.stringValue = model
+        nameLabel.textColor = isCurrent ? RXNativeColor.accent : RXNativeColor.ink
+        badgeBox.isHidden = !isRecommended
+        toolTip = model
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isCurrent ? RXNativeColor.accent.withAlphaComponent(0.12).cgColor : nil
+            badgeBox.layer?.backgroundColor = RXNativeColor.accent.withAlphaComponent(0.12).cgColor
+        }
+    }
+}
+
+@MainActor
+private final class PopoverCallbackButton: NSButton {
+    private let handler: () -> Void
+
+    init(title: String, action: @escaping () -> Void) {
+        handler = action
+        super.init(frame: .zero)
+        self.title = title
+        target = self
+        self.action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func fire() { handler() }
 }

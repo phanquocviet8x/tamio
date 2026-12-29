@@ -2,17 +2,18 @@
 //  MacProcessesAndContainers.swift
 //  Tamio (macOS)
 //
-//  Native macOS Processes table (sortable, searchable, SIGTERM / SIGKILL) and
-//  Docker Containers dashboard (start / restart / stop) inside MonitorPage,
-//  matching iOS ServerDetailView's Processes & Containers tabs.
+//  Pure AppKit Processes table (sortable, searchable, SIGTERM / SIGKILL) and
+//  Docker Containers table (start / restart / stop) inside MonitorPage.
+//  Thin SwiftUI bridges keep MonitorPage.swift unchanged during incremental migration.
 //
 
+import AppKit
 import MachineStatusView
 import SwiftUI
 import TamioDesign
 import TamioModule
 
-// MARK: - Processes Tab
+// MARK: - Thin Bridges
 
 struct MacProcessesTab: View {
     let session: MonitorSession
@@ -29,249 +30,23 @@ struct MacProcessesTab: View {
         case cpu, mem, pid
     }
 
-    @State private var rows: [ProcessRow] = []
-    @State private var search = ""
-    @State private var sort: SortKey = .cpu
-    @State private var loading = false
-    @State private var actionToast: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var displayed: [ProcessRow] {
-        let filtered = search.isEmpty ? rows : rows.filter {
-            $0.command.localizedCaseInsensitiveContains(search)
-                || $0.user.localizedCaseInsensitiveContains(search)
-                || "\($0.id)".contains(search)
-        }
-        switch sort {
-        case .cpu: return filtered.sorted { $0.cpu > $1.cpu }
-        case .mem: return filtered.sorted { $0.mem > $1.mem }
-        case .pid: return filtered.sorted { $0.id < $1.id }
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                TextField("Filter processes…", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 260)
-
-                RXSegmented(selection: $sort, options: [
-                    .init(.cpu, "CPU"),
-                    .init(.mem, "Memory"),
-                    .init(.pid, "PID"),
-                ], caps: false)
-
-                Spacer()
-
-                if loading { ProgressView().controlSize(.small) }
-                Button("Refresh") { Task { await refresh() } }
-                    .buttonStyle(.rx)
-            }
-
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text("PID").frame(width: 64, alignment: .leading)
-                    Text("User").frame(width: 84, alignment: .leading)
-                    Text("CPU").frame(width: 58, alignment: .trailing)
-                    Text("Mem").frame(width: 58, alignment: .trailing)
-                    Text("Command").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("").frame(width: 72)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.rxInkSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                Divider()
-
-                if displayed.isEmpty {
-                    Text(loading ? String(localized: "Loading processes…") : String(localized: "No processes"))
-                        .font(.subheadline)
-                        .foregroundStyle(.rxInkSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(displayed.prefix(80)) { row in
-                            MacProcessRowView(row: row) { force in
-                                Task { await signal(pid: row.id, force: force) }
-                            }
-                            Divider().opacity(0.35)
-                        }
-                    }
-                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: sort)
-                }
-            }
-            .rxCard()
-        }
-        .overlay(alignment: .top) {
-            if let actionToast {
-                Text(actionToast)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.accentColor, in: Capsule())
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .task(id: session.id) {
-            while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
-            }
-        }
-    }
-
-    private func refresh() async {
-        guard !loading, session.phase == .connected else { return }
-        loading = true
-        defer { loading = false }
-        let cmd = "ps -eo pid,user,%cpu,%mem,comm --no-headers 2>/dev/null || ps -axo pid,user,%cpu,%mem,comm | tail -n +2"
-        guard let output = await session.run(cmd, timeout: 10) else { return }
-        var parsed: [ProcessRow] = []
-        for line in output.split(separator: "\n") {
-            let parts = line.split(maxSplits: 4, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-            guard parts.count >= 5,
-                  let pid = Int(parts[0]),
-                  let cpu = Double(parts[2]),
-                  let mem = Double(parts[3])
-            else { continue }
-            parsed.append(ProcessRow(id: pid, user: String(parts[1]), cpu: cpu, mem: mem, command: String(parts[4])))
-        }
-        rows = parsed
-    }
-
-    private func signal(pid: Int, force: Bool) async {
-        let flag = force ? "-9" : "-15"
-        _ = await session.run("kill \(flag) \(pid)", timeout: 10)
-        let msg = force ? String(localized: "Sent SIGKILL to PID \(pid)") : String(localized: "Sent SIGTERM to PID \(pid)")
-        withAnimation(.snappy) { actionToast = msg }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.8))
-            withAnimation(.snappy) {
-                if actionToast == msg { actionToast = nil }
-            }
-        }
-        await refresh()
+        ProcessesBridge(session: session)
+            .frame(minHeight: 420)
     }
 }
 
-// MARK: - Isolated Row Views (keeps hover redraws local to one row)
+private struct ProcessesBridge: NSViewControllerRepresentable {
+    let session: MonitorSession
 
-private struct MacProcessRowView: View {
-    let row: MacProcessesTab.ProcessRow
-    let onSignal: (_ force: Bool) -> Void
-    @State private var isHovered = false
+    func makeNSViewController(context _: Context) -> MacProcessesViewController {
+        MacProcessesViewController(session: session)
+    }
 
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("\(row.id)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.rxInkSecondary)
-                .frame(width: 64, alignment: .leading)
-            Text(row.user)
-                .font(.caption)
-                .foregroundStyle(.rxInkSecondary)
-                .lineLimit(1)
-                .frame(width: 84, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(String(format: "%.1f%%", row.cpu))
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(row.cpu >= 50 ? .orange : .rxInk)
-                    .contentTransition(.numericText())
-                UsageBar(fraction: min(1, row.cpu / 100), color: row.cpu >= 50 ? .rxWarning : .rxAccent, height: 3)
-            }
-            .frame(width: 58, alignment: .trailing)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(String(format: "%.1f%%", row.mem))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.rxInkSecondary)
-                    .contentTransition(.numericText())
-                UsageBar(fraction: min(1, row.mem / 100), color: .rxSeries2, height: 3)
-            }
-            .frame(width: 58, alignment: .trailing)
-
-            Text(row.command)
-                .font(.caption.monospaced())
-                .lineLimit(1)
-                .help(row.command)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Menu {
-                Button("Send SIGTERM (kill)") { onSignal(false) }
-                Button("Force Kill (kill -9)", role: .destructive) { onSignal(true) }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(isHovered ? .rxInk : .rxInkSecondary)
-            }
-            .menuStyle(.borderlessButton)
-            .frame(width: 72, alignment: .trailing)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(isHovered ? Color.rxRowHover.opacity(0.65) : Color.clear, in: Rectangle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) {
-                isHovered = hovering
-            }
-        }
+    func updateNSViewController(_ vc: MacProcessesViewController, context _: Context) {
+        vc.updateSession(session)
     }
 }
-
-private struct MacContainerRowView: View {
-    let item: MacContainersTab.ContainerRow
-    let index: Int
-    let isBusy: Bool
-    let onAction: (String) -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        let running = item.state.lowercased() == "running"
-        HStack(spacing: 12) {
-            RXLivePulseDot(color: running ? .green : .orange, size: 8, isActive: running)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.rxBodyStrong)
-                Text("\(item.image) · \(item.status)")
-                    .font(.caption)
-                    .foregroundStyle(.rxInkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            if isBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(.horizontal, 8)
-            } else if running {
-                Button("Restart") { onAction("restart") }
-                    .buttonStyle(.rx)
-                Button("Stop") { onAction("stop") }
-                    .buttonStyle(.rx)
-            } else {
-                Button("Start") { onAction("start") }
-                    .buttonStyle(.rxPrimary)
-            }
-        }
-        .padding(12)
-        .rxCard()
-        .overlay(
-            RoundedRectangle(cornerRadius: RX.Radius.card, style: .continuous)
-                .strokeBorder(isHovered ? (running ? Color.green.opacity(0.32) : Color.orange.opacity(0.32)) : Color.clear, lineWidth: 1)
-                .allowsHitTesting(false)
-        )
-        .rxRise(index)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
-            }
-        }
-    }
-}
-
-// MARK: - Docker Containers Tab
 
 struct MacContainersTab: View {
     let session: MonitorSession
@@ -284,59 +59,453 @@ struct MacContainersTab: View {
         let status: String
     }
 
-    @State private var containers: [ContainerRow] = []
-    @State private var loading = false
-    @State private var unavailable = false
-    @State private var busyIDs: Set<String> = []
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(String(localized: "\(containers.count) containers"))
-                    .font(.rxBodyStrong)
-                    .foregroundStyle(.rxInkSecondary)
-                Spacer()
-                if loading { ProgressView().controlSize(.small) }
-                Button("Refresh") { Task { await refresh() } }
-                    .buttonStyle(.rx)
-            }
+        ContainersBridge(session: session)
+            .frame(minHeight: 360)
+    }
+}
 
-            if unavailable {
-                VStack(spacing: 8) {
-                    Image(systemName: "shippingbox")
-                        .font(.title2)
-                        .foregroundStyle(.rxInkTertiary)
-                    Text("Docker is not available on this server")
-                        .font(.rxBodyStrong)
-                        .foregroundStyle(.rxInkSecondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 48)
-                .rxCard()
-            } else if containers.isEmpty {
-                Text(loading ? String(localized: "Loading containers…") : String(localized: "No containers found"))
-                    .font(.subheadline)
-                    .foregroundStyle(.rxInkSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                    .rxCard()
-            } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(Array(containers.enumerated()), id: \.element.id) { index, item in
-                        MacContainerRowView(
-                            item: item,
-                            index: index,
-                            isBusy: busyIDs.contains(item.id)
-                        ) { action in
-                            Task { await runDocker(action, id: item.id) }
-                        }
-                    }
-                }
+private struct ContainersBridge: NSViewControllerRepresentable {
+    let session: MonitorSession
+
+    func makeNSViewController(context _: Context) -> MacContainersViewController {
+        MacContainersViewController(session: session)
+    }
+
+    func updateNSViewController(_ vc: MacContainersViewController, context _: Context) {
+        vc.updateSession(session)
+    }
+}
+
+// MARK: - Pure AppKit Processes Tab
+
+@MainActor
+final class MacProcessesViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
+    private var session: MonitorSession
+    private var rows: [MacProcessesTab.ProcessRow] = []
+    private var displayed: [MacProcessesTab.ProcessRow] = []
+    private var searchText = ""
+    private var sortKey: MacProcessesTab.SortKey = .cpu
+    private var loading = false
+    private var pollTask: Task<Void, Never>?
+
+    private let searchField = NSSearchField()
+    private let sortPicker = RXMailCategoryPickerView(compact: true, scrollEnabled: false)
+    private let spinner = NSProgressIndicator()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let tableView = NSTableView()
+    private let card = RXNativeCardView()
+    private let emptyLabel = NSTextField(labelWithString: "")
+
+    init(session: MonitorSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func updateSession(_ next: MonitorSession) {
+        guard next.id != session.id else { return }
+        session = next
+        restartPolling()
+    }
+
+    override func loadView() {
+        view = NSView()
+        setupUI()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        restartPolling()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func setupUI() {
+        searchField.placeholderString = String(localized: "Filter processes…")
+        searchField.delegate = self
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.widthAnchor.constraint(equalToConstant: 240).isActive = true
+
+        sortPicker.onSelect = { [weak self] id in
+            guard let self else { return }
+            self.sortKey = switch id {
+            case "mem": .mem
+            case "pid": .pid
+            default: .cpu
+            }
+            self.updateSortPicker(animated: true)
+            self.applyFilterAndSort()
+        }
+        sortPicker.setContentHuggingPriority(.required, for: .horizontal)
+        sortPicker.setContentCompressionResistancePriority(.required, for: .horizontal)
+        updateSortPicker(animated: false)
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+
+        statusLabel.font = RXNativeFont.caption
+        statusLabel.textColor = RXNativeColor.accent
+
+        let refreshBtn = RXNativeButton(title: String(localized: "Refresh"), style: .secondary, size: .small, systemImage: "arrow.clockwise", target: self, action: #selector(onRefreshTapped))
+
+        let toolbar = NSStackView(views: [searchField, sortPicker, statusLabel, NSView(), spinner, refreshBtn])
+        toolbar.orientation = .horizontal
+        toolbar.alignment = .centerY
+        toolbar.spacing = 10
+        toolbar.translatesAutoresizingMaskIntoConstraints = false
+
+        let cols: [(String, String, CGFloat)] = [
+            ("pid", "PID", 66),
+            ("user", String(localized: "User"), 90),
+            ("cpu", "CPU", 68),
+            ("mem", "Mem", 68),
+            ("cmd", String(localized: "Command"), 340),
+        ]
+        for (id, title, w) in cols {
+            let tc = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            tc.title = title
+            tc.width = w
+            tableView.addTableColumn(tc)
+        }
+        tableView.rowHeight = 32
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.style = .plain
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+
+        let menu = NSMenu()
+        menu.delegate = self
+        tableView.menu = menu
+
+        let scroll = NSScrollView()
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyLabel.font = RXNativeFont.body
+        emptyLabel.textColor = RXNativeColor.inkSecondary
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        card.cornerRadius = 14
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(scroll)
+        card.addSubview(emptyLabel)
+
+        view.addSubview(toolbar)
+        view.addSubview(card)
+
+        NSLayoutConstraint.activate([
+            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            toolbar.topAnchor.constraint(equalTo: view.topAnchor),
+
+            card.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            card.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 10),
+            card.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -6),
+            scroll.topAnchor.constraint(equalTo: card.topAnchor, constant: 6),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+        ])
+        applyFilterAndSort()
+    }
+
+    private func restartPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
             }
         }
-        .task(id: session.id) {
+    }
+
+    private func refresh() async {
+        guard !loading, session.phase == .connected else { return }
+        loading = true
+        spinner.startAnimation(nil)
+        defer {
+            loading = false
+            spinner.stopAnimation(nil)
+        }
+        let cmd = "ps -eo pid,user,%cpu,%mem,comm --no-headers 2>/dev/null || ps -axo pid,user,%cpu,%mem,comm | tail -n +2"
+        guard let output = await session.run(cmd, timeout: 10) else { return }
+        var parsed: [MacProcessesTab.ProcessRow] = []
+        for line in output.split(separator: "\n") {
+            let parts = line.split(maxSplits: 4, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+            guard parts.count >= 5,
+                  let pid = Int(parts[0]),
+                  let cpu = Double(parts[2]),
+                  let mem = Double(parts[3])
+            else { continue }
+            parsed.append(.init(id: pid, user: String(parts[1]), cpu: cpu, mem: mem, command: String(parts[4])))
+        }
+        rows = parsed
+        applyFilterAndSort()
+    }
+
+    private func applyFilterAndSort() {
+        let filtered = searchText.isEmpty ? rows : rows.filter {
+            $0.command.localizedCaseInsensitiveContains(searchText)
+                || $0.user.localizedCaseInsensitiveContains(searchText)
+                || "\($0.id)".contains(searchText)
+        }
+        switch sortKey {
+        case .cpu: displayed = filtered.sorted { $0.cpu > $1.cpu }
+        case .mem: displayed = filtered.sorted { $0.mem > $1.mem }
+        case .pid: displayed = filtered.sorted { $0.id < $1.id }
+        }
+        emptyLabel.isHidden = !displayed.isEmpty
+        emptyLabel.stringValue = loading ? String(localized: "Loading processes…") : String(localized: "No processes")
+        tableView.reloadData()
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { min(displayed.count, 120) }
+
+    func tableView(_: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < displayed.count, let col = tableColumn?.identifier.rawValue else { return nil }
+        let item = displayed[row]
+        let cellID = NSUserInterfaceItemIdentifier("proc.\(col)")
+        let cell: NSTableCellView
+        let label: NSTextField
+        if let reused = tableView.makeView(withIdentifier: cellID, owner: nil) as? NSTableCellView,
+           let tf = reused.textField
+        {
+            cell = reused
+            label = tf
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = cellID
+            label = NSTextField(labelWithString: "")
+            label.lineBreakMode = .byTruncatingMiddle
+            label.translatesAutoresizingMaskIntoConstraints = false
+            cell.textField = label
+            cell.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        }
+
+        switch col {
+        case "pid":
+            label.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+            label.textColor = RXNativeColor.inkSecondary
+            label.stringValue = "\(item.id)"
+        case "user":
+            label.font = RXNativeFont.caption
+            label.textColor = RXNativeColor.inkSecondary
+            label.stringValue = item.user
+        case "cpu":
+            label.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            label.textColor = item.cpu >= 50 ? RXNativeColor.warning : RXNativeColor.ink
+            label.stringValue = String(format: "%.1f%%", item.cpu)
+        case "mem":
+            label.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+            label.textColor = RXNativeColor.inkSecondary
+            label.stringValue = String(format: "%.1f%%", item.mem)
+        case "cmd":
+            label.font = RXNativeFont.mono
+            label.textColor = RXNativeColor.ink
+            label.stringValue = item.command
+        default:
+            break
+        }
+        cell.toolTip = label.stringValue
+        return cell
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let f = obj.object as? NSSearchField, f === searchField else { return }
+        searchText = f.stringValue
+        applyFilterAndSort()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = tableView.clickedRow
+        guard row >= 0, row < displayed.count else { return }
+        let pid = displayed[row].id
+
+        let term = NSMenuItem(title: String(localized: "Send SIGTERM (kill)"), action: #selector(onTerm(_:)), keyEquivalent: "")
+        term.target = self
+        term.tag = pid
+        menu.addItem(term)
+
+        let kill = NSMenuItem(title: String(localized: "Force Kill (kill -9)"), action: #selector(onKill(_:)), keyEquivalent: "")
+        kill.target = self
+        kill.tag = pid
+        menu.addItem(kill)
+    }
+
+    private func updateSortPicker(animated: Bool) {
+        let items: [RXMailPickerItem] = [
+            RXMailPickerItem(id: "cpu", title: String(localized: "CPU"), systemImage: "cpu", tint: .systemOrange, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "mem", title: String(localized: "Memory"), systemImage: "memorychip", tint: .systemBlue, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "pid", title: String(localized: "PID"), systemImage: "number", tint: .systemTeal, showsTitleWhenUnselected: true),
+        ]
+        let selected: String = switch sortKey {
+        case .cpu: "cpu"
+        case .mem: "mem"
+        case .pid: "pid"
+        }
+        sortPicker.configure(items: items, selectedID: selected, animated: animated)
+    }
+
+    @objc private func onRefreshTapped() {
+        Task { await refresh() }
+    }
+
+    @objc private func onTerm(_ sender: NSMenuItem) { sendSignal(pid: sender.tag, force: false) }
+    @objc private func onKill(_ sender: NSMenuItem) { sendSignal(pid: sender.tag, force: true) }
+
+    private func sendSignal(pid: Int, force: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let flag = force ? "-9" : "-15"
+            _ = await self.session.run("kill \(flag) \(pid)", timeout: 10)
+            let msg = force ? String(localized: "Sent SIGKILL to PID \(pid)") : String(localized: "Sent SIGTERM to PID \(pid)")
+            self.statusLabel.stringValue = msg
+            await self.refresh()
+            try? await Task.sleep(for: .seconds(1.8))
+            if self.statusLabel.stringValue == msg {
+                self.statusLabel.stringValue = ""
+            }
+        }
+    }
+}
+
+// MARK: - Pure AppKit Containers Tab
+
+@MainActor
+final class MacContainersViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private var session: MonitorSession
+    private var containers: [MacContainersTab.ContainerRow] = []
+    private var loading = false
+    private var unavailable = false
+    private var busyIDs: Set<String> = []
+    private var pollTask: Task<Void, Never>?
+
+    private let countLabel = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private let tableView = NSTableView()
+    private let card = RXNativeCardView()
+    private let emptyLabel = NSTextField(labelWithString: "")
+
+    init(session: MonitorSession) {
+        self.session = session
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func updateSession(_ next: MonitorSession) {
+        guard next.id != session.id else { return }
+        session = next
+        restartPolling()
+    }
+
+    override func loadView() {
+        view = NSView()
+        setupUI()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        restartPolling()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func setupUI() {
+        countLabel.font = RXNativeFont.bodyStrong
+        countLabel.textColor = RXNativeColor.inkSecondary
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+
+        let refreshBtn = RXNativeButton(title: String(localized: "Refresh"), style: .secondary, size: .small, systemImage: "arrow.clockwise", target: self, action: #selector(onRefreshTapped))
+
+        let toolbar = NSStackView(views: [countLabel, NSView(), spinner, refreshBtn])
+        toolbar.orientation = .horizontal
+        toolbar.alignment = .centerY
+        toolbar.spacing = 10
+        toolbar.translatesAutoresizingMaskIntoConstraints = false
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("container"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.rowHeight = 56
+        tableView.style = .plain
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        let scroll = NSScrollView()
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyLabel.font = RXNativeFont.bodyStrong
+        emptyLabel.textColor = RXNativeColor.inkSecondary
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        card.cornerRadius = 14
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(scroll)
+        card.addSubview(emptyLabel)
+
+        view.addSubview(toolbar)
+        view.addSubview(card)
+
+        NSLayoutConstraint.activate([
+            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            toolbar.topAnchor.constraint(equalTo: view.topAnchor),
+
+            card.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            card.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 10),
+            card.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+        ])
+        reloadUI()
+    }
+
+    private func restartPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                await refresh()
+                await self?.refresh()
                 try? await Task.sleep(nanoseconds: 8 * NSEC_PER_SEC)
             }
         }
@@ -345,28 +514,127 @@ struct MacContainersTab: View {
     private func refresh() async {
         guard !loading, session.phase == .connected else { return }
         loading = true
-        defer { loading = false }
+        spinner.startAnimation(nil)
+        defer {
+            loading = false
+            spinner.stopAnimation(nil)
+        }
         let cmd = "command -v docker >/dev/null 2>&1 || { echo __NO_DOCKER__; exit 0; }; docker ps -a --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}' 2>/dev/null"
         guard let output = await session.run(cmd, timeout: 10) else { return }
         if output.contains("__NO_DOCKER__") {
             unavailable = true
             containers = []
-            return
+        } else {
+            unavailable = false
+            var parsed: [MacContainersTab.ContainerRow] = []
+            for line in output.split(separator: "\n") {
+                let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count >= 5 else { continue }
+                parsed.append(.init(id: parts[0], name: parts[1], image: parts[2], state: parts[3], status: parts[4]))
+            }
+            containers = parsed
         }
-        unavailable = false
-        var parsed: [ContainerRow] = []
-        for line in output.split(separator: "\n") {
-            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count >= 5 else { continue }
-            parsed.append(ContainerRow(id: parts[0], name: parts[1], image: parts[2], state: parts[3], status: parts[4]))
-        }
-        containers = parsed
+        reloadUI()
     }
 
-    private func runDocker(_ action: String, id: String) async {
-        busyIDs.insert(id)
-        defer { busyIDs.remove(id) }
-        _ = await session.run("docker \(action) \(id)", timeout: 20)
-        await refresh()
+    private func reloadUI() {
+        countLabel.stringValue = String(localized: "\(containers.count) containers")
+        emptyLabel.isHidden = !containers.isEmpty && !unavailable
+        if unavailable {
+            emptyLabel.stringValue = String(localized: "Docker is not available on this server")
+        } else if containers.isEmpty {
+            emptyLabel.stringValue = loading ? String(localized: "Loading containers…") : String(localized: "No containers found")
+        }
+        tableView.reloadData()
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { containers.count }
+
+    func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < containers.count else { return nil }
+        let item = containers[row]
+        let running = item.state.lowercased() == "running"
+        let busy = busyIDs.contains(item.id)
+
+        let cell = NSView()
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.layer?.backgroundColor = (running ? RXNativeColor.success : RXNativeColor.warning).cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
+
+        let name = NSTextField(labelWithString: item.name)
+        name.font = RXNativeFont.bodyStrong
+        name.textColor = RXNativeColor.ink
+
+        let sub = NSTextField(labelWithString: "\(item.image) · \(item.status)")
+        sub.font = RXNativeFont.caption
+        sub.textColor = RXNativeColor.inkSecondary
+        sub.lineBreakMode = .byTruncatingMiddle
+
+        let textStack = NSStackView(views: [name, sub])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+
+        let rightStack = NSStackView()
+        rightStack.orientation = .horizontal
+        rightStack.spacing = 6
+        if busy {
+            let p = NSProgressIndicator()
+            p.style = .spinning
+            p.controlSize = .small
+            p.startAnimation(nil)
+            rightStack.addArrangedSubview(p)
+        } else if running {
+            let restartBtn = makeActionButton(String(localized: "Restart"), action: "restart", id: item.id, style: .secondary)
+            let stopBtn = makeActionButton(String(localized: "Stop"), action: "stop", id: item.id, style: .destructive)
+            rightStack.addArrangedSubview(restartBtn)
+            rightStack.addArrangedSubview(stopBtn)
+        } else {
+            let startBtn = makeActionButton(String(localized: "Start"), action: "start", id: item.id, style: .primary)
+            rightStack.addArrangedSubview(startBtn)
+        }
+
+        let rowStack = NSStackView(views: [dot, textStack, NSView(), rightStack])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .centerY
+        rowStack.spacing = 12
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(rowStack)
+
+        NSLayoutConstraint.activate([
+            rowStack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+            rowStack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -10),
+            rowStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+
+    private func makeActionButton(_ title: String, action: String, id: String, style: RXNativeButtonStyle = .secondary) -> NSButton {
+        let btn = RXNativeButton(title: title, style: style, size: .small, target: self, action: #selector(onContainerAction(_:)))
+        btn.identifier = NSUserInterfaceItemIdentifier("\(action)|\(id)")
+        return btn
+    }
+
+    @objc private func onRefreshTapped() {
+        Task { await refresh() }
+    }
+
+    @objc private func onContainerAction(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue else { return }
+        let parts = raw.split(separator: "|", maxSplits: 1)
+        guard parts.count == 2 else { return }
+        let action = String(parts[0])
+        let id = String(parts[1])
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.busyIDs.insert(id)
+            self.tableView.reloadData()
+            _ = await self.session.run("docker \(action) \(id)", timeout: 20)
+            self.busyIDs.remove(id)
+            await self.refresh()
+        }
     }
 }

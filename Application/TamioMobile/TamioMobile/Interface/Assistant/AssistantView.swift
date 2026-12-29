@@ -986,6 +986,7 @@ struct AssistantView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .appleSoftTopEdgeEffect()
     }
 
     // MARK: - Pinned Skills Strip
@@ -1168,7 +1169,7 @@ private struct AssistantTabBarAccessoryComposer: View {
     }
 }
 
-// MARK: - Target Scope Picker Sheet
+// MARK: - Target Scope Picker Sheet (Pure UIKit)
 
 private struct TargetScopePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -1176,90 +1177,138 @@ private struct TargetScopePickerSheet: View {
     let groups: [String]
     @Binding var scope: AssistantTargetScope
 
-    @State private var selectedIDs: Set<RDMachine.ID> = []
-
     var body: some View {
-        NavigationStack {
-            List {
-                Section("Quick Scope") {
-                    Button {
-                        scope = .all
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Label("All Servers (\(machines.count))", systemImage: "server.rack")
-                            Spacer()
-                            if scope == .all {
-                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                            }
-                        }
-                    }
-                    .foregroundStyle(.primary)
+        TargetScopePickerBridge(
+            machines: machines,
+            groups: groups,
+            initialScope: scope,
+            onApply: { next in
+                scope = next
+                dismiss()
+            },
+            onCancel: { dismiss() }
+        )
+        .ignoresSafeArea()
+    }
+}
 
-                    ForEach(groups, id: \.self) { group in
-                        let count = machines.filter { $0.group == group }.count
-                        Button {
-                            scope = .group(group)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Label("\(group) (\(count))", systemImage: "folder")
-                                Spacer()
-                                if scope == .group(group) {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                        .foregroundStyle(.primary)
-                    }
-                }
+private struct TargetScopePickerBridge: UIViewControllerRepresentable {
+    let machines: [RDMachine]
+    let groups: [String]
+    let initialScope: AssistantTargetScope
+    let onApply: (AssistantTargetScope) -> Void
+    let onCancel: () -> Void
 
-                Section("Select Specific Servers") {
-                    ForEach(machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { machine in
-                        let picked = selectedIDs.contains(machine.id)
-                        Button {
-                            if picked { selectedIDs.remove(machine.id) } else { selectedIDs.insert(machine.id) }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(picked ? Color.accentColor : .secondary)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(machine.name)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(machine.remoteAddress)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    func makeUIViewController(context _: Context) -> UINavigationController {
+        UINavigationController(rootViewController: TargetScopePickerViewController(
+            machines: machines,
+            groups: groups,
+            initialScope: initialScope,
+            onApply: onApply,
+            onCancel: onCancel
+        ))
+    }
+
+    func updateUIViewController(_: UINavigationController, context _: Context) {}
+}
+
+@MainActor
+private final class TargetScopePickerViewController: UITableViewController {
+    private let sortedMachines: [RDMachine]
+    private let groups: [String]
+    private let currentScope: AssistantTargetScope
+    private var selectedIDs: Set<RDMachine.ID>
+    private let onApply: (AssistantTargetScope) -> Void
+    private let onCancel: () -> Void
+    private weak var applyItem: UIBarButtonItem?
+
+    init(
+        machines: [RDMachine],
+        groups: [String],
+        initialScope: AssistantTargetScope,
+        onApply: @escaping (AssistantTargetScope) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        sortedMachines = machines.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        self.groups = groups
+        currentScope = initialScope
+        if case let .hosts(ids) = initialScope {
+            selectedIDs = ids
+        } else {
+            selectedIDs = []
+        }
+        self.onApply = onApply
+        self.onCancel = onCancel
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Target Servers")
+        tableView.applySoftTopEdgeEffect()
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: String(localized: "Cancel"), style: .plain, target: self, action: #selector(handleCancel))
+        let apply = UIBarButtonItem(title: String(localized: "Apply"), style: .done, target: self, action: #selector(handleApply))
+        apply.isEnabled = !selectedIDs.isEmpty
+        applyItem = apply
+        navigationItem.rightBarButtonItem = apply
+    }
+
+    override func numberOfSections(in _: UITableView) -> Int { 2 }
+
+    override func tableView(_: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? String(localized: "Quick Scope") : String(localized: "Select Specific Servers")
+    }
+
+    override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? (1 + groups.count) : sortedMachines.count
+    }
+
+    override func tableView(_: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        var cfg = cell.defaultContentConfiguration()
+        if indexPath.section == 0 {
+            if indexPath.row == 0 {
+                cfg.text = String(localized: "All Servers (\(sortedMachines.count))")
+                cfg.image = UIImage(systemName: "server.rack")
+                cell.accessoryType = (currentScope == .all) ? .checkmark : .none
+            } else {
+                let g = groups[indexPath.row - 1]
+                let count = sortedMachines.filter { $0.group == g }.count
+                cfg.text = "\(g) (\(count))"
+                cfg.image = UIImage(systemName: "folder")
+                cell.accessoryType = (currentScope == .group(g)) ? .checkmark : .none
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Target Servers")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        scope = selectedIDs.isEmpty ? .all : .hosts(selectedIDs)
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(selectedIDs.isEmpty)
-                }
-            }
-            .onAppear {
-                if case let .hosts(ids) = scope {
-                    selectedIDs = ids
-                }
-            }
+        } else {
+            let m = sortedMachines[indexPath.row]
+            let picked = selectedIDs.contains(m.id)
+            cfg.text = m.name
+            cfg.secondaryText = m.remoteAddress
+            cfg.secondaryTextProperties.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            cfg.secondaryTextProperties.color = .secondaryLabel
+            cfg.image = UIImage(systemName: picked ? "checkmark.circle.fill" : "circle")
+            cfg.imageProperties.tintColor = picked ? .tintColor : .secondaryLabel
+        }
+        cell.contentConfiguration = cfg
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 0 {
+            onApply(indexPath.row == 0 ? .all : .group(groups[indexPath.row - 1]))
+        } else {
+            let id = sortedMachines[indexPath.row].id
+            if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+            applyItem?.isEnabled = !selectedIDs.isEmpty
+            tableView.reloadRows(at: [indexPath], with: .none)
         }
     }
+
+    @objc private func handleCancel() { onCancel() }
+    @objc private func handleApply() { onApply(selectedIDs.isEmpty ? .all : .hosts(selectedIDs)) }
 }
 
 private struct ConversationMarkdownTransferable: Transferable, Sendable {

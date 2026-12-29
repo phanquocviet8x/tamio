@@ -50,10 +50,11 @@ class SnippetExecuteContext: ObservableObject {
         updateProgress()
         for idx in 0 ..< machineGroup.count {
             let machine = machineGroup[idx]
-            let shell = shellGroup[idx]
+            nonisolated(unsafe) let shell = shellGroup[idx]
             let term = terminalGroup[idx]
+            nonisolated(unsafe) let target = self
             SnippetExecuteContext.queue.async {
-                self.createExecute(for: machine, shell: shell, term: term)
+                target.createExecute(for: machine, shell: shell, term: term)
             }
         }
     }
@@ -121,7 +122,7 @@ class SnippetExecuteContext: ObservableObject {
             defer { updateProgress() }
             let index = machineGroup.firstIndex { $0.id == mid }
             if let index {
-                let shell = shellGroup[index]
+                nonisolated(unsafe) let shell = shellGroup[index]
                 SnippetExecuteContext.queue.async {
                     shell.requestDisconnectAndWait()
                 }

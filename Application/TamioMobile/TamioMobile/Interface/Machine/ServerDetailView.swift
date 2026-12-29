@@ -12,17 +12,44 @@
 //  - Containers: crisp Docker rows with CPU ring, MEM, R/W, ↑/↓ & actions.
 //
 
+import Combine
 import MachineStatus
 import MachineStatusView
 import SwiftUI
 import TamioDesign
 import TamioModule
+import UIKit
 
 struct ServerDetailView: View {
     let machineID: RDMachine.ID
     var embedded = false
+    @Environment(\.serverActions) private var actions
 
-    enum SectionTab: CaseIterable, Hashable {
+    var body: some View {
+        ServerDetailBridge(machineID: machineID, embedded: embedded, actions: actions)
+            .ignoresSafeArea()
+            .appleGroupedBackground()
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ServerDetailBridge: UIViewControllerRepresentable {
+    let machineID: RDMachine.ID
+    let embedded: Bool
+    let actions: ServerActionHandlers
+
+    func makeUIViewController(context _: Context) -> ServerDetailViewController {
+        ServerDetailViewController(machineID: machineID, embedded: embedded, actions: actions)
+    }
+
+    func updateUIViewController(_ vc: ServerDetailViewController, context _: Context) {
+        vc.update(machineID: machineID, actions: actions)
+    }
+}
+
+@MainActor
+final class ServerDetailViewController: UIViewController {
+    enum SectionTab: Int, CaseIterable {
         case overview
         case charts
         case processes
@@ -47,372 +74,740 @@ struct ServerDetailView: View {
         }
     }
 
-    @EnvironmentObject private var store: TamioStore
-    @Environment(\.serverActions) private var actions
-    @ObservedObject private var live = LiveStatusCenter.shared
+    private var machineID: RDMachine.ID
+    private let embedded: Bool
+    private var actions: ServerActionHandlers
+    private let store = TamioStore.shared
+    private let live = LiveStatusCenter.shared
+    private var cancellables = Set<AnyCancellable>()
 
-    @State private var tab: SectionTab = .overview
+    private var selectedTab: SectionTab = .overview
+    private var activeChild: UIViewController?
+    private var activeSessionID: MonitorSession.ID?
+    private var activeTab: SectionTab?
+    private var heldSession: MonitorSession?
+    private var isVisibleOnScreen = false
+
+    private let contentHost = UIView()
+    private var emptyView: UIContentUnavailableView?
+    private let tabPillStack = UIStackView()
+    private var tabButtons: [SectionTab: UIButton] = [:]
+    private weak var actionsItem: UIBarButtonItem?
+    private weak var switcherBarItem: UIBarButtonItem?
 
     private var machine: RDMachine { store.machineGroup[machineID] }
 
-    var body: some View {
-        Group {
-            if let session = live.session(for: machineID) {
-                Group {
-                    switch tab {
-                    case .overview:
-                        DetailOverviewTab(session: session, machineID: machineID)
-                            .id(session.id)
-                    case .charts:
-                        DetailChartsTab(session: session, machineID: machineID)
-                            .id(session.id)
-                    case .processes:
-                        DetailProcessesTab(session: session, machineID: machineID)
-                    case .containers:
-                        DetailContainersTab(session: session, machineID: machineID)
-                    }
-                }
-                .onAppear { session.holdDetail() }
-                .onDisappear { session.releaseDetail() }
-            } else {
-                ContentUnavailableView {
-                    Label("No Live Status", systemImage: "waveform.path.ecg")
-                } description: {
-                    Text("Enable Live Server Status in Settings and assign credentials to inspect real-time metrics.")
-                } actions: {
-                    Button("Open Terminal") {
-                        actions.openTerminal(machineID)
-                    }
-                    .appleProminentButton()
-                }
-                .appleGroupedBackground()
-            }
-        }
-        .appleGroupedBackground()
-        .navigationTitle(store.machineRedacted == .all ? String(localized: "Server") : machine.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
-                    ServerMenuItems(machine: machineID)
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                }
-                .accessibilityLabel("Server Actions")
+    init(machineID: RDMachine.ID, embedded: Bool = false, actions: ServerActionHandlers = .ios) {
+        self.machineID = machineID
+        self.embedded = embedded
+        self.actions = actions
+        super.init(nibName: nil, bundle: nil)
+    }
 
-                // Compact 3-icon switcher matching iOS 26 Liquid Glass toolbar aesthetic
-                HStack(spacing: 2) {
-                    ForEach(SectionTab.allCases, id: \.self) { item in
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) { tab = item }
-                        } label: {
-                            Image(systemName: item.systemImage)
-                                .font(.system(size: 14, weight: tab == item ? .semibold : .regular))
-                                .foregroundStyle(tab == item ? Color.primary : Color.secondary)
-                                .frame(width: 30, height: 28)
-                                .background(
-                                    tab == item ? Color.primary.opacity(0.1) : Color.clear,
-                                    in: Circle()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.accessibilityTitle)
-                    }
-                }
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func update(machineID nextID: RDMachine.ID, actions nextActions: ServerActionHandlers) {
+        actions = nextActions
+        guard nextID != machineID else {
+            refreshToolbar()
+            return
+        }
+        machineID = nextID
+        activeSessionID = nil
+        refreshTitle()
+        refreshToolbar()
+        syncSession()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = RXNativeColor.window
+        navigationItem.largeTitleDisplayMode = .never
+
+        contentHost.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(contentHost)
+        NSLayoutConstraint.activate([
+            contentHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentHost.topAnchor.constraint(equalTo: view.topAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        setupToolbar()
+        refreshTitle()
+        bindStores()
+        syncSession()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isVisibleOnScreen = true
+        mirrorNavItem()
+        syncHeldSession(live.session(for: machineID))
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isVisibleOnScreen = false
+        syncHeldSession(nil)
+    }
+
+    private func setupToolbar() {
+        tabPillStack.axis = .horizontal
+        tabPillStack.alignment = .center
+        tabPillStack.spacing = 2
+        for item in SectionTab.allCases {
+            let btn = UIButton(type: .system)
+            btn.layer.cornerRadius = 14
+            btn.layer.cornerCurve = .continuous
+            btn.accessibilityLabel = item.accessibilityTitle
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                btn.widthAnchor.constraint(equalToConstant: 30),
+                btn.heightAnchor.constraint(equalToConstant: 28),
+            ])
+            btn.addAction(UIAction { [weak self] _ in
+                self?.selectTab(item)
+            }, for: .touchUpInside)
+            tabButtons[item] = btn
+            tabPillStack.addArrangedSubview(btn)
+        }
+        let switcherItem = UIBarButtonItem(customView: tabPillStack)
+        let actionsImage = UIImage(
+            systemName: "ellipsis.circle",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        )
+        let actionsBtn = UIBarButtonItem(
+            image: actionsImage,
+            menu: makeServerActionsMenu()
+        )
+        actionsBtn.accessibilityLabel = String(localized: "Server Actions")
+        switcherBarItem = switcherItem
+        actionsItem = actionsBtn
+        let spacer = UIBarButtonItem.fixedSpace(10)
+        navigationItem.rightBarButtonItems = [actionsBtn, spacer, switcherItem]
+        updateTabButtons(animated: false)
+        mirrorNavItem()
+    }
+
+    private func mirrorNavItem() {
+        guard let parent, !(parent is UINavigationController) else { return }
+        parent.navigationItem.title = navigationItem.title
+        parent.navigationItem.largeTitleDisplayMode = .never
+        parent.navigationItem.rightBarButtonItems = navigationItem.rightBarButtonItems
+    }
+
+    private func bindStores() {
+        store.$machineGroup
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.refreshTitle()
+                self?.refreshToolbar()
+            }
+            .store(in: &cancellables)
+        store.$machineRedacted
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshTitle() }
+            .store(in: &cancellables)
+        live.$sessions
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.syncSession() }
+            .store(in: &cancellables)
+    }
+
+    private func refreshTitle() {
+        title = store.machineRedacted == .all ? String(localized: "Server") : machine.name
+        navigationItem.title = title
+        mirrorNavItem()
+    }
+
+    private func refreshToolbar() {
+        actionsItem?.menu = makeServerActionsMenu()
+        mirrorNavItem()
+    }
+
+    private func makeServerActionsMenu() -> UIMenu {
+        let id = machineID
+        let act = actions
+        let tools = UIMenu(options: .displayInline, children: [
+            UIAction(title: String(localized: "Open Terminal"), image: UIImage(systemName: "terminal")) { _ in act.openTerminal(id) },
+            UIAction(title: String(localized: "Open Files"), image: UIImage(systemName: "folder")) { _ in act.openFiles(id) },
+            UIAction(title: String(localized: "Open Monitor"), image: UIImage(systemName: "waveform.path.ecg")) { _ in act.openMonitor(id) },
+            UIAction(title: String(localized: "New Terminal"), image: UIImage(systemName: "plus.rectangle")) { _ in
+                TerminalManager.shared.begin(for: id, force: true)
+            },
+        ])
+        let edit = UIMenu(options: .displayInline, children: [
+            UIAction(title: String(localized: "Edit…"), image: UIImage(systemName: "pencil")) { _ in act.edit(id) },
+            UIAction(title: String(localized: "Duplicate"), image: UIImage(systemName: "plus.square.on.square")) { _ in ServerActions.duplicate(id) },
+            UIAction(title: String(localized: "Copy Address"), image: UIImage(systemName: "doc.on.doc")) { _ in ServerActions.copyAddress(id) },
+            UIAction(title: String(localized: "Copy SSH Command"), image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { _ in ServerActions.copyCommand(id) },
+            UIAction(title: String(localized: "Forget Host Key…"), image: UIImage(systemName: "key.slash")) { _ in ServerActions.forgetHostKey(id) },
+        ])
+        let danger = UIMenu(options: .displayInline, children: [
+            UIAction(title: String(localized: "Delete…"), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in ServerActions.delete([id]) },
+        ])
+        return UIMenu(children: [tools, edit, danger])
+    }
+
+    private func selectTab(_ next: SectionTab) {
+        guard next != selectedTab else { return }
+        selectedTab = next
+        updateTabButtons(animated: true)
+        syncSession()
+    }
+
+    private func updateTabButtons(animated: Bool) {
+        let apply = {
+            for item in SectionTab.allCases {
+                guard let btn = self.tabButtons[item] else { continue }
+                let selected = (item == self.selectedTab)
+                let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: selected ? .semibold : .regular)
+                btn.setImage(UIImage(systemName: item.systemImage, withConfiguration: cfg), for: .normal)
+                btn.tintColor = selected ? .label : .secondaryLabel
+                btn.backgroundColor = selected ? UIColor.label.withAlphaComponent(0.10) : .clear
             }
         }
+        if animated {
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                apply()
+            }
+        } else {
+            apply()
+        }
+    }
+
+    private func syncHeldSession(_ next: MonitorSession?) {
+        if heldSession?.id == next?.id { return }
+        heldSession?.releaseDetail()
+        heldSession = next
+        heldSession?.holdDetail()
+    }
+
+    private func syncSession() {
+        guard let session = live.session(for: machineID) else {
+            syncHeldSession(nil)
+            removeActiveChild()
+            showEmptyState()
+            return
+        }
+        if isVisibleOnScreen { syncHeldSession(session) }
+        hideEmptyState()
+
+        if activeSessionID == session.id, activeTab == selectedTab, let existing = activeChild {
+            switch existing {
+            case let vc as DetailOverviewViewController: vc.update(session: session, machineID: machineID)
+            case let vc as MobileChartsViewController: vc.update(session: session, machineID: machineID)
+            case let vc as MobileProcessesViewController: vc.update(session: session, machineID: machineID, actions: actions)
+            case let vc as MobileContainersViewController: vc.update(session: session, machineID: machineID, actions: actions)
+            default: break
+            }
+            return
+        }
+
+        removeActiveChild()
+        let child: UIViewController
+        switch selectedTab {
+        case .overview:
+            child = DetailOverviewViewController(session: session, machineID: machineID)
+        case .charts:
+            child = MobileChartsViewController(session: session, machineID: machineID)
+        case .processes:
+            child = MobileProcessesViewController(session: session, machineID: machineID, actions: actions)
+        case .containers:
+            child = MobileContainersViewController(session: session, machineID: machineID, actions: actions)
+        }
+        addChild(child)
+        child.view.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(child.view)
+        NSLayoutConstraint.activate([
+            child.view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            child.view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+            child.view.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            child.view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
+        ])
+        child.didMove(toParent: self)
+        activeChild = child
+        activeSessionID = session.id
+        activeTab = selectedTab
+    }
+
+    private func removeActiveChild() {
+        guard let activeChild else { return }
+        activeChild.willMove(toParent: nil)
+        activeChild.view.removeFromSuperview()
+        activeChild.removeFromParent()
+        self.activeChild = nil
+        activeSessionID = nil
+        activeTab = nil
+    }
+
+    private func showEmptyState() {
+        guard emptyView == nil else { return }
+        var cfg = UIContentUnavailableConfiguration.empty()
+        cfg.image = UIImage(systemName: "waveform.path.ecg")
+        cfg.text = String(localized: "No Live Status")
+        cfg.secondaryText = String(localized: "Enable Live Server Status in Settings and assign credentials to inspect real-time metrics.")
+        var btn = UIButton.Configuration.filled()
+        btn.title = String(localized: "Open Terminal")
+        btn.cornerStyle = .capsule
+        cfg.button = btn
+        cfg.buttonProperties.primaryAction = UIAction { [weak self] _ in
+            guard let self else { return }
+            self.actions.openTerminal(self.machineID)
+        }
+        let view = UIContentUnavailableView(configuration: cfg)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+            view.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            view.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
+        ])
+        emptyView = view
+    }
+
+    private func hideEmptyState() {
+        emptyView?.removeFromSuperview()
+        emptyView = nil
     }
 }
 
-// MARK: - Overview Tab
+// MARK: - Overview Tab (Pure UIKit + CoreGraphics)
 
-private struct DetailOverviewTab: View {
-    @ObservedObject var session: MonitorSession
-    let machineID: RDMachine.ID
-    @EnvironmentObject private var store: TamioStore
+@MainActor
+private final class DetailOverviewViewController: UIViewController {
+    private var session: MonitorSession
+    private var machineID: RDMachine.ID
+    private let store = TamioStore.shared
+    private var cancellables = Set<AnyCancellable>()
+    private var virtualExpanded = false
+    private var previousMetricValues: [String: String] = [:]
 
-    private var machine: RDMachine { store.machineGroup[machineID] }
-
-    var body: some View {
-        let status = session.status
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if !status.system.releaseName.isEmpty {
-                    Text(status.system.releaseName)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-                        .textSelection(.enabled)
-                }
-
-                notesAndRenewalBlock
-
-                if status.hasData {
-                    cpuBlock(status)
-                    memoryBlock(status)
-                    networkBlock(status)
-                    ForEach(status.fileSystem.elements, id: \.mountPoint) { disk in
-                        diskBlock(disk, io: ioDevice(for: disk, in: status))
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Loading metrics…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 48)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
-        }
-        .appleGroupedBackground()
+    private func animateMetric(_ label: UILabel, key: String, value: String) {
+        let scoped = "\(machineID.uuidString):\(key)"
+        let prev = previousMetricValues[scoped]
+        previousMetricValues[scoped] = value
+        label.rxAnimateNumericChange(from: prev, to: value)
     }
 
-    @ViewBuilder
-    private var notesAndRenewalBlock: some View {
+    private let scrollView = UIScrollView()
+    private let stack = UIStackView()
+
+    init(session: MonitorSession, machineID: RDMachine.ID) {
+        self.session = session
+        self.machineID = machineID
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        scrollView.applySoftTopEdgeEffect()
+        view.backgroundColor = RXNativeColor.window
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = true
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 12
+
+        scrollView.addSubview(stack)
+        view.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -14),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -28),
+        ])
+        bind()
+        render()
+    }
+
+    func update(session: MonitorSession, machineID: RDMachine.ID) {
+        guard self.session.id != session.id || self.machineID != machineID else { return }
+        self.session = session
+        self.machineID = machineID
+        bind()
+        render()
+    }
+
+    private func bind() {
+        cancellables.removeAll()
+        session.$lastUpdate
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.render()
+            }
+            .store(in: &cancellables)
+        store.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.render() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func render() {
+        for v in stack.arrangedSubviews {
+            stack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        let machine = store.machineGroup[machineID]
+        let status = session.status
+
+        if !status.system.releaseName.isEmpty {
+            let osRow = UIStackView()
+            osRow.axis = .horizontal
+            osRow.alignment = .center
+            osRow.spacing = 8
+            if let img = OSLogo.platformImage(for: status.system.releaseName) {
+                let tint = OSLogo.platformTintColor(for: status.system.releaseName)
+                let badge = UIView()
+                badge.backgroundColor = tint.withAlphaComponent(0.14)
+                badge.layer.cornerRadius = 6
+                badge.layer.cornerCurve = .continuous
+                badge.layer.borderWidth = 0.5
+                badge.layer.borderColor = tint.withAlphaComponent(0.24).cgColor
+                badge.translatesAutoresizingMaskIntoConstraints = false
+                let iv = UIImageView(image: img)
+                iv.tintColor = tint
+                iv.contentMode = .scaleAspectFit
+                iv.translatesAutoresizingMaskIntoConstraints = false
+                badge.addSubview(iv)
+                NSLayoutConstraint.activate([
+                    badge.widthAnchor.constraint(equalToConstant: 24),
+                    badge.heightAnchor.constraint(equalToConstant: 24),
+                    iv.widthAnchor.constraint(equalToConstant: 14),
+                    iv.heightAnchor.constraint(equalToConstant: 14),
+                    iv.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+                    iv.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                ])
+                osRow.addArrangedSubview(badge)
+            }
+            let osLbl = UILabel()
+            osLbl.text = status.system.releaseName
+            osLbl.font = UIFont.preferredFont(forTextStyle: .footnote)
+            osLbl.textColor = RXNativeColor.inkSecondary
+            osLbl.numberOfLines = 0
+            osRow.addArrangedSubview(osLbl)
+            stack.addArrangedSubview(osRow)
+        }
+
+        if let notesCard = makeNotesAndRenewalCard(machine: machine) {
+            stack.addArrangedSubview(notesCard)
+        }
+
+        if status.hasData {
+            stack.addArrangedSubview(makeCPUCard(status))
+            stack.addArrangedSubview(makeMemoryCard(status))
+            stack.addArrangedSubview(makeNetworkCard(status))
+            for disk in status.fileSystem.elements {
+                stack.addArrangedSubview(makeDiskCard(disk, io: ioDevice(for: disk, in: status)))
+            }
+        } else {
+            let spin = UIActivityIndicatorView(style: .medium)
+            spin.startAnimating()
+            let lbl = UILabel()
+            lbl.text = String(localized: "Loading metrics…")
+            lbl.font = UIFont.preferredFont(forTextStyle: .subheadline)
+            lbl.textColor = RXNativeColor.inkSecondary
+            let row = UIStackView(arrangedSubviews: [spin, lbl])
+            row.axis = .horizontal
+            row.alignment = .center
+            row.spacing = 10
+            let holder = UIView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            holder.addSubview(row)
+            NSLayoutConstraint.activate([
+                holder.heightAnchor.constraint(equalToConstant: 120),
+                row.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+                row.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+            ])
+            stack.addArrangedSubview(holder)
+        }
+    }
+
+    private func makeCard(_ views: [UIView]) -> UIView {
+        let box = UIView()
+        box.backgroundColor = RXNativeColor.surface
+        box.layer.cornerRadius = 16
+        box.layer.cornerCurve = .continuous
+        let inner = UIStackView(arrangedSubviews: views)
+        inner.axis = .vertical
+        inner.spacing = 12
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: box.topAnchor, constant: 14),
+            inner.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -14),
+            inner.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+            inner.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+        ])
+        return box
+    }
+
+    private func makeDivider() -> UIView {
+        let d = UIView()
+        d.backgroundColor = RXNativeColor.hairline
+        d.translatesAutoresizingMaskIntoConstraints = false
+        d.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)).isActive = true
+        return d
+    }
+
+    private func makeStatCell(title: String, value: String, unit: String = "", dot: UIColor? = nil, metricKey: String? = nil) -> UIView {
+        let top = UIStackView()
+        top.axis = .horizontal
+        top.alignment = .center
+        top.spacing = 4
+        if let dot {
+            let pill = UIView()
+            pill.backgroundColor = dot
+            pill.layer.cornerRadius = 1.75
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([pill.widthAnchor.constraint(equalToConstant: 3.5), pill.heightAnchor.constraint(equalToConstant: 10)])
+            top.addArrangedSubview(pill)
+        }
+        let titleLbl = UILabel()
+        titleLbl.text = title
+        titleLbl.font = RXNativeFont.caption
+        titleLbl.textColor = RXNativeColor.inkSecondary
+        titleLbl.setContentHuggingPriority(.required, for: .horizontal)
+        top.addArrangedSubview(titleLbl)
+
+        let valLbl = UILabel()
+        valLbl.text = value
+        valLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        valLbl.textColor = RXNativeColor.ink
+        valLbl.setContentHuggingPriority(.required, for: .horizontal)
+        if let metricKey { animateMetric(valLbl, key: metricKey, value: value) }
+
+        let bottom = UIStackView(arrangedSubviews: [valLbl])
+        bottom.axis = .horizontal
+        bottom.alignment = .firstBaseline
+        bottom.spacing = 2
+        if !unit.isEmpty {
+            let unitLbl = UILabel()
+            unitLbl.text = unit
+            unitLbl.font = UIFont.systemFont(ofSize: 10.5)
+            unitLbl.textColor = RXNativeColor.inkSecondary
+            unitLbl.setContentHuggingPriority(.required, for: .horizontal)
+            bottom.addArrangedSubview(unitLbl)
+        }
+
+        let cell = UIStackView(arrangedSubviews: [top, bottom])
+        cell.axis = .vertical
+        cell.alignment = .leading
+        cell.spacing = 4
+        cell.setContentHuggingPriority(.required, for: .horizontal)
+        return cell
+    }
+
+    private func makeNotesAndRenewalCard(machine: RDMachine) -> UIView? {
         let showNotes = store.showServerNotes && !machine.trimmedComment.isEmpty
         let showRenewal = store.showRenewalReminder && machine.renewalEnabled && machine.renewalDate != nil
-        if showNotes || showRenewal {
-            card {
-                if showRenewal, let date = machine.renewalDate, let badge = machine.renewalBadgeText(), let urgency = machine.renewalUrgency() {
-                    let tint: Color = switch urgency {
-                    case .expired: .red
-                    case .urgent: .orange
-                    case .soon: .yellow
-                    case .normal: .secondary
-                    }
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(urgency == .soon ? .orange : tint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(badge)
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(urgency == .soon ? .orange : tint)
-                                if !machine.formattedRenewalPrice.isEmpty {
-                                    Text("· \(machine.formattedRenewalPrice)")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Text("\(date.formatted(date: .abbreviated, time: .omitted)) · \(machine.renewalCycle.localizedTitle)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 4)
-                        if machine.renewalCycle != .custom {
-                            Button("Renewed") {
-                                var updated = machine
-                                updated.advanceRenewalCycle()
-                                store.machineGroup.insert(updated)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                }
+        guard showNotes || showRenewal else { return nil }
+        var sections: [UIView] = []
 
-                if showNotes, showRenewal {
-                    Divider()
-                }
-
-                if showNotes {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("Notes", systemImage: "note.text")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(machine.trimmedComment)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+        if showRenewal, let date = machine.renewalDate, let badge = machine.renewalBadgeText(), let urgency = machine.renewalUrgency() {
+            let tint: UIColor = switch urgency {
+            case .expired: .systemRed
+            case .urgent, .soon: .systemOrange
+            case .normal: RXNativeColor.inkSecondary
             }
+            let icon = UIImageView(image: UIImage(systemName: "calendar.badge.clock"))
+            icon.tintColor = tint
+            icon.contentMode = .scaleAspectFit
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20)])
+            let topText = machine.formattedRenewalPrice.isEmpty ? badge : "\(badge) · \(machine.formattedRenewalPrice)"
+            let topLbl = UILabel(); topLbl.text = topText; topLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold); topLbl.textColor = tint
+            let subLbl = UILabel(); subLbl.text = "\(date.formatted(date: .abbreviated, time: .omitted)) · \(machine.renewalCycle.localizedTitle)"; subLbl.font = RXNativeFont.caption; subLbl.textColor = RXNativeColor.inkSecondary
+            let texts = UIStackView(arrangedSubviews: [topLbl, subLbl]); texts.axis = .vertical; texts.spacing = 2
+            let row = UIStackView(arrangedSubviews: [icon, texts])
+            row.axis = .horizontal; row.alignment = .center; row.spacing = 10
+            if machine.renewalCycle != .custom {
+                var cfg = UIButton.Configuration.tinted()
+                cfg.title = String(localized: "Renewed")
+                cfg.buttonSize = .small
+                let btn = UIButton(configuration: cfg)
+                btn.addTarget(self, action: #selector(markRenewed), for: .touchUpInside)
+                row.addArrangedSubview(btn)
+            }
+            sections.append(row)
         }
+        if showNotes, showRenewal { sections.append(makeDivider()) }
+        if showNotes {
+            let head = UILabel(); head.text = String(localized: "Notes"); head.font = RXNativeFont.caption; head.textColor = RXNativeColor.inkSecondary
+            let body = UILabel(); body.text = machine.trimmedComment; body.font = UIFont.preferredFont(forTextStyle: .subheadline); body.textColor = RXNativeColor.ink; body.numberOfLines = 0
+            let notes = UIStackView(arrangedSubviews: [head, body]); notes.axis = .vertical; notes.spacing = 4
+            sections.append(notes)
+        }
+        return makeCard(sections)
     }
 
-    private func card(@ViewBuilder _ content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func statCell(_ title: LocalizedStringKey, value: String, unit: String = "", dot: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                if let dot {
-                    Capsule().fill(dot).frame(width: 3.5, height: 10)
-                }
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                if !unit.isEmpty {
-                    Text(unit)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func cpuBlock(_ status: ServerStatus) -> some View {
+    private func makeCPUCard(_ status: ServerStatus) -> UIView {
         let s = status.processor.summary
         let idle = max(0, 100 - Double(s.sumUsed))
-        return card {
-            HStack(alignment: .top, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text("\(Int(Double(s.sumUsed).rounded()))")
-                        .font(.system(size: 32, weight: .regular).monospacedDigit())
-                        .contentTransition(.numericText())
-                    Text("%")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(minWidth: 64, alignment: .leading)
 
-                statCell("Sys", value: "\(Int(Double(s.sumSystem).rounded()))", unit: "%", dot: .red)
-                statCell("User", value: "\(Int(Double(s.sumUser).rounded()))", unit: "%", dot: .green)
-                statCell("Nice", value: "\(Int(Double(s.sumNice).rounded()))", unit: "%", dot: .purple)
-                statCell("I/O Wait", value: "\(Int(Double(s.sumIOWait).rounded()))", unit: "%", dot: .yellow)
-            }
+        let pctLbl = UILabel()
+        let cpuText = "\(Int(Double(s.sumUsed).rounded()))"
+        pctLbl.text = cpuText
+        pctLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 32, weight: .regular)
+        pctLbl.textColor = RXNativeColor.ink
+        pctLbl.setContentHuggingPriority(.required, for: .horizontal)
+        animateMetric(pctLbl, key: "cpu.total", value: cpuText)
+        let symLbl = UILabel()
+        symLbl.text = "%"
+        symLbl.font = RXNativeFont.caption
+        symLbl.textColor = RXNativeColor.inkSecondary
+        symLbl.setContentHuggingPriority(.required, for: .horizontal)
+        let big = UIStackView(arrangedSubviews: [pctLbl, symLbl])
+        big.axis = .horizontal; big.alignment = .firstBaseline; big.spacing = 2
+        big.setContentHuggingPriority(.required, for: .horizontal)
 
-            DotMatrixHistoryBar(values: session.history.cpu)
+        let topSpacer = UIView()
+        topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let topRow = UIStackView(arrangedSubviews: [
+            big,
+            topSpacer,
+            makeStatCell(title: String(localized: "Sys"), value: "\(Int(Double(s.sumSystem).rounded()))", unit: "%", dot: .systemRed, metricKey: "cpu.sys"),
+            makeStatCell(title: String(localized: "User"), value: "\(Int(Double(s.sumUser).rounded()))", unit: "%", dot: .systemGreen, metricKey: "cpu.user"),
+            makeStatCell(title: String(localized: "Nice"), value: "\(Int(Double(s.sumNice).rounded()))", unit: "%", dot: .systemPurple, metricKey: "cpu.nice"),
+            makeStatCell(title: String(localized: "I/O Wait"), value: "\(Int(Double(s.sumIOWait).rounded()))", unit: "%", dot: .systemYellow, metricKey: "cpu.io"),
+        ])
+        topRow.axis = .horizontal; topRow.alignment = .top; topRow.spacing = 10
 
-            HStack(alignment: .center, spacing: 8) {
-                statCell("Cores", value: "\(status.cores)")
-                statCell("Idle", value: "\(Int(idle.rounded()))", unit: "%")
-                statCell("Uptime", value: RXFormat.duration(status.system.uptimeSec))
-                HStack(spacing: 8) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Load")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("1,5,15m")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    CleanLoadRings(
-                        load1: Double(status.system.load1),
-                        load5: Double(status.system.load5),
-                        load15: Double(status.system.load15),
-                        cores: status.cores
-                    )
-                }
-            }
-        }
+        let dots = DotMatrixHistoryUIView(values: session.history.cpu)
+        dots.translatesAutoresizingMaskIntoConstraints = false
+        dots.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        let loadLbl = UILabel(); loadLbl.text = String(localized: "Load"); loadLbl.font = RXNativeFont.caption; loadLbl.textColor = RXNativeColor.inkSecondary; loadLbl.textAlignment = .right
+        let loadSub = UILabel(); loadSub.text = "1,5,15m"; loadSub.font = UIFont.systemFont(ofSize: 10); loadSub.textColor = RXNativeColor.inkTertiary; loadSub.textAlignment = .right
+        let loadText = UIStackView(arrangedSubviews: [loadLbl, loadSub]); loadText.axis = .vertical; loadText.spacing = 1
+
+        let rings = CleanLoadRingsUIView(load1: Double(status.system.load1), load5: Double(status.system.load5), load15: Double(status.system.load15), cores: status.cores)
+        let loadGroup = UIStackView(arrangedSubviews: [loadText, rings]); loadGroup.axis = .horizontal; loadGroup.alignment = .center; loadGroup.spacing = 8
+        loadGroup.setContentHuggingPriority(.required, for: .horizontal)
+
+        let botSpacer = UIView()
+        botSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let botRow = UIStackView(arrangedSubviews: [
+            makeStatCell(title: String(localized: "Cores"), value: "\(status.cores)", metricKey: "cpu.cores"),
+            makeStatCell(title: String(localized: "Idle"), value: "\(Int(idle.rounded()))", unit: "%", metricKey: "cpu.idle"),
+            makeStatCell(title: String(localized: "Uptime"), value: RXFormat.duration(status.system.uptimeSec)),
+            botSpacer,
+            loadGroup,
+        ])
+        botRow.axis = .horizontal; botRow.alignment = .center; botRow.spacing = 14
+
+        return makeCard([topRow, dots, botRow])
     }
 
-    private func memoryBlock(_ status: ServerStatus) -> some View {
+    private func makeMemoryCard(_ status: ServerStatus) -> UIView {
         let mem = status.memory
         let free = RXFormat.bytes(mem.memFree * 1000)
         let used = RXFormat.bytes(status.memoryUsedKB * 1000)
         let cache = RXFormat.bytes(status.memoryCacheKB * 1000)
         let cacheFrac = mem.memTotal > 0 ? status.memoryCacheKB / mem.memTotal : 0
-        return card {
-            HStack(alignment: .center, spacing: 8) {
-                statCell("Free", value: free.value, unit: free.unit)
-                statCell("Used", value: used.value, unit: used.unit, dot: .green)
-                statCell("Cache", value: cache.value, unit: cache.unit, dot: .secondary.opacity(0.6))
-                CleanRingGauge(
-                    fraction: status.memoryUsedPercent / 100,
-                    secondaryFraction: cacheFrac,
-                    lineWidth: 5,
-                    size: 42,
-                    centerText: "\(Int(status.memoryUsedPercent.rounded()))%"
-                )
-            }
-        }
+        let ring = CleanRingGaugeUIView(fraction: status.memoryUsedPercent / 100, secondaryFraction: cacheFrac, centerText: "\(Int(status.memoryUsedPercent.rounded()))%")
+        let row = UIStackView(arrangedSubviews: [
+            makeStatCell(title: String(localized: "Free"), value: free.value, unit: free.unit, metricKey: "mem.free"),
+            makeStatCell(title: String(localized: "Used"), value: used.value, unit: used.unit, dot: .systemGreen, metricKey: "mem.used"),
+            makeStatCell(title: String(localized: "Cache"), value: cache.value, unit: cache.unit, dot: RXNativeColor.inkTertiary, metricKey: "mem.cache"),
+            ring,
+        ])
+        row.axis = .horizontal; row.alignment = .center; row.spacing = 8; row.distribution = .equalCentering
+        return makeCard([row])
     }
 
-    private func networkBlock(_ status: ServerStatus) -> some View {
+    private func makeNetworkCard(_ status: ServerStatus) -> UIView {
         let physical = status.network.elements.filter { !NetworkFilter.isVirtual($0.device) }
         let virtual = status.network.elements.filter { NetworkFilter.isVirtual($0.device) }
-        return card {
-            trafficRow(physical)
+        var views: [UIView] = physical.count > 1 ? [makeTrafficRow(physical, prefix: "all")] : []
 
-            if status.tcp.outSegments > 0 {
-                Divider()
-                HStack(spacing: 8) {
-                    statCell("Retrans", value: String(format: "%.0f", status.tcp.retransmitPercent), unit: "%")
-                    statCell("Active", value: compactCount(status.tcp.activeOpens))
-                    statCell("Passive", value: compactCount(status.tcp.passiveOpens))
-                    statCell("Fails", value: compactCount(status.tcp.attemptFails))
-                }
+        if status.tcp.outSegments > 0 {
+            if !views.isEmpty { views.append(makeDivider()) }
+            let tcp = UIStackView(arrangedSubviews: [
+                makeStatCell(title: String(localized: "Retrans"), value: String(format: "%.0f", status.tcp.retransmitPercent), unit: "%"),
+                makeStatCell(title: String(localized: "Active"), value: compactCount(status.tcp.activeOpens)),
+                makeStatCell(title: String(localized: "Passive"), value: compactCount(status.tcp.passiveOpens)),
+                makeStatCell(title: String(localized: "Fails"), value: compactCount(status.tcp.attemptFails)),
+            ])
+            tcp.axis = .horizontal; tcp.distribution = .fillEqually; tcp.spacing = 8
+            views.append(tcp)
+        }
+
+        for iface in physical {
+            if !views.isEmpty { views.append(makeDivider()) }
+            let icon = UIImageView(image: UIImage(systemName: iface.device.hasPrefix("w") ? "wifi" : "network"))
+            icon.tintColor = .systemGreen
+            icon.contentMode = .scaleAspectFit
+            icon.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 16), icon.heightAnchor.constraint(equalToConstant: 16)])
+            let name = UILabel(); name.text = iface.device; name.font = RXNativeFont.bodyStrong; name.textColor = RXNativeColor.ink
+            name.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            let head = UIStackView(arrangedSubviews: [icon, name])
+            head.axis = .horizontal; head.alignment = .center; head.spacing = 6
+            if let ip = status.addresses[iface.device] {
+                let ipLbl = UILabel(); ipLbl.text = ip; ipLbl.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular); ipLbl.textColor = RXNativeColor.inkSecondary; ipLbl.textAlignment = .right
+                head.addArrangedSubview(ipLbl)
+            } else {
+                head.addArrangedSubview(UIView())
             }
+            let block = UIStackView(arrangedSubviews: [head, makeTrafficRow([iface], prefix: iface.device)])
+            block.axis = .vertical; block.spacing = 8
+            views.append(block)
+        }
 
-            ForEach(physical) { iface in
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: iface.device.hasPrefix("w") ? "wifi" : "network")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                        Text(iface.device)
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        if let ip = status.addresses[iface.device] {
-                            Text(ip)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    trafficRow([iface])
-                }
+        if !virtual.isEmpty {
+            views.append(makeDivider())
+            let toggleBtn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.plain()
+            cfg.title = "\(String(localized: "Virtual Interfaces")) (\(virtual.count))"
+            cfg.image = UIImage(systemName: virtualExpanded ? "chevron.down" : "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+            cfg.imagePlacement = .trailing
+            cfg.imagePadding = 6
+            cfg.baseForegroundColor = RXNativeColor.inkSecondary
+            cfg.contentInsets = .zero
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
+                return out
             }
-
-            if !virtual.isEmpty {
-                Divider()
-                DisclosureGroup {
-                    VStack(spacing: 6) {
-                        ForEach(virtual) { iface in
-                            HStack {
-                                Text(iface.device)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Text("↑ \(RXFormat.rateString(Double(iface.txBytesPerSec)))  ↓ \(RXFormat.rateString(Double(iface.rxBytesPerSec)))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    HStack {
-                        Text("Virtual Interfaces")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(virtual.count)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
+            toggleBtn.configuration = cfg
+            toggleBtn.contentHorizontalAlignment = .leading
+            toggleBtn.addTarget(self, action: #selector(toggleVirtual), for: .touchUpInside)
+            views.append(toggleBtn)
+            if virtualExpanded {
+                for iface in virtual {
+                    let left = UILabel(); left.text = iface.device; left.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular); left.textColor = RXNativeColor.ink
+                    let right = UILabel(); right.text = "↑ \(RXFormat.rateString(Double(iface.txBytesPerSec)))  ↓ \(RXFormat.rateString(Double(iface.rxBytesPerSec)))"; right.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular); right.textColor = RXNativeColor.inkSecondary
+                    let r = UIStackView(arrangedSubviews: [left, right]); r.axis = .horizontal
+                    views.append(r)
                 }
-                .tint(.secondary)
             }
         }
+        return makeCard(views)
     }
 
-    private func trafficRow(_ elements: [ServerStatus.NetworkInfo.NetworkInfoElement]) -> some View {
+    private func makeTrafficRow(_ elements: [ServerStatus.NetworkInfo.NetworkInfoElement], prefix: String) -> UIView {
         let up = Double(elements.map(\.txBytesPerSec).reduce(0, +))
         let down = Double(elements.map(\.rxBytesPerSec).reduce(0, +))
         let upTotal = Double(elements.map(\.txBytesTotal).reduce(0, +))
@@ -422,86 +817,66 @@ private struct DetailOverviewTab: View {
         let upBytes = RXFormat.bytes(upTotal)
         let downBytes = RXFormat.bytes(downTotal)
 
-        return HStack(alignment: .center, spacing: 8) {
-            statCell("↑/s", value: upRate.value, unit: upRate.unit)
-            statCell("↓/s", value: downRate.value, unit: downRate.unit)
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text("↑").font(.caption2).foregroundStyle(.secondary)
-                    Text(upBytes.value).font(.subheadline.weight(.semibold).monospacedDigit())
-                    Text(upBytes.unit).font(.caption2).foregroundStyle(.secondary)
-                    Capsule().fill(Color.orange).frame(width: 3.5, height: 10)
-                }
-                HStack(spacing: 4) {
-                    Text("↓").font(.caption2).foregroundStyle(.secondary)
-                    Text(downBytes.value).font(.subheadline.weight(.semibold).monospacedDigit())
-                    Text(downBytes.unit).font(.caption2).foregroundStyle(.secondary)
-                    Capsule().fill(Color.green).frame(width: 3.5, height: 10)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+        let upTotText = "↑ \(upBytes.value) \(upBytes.unit)"
+        let dnTotText = "↓ \(downBytes.value) \(downBytes.unit)"
+        let upTotalLbl = UILabel(); upTotalLbl.text = upTotText; upTotalLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold); upTotalLbl.textColor = .systemOrange; upTotalLbl.textAlignment = .right
+        let dnTotalLbl = UILabel(); dnTotalLbl.text = dnTotText; dnTotalLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold); dnTotalLbl.textColor = .systemGreen; dnTotalLbl.textAlignment = .right
+        animateMetric(upTotalLbl, key: "net.\(prefix).upTot", value: upTotText)
+        animateMetric(dnTotalLbl, key: "net.\(prefix).dnTot", value: dnTotText)
+        let totals = UIStackView(arrangedSubviews: [upTotalLbl, dnTotalLbl]); totals.axis = .vertical; totals.alignment = .trailing; totals.spacing = 4
 
-            NetworkShareRing(up: upTotal, down: downTotal)
-        }
+        let ring = NetworkShareRingUIView(up: upTotal, down: downTotal)
+        let trafficSpacer = UIView()
+        trafficSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        totals.setContentHuggingPriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [
+            makeStatCell(title: "↑/s", value: upRate.value, unit: upRate.unit, metricKey: "net.\(prefix).upRate"),
+            makeStatCell(title: "↓/s", value: downRate.value, unit: downRate.unit, metricKey: "net.\(prefix).dnRate"),
+            trafficSpacer,
+            totals,
+            ring,
+        ])
+        row.axis = .horizontal; row.alignment = .center; row.spacing = 12
+        return row
     }
 
-    private func diskBlock(_ disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, io: ServerStatus.DiskIOInfo.Device?) -> some View {
-        card {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(disk.mountPoint)
-                        .font(.headline.weight(.bold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(disk.free + " " + String(localized: "free"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(Int(disk.percent))%")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("\(disk.used)/\(disk.size)")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                }
-                VerticalFillPill(fraction: Double(disk.percent) / 100)
-            }
+    private func makeDiskCard(_ disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, io: ServerStatus.DiskIOInfo.Device?) -> UIView {
+        let mount = UILabel(); mount.text = disk.mountPoint; mount.font = RXNativeFont.sectionTitle; mount.textColor = RXNativeColor.ink; mount.numberOfLines = 0
+        let free = UILabel(); free.text = "\(disk.free) \(String(localized: "free"))"; free.font = RXNativeFont.caption; free.textColor = RXNativeColor.inkSecondary
+        let left = UIStackView(arrangedSubviews: [mount, free]); left.axis = .vertical; left.spacing = 2
 
-            if let io {
-                Divider()
-                Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 6) {
-                    GridRow {
-                        Circle().fill(Color.green.opacity(0.6)).frame(width: 7, height: 7).gridColumnAlignment(.leading)
-                        Text("Speed").font(.caption2).foregroundStyle(.secondary)
-                        Text("Bytes").font(.caption2).foregroundStyle(.secondary)
-                        Text("IOPS").font(.caption2).foregroundStyle(.secondary)
-                        Text("Wait").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    ioRow(String(localized: "Read"), rate: io.readBytesPerSec, total: io.readBytesTotal, ops: io.readOpsPerSec, wait: io.readWaitMs)
-                    ioRow(String(localized: "Write"), rate: io.writeBytesPerSec, total: io.writeBytesTotal, ops: io.writeOpsPerSec, wait: io.writeWaitMs)
-                }
-                .frame(maxWidth: .infinity)
-            }
+        let pctText = "\(Int(disk.percent))%"
+        let capText = "\(disk.used)/\(disk.size)"
+        let pct = UILabel(); pct.text = pctText; pct.font = RXNativeFont.caption; pct.textColor = RXNativeColor.inkSecondary; pct.textAlignment = .right
+        let cap = UILabel(); cap.text = capText; cap.font = UIFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold); cap.textColor = RXNativeColor.ink; cap.textAlignment = .right
+        animateMetric(pct, key: "disk.\(disk.mountPoint).pct", value: pctText)
+        animateMetric(cap, key: "disk.\(disk.mountPoint).cap", value: capText)
+        let right = UIStackView(arrangedSubviews: [pct, cap]); right.axis = .vertical; right.alignment = .trailing; right.spacing = 2
+
+        let pill = VerticalFillPillUIView(fraction: Double(disk.percent) / 100)
+        let top = UIStackView(arrangedSubviews: [left, right, pill])
+        top.axis = .horizontal; top.alignment = .center; top.spacing = 10
+
+        var sections: [UIView] = [top]
+        if let io {
+            sections.append(makeDivider())
+            sections.append(makeIORow("", String(localized: "Speed"), String(localized: "Bytes"), "IOPS", String(localized: "Wait"), muted: true))
+            sections.append(makeIORow(String(localized: "Read"), RXFormat.rateString(Double(io.readBytesPerSec)), RXFormat.bytesString(Double(io.readBytesTotal)), "\(io.readOpsPerSec)", String(format: "%.0f", io.readWaitMs), muted: false))
+            sections.append(makeIORow(String(localized: "Write"), RXFormat.rateString(Double(io.writeBytesPerSec)), RXFormat.bytesString(Double(io.writeBytesTotal)), "\(io.writeOpsPerSec)", String(format: "%.0f", io.writeWaitMs), muted: false))
         }
+        return makeCard(sections)
     }
 
-    private func ioRow(_ label: String, rate: Int, total: Int, ops: Int, wait: Double) -> some View {
-        GridRow {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.leading)
-            Text(RXFormat.rateString(Double(rate)))
-                .font(.caption.weight(rate > 0 ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(rate > 0 ? .primary : .secondary)
-            Text(RXFormat.bytesString(Double(total)))
-                .font(.caption.weight(.semibold).monospacedDigit())
-            Text("\(ops)")
-                .font(.caption.weight(.semibold).monospacedDigit())
-            Text(String(format: "%.0f", wait))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+    private func makeIORow(_ label: String, _ speed: String, _ bytes: String, _ iops: String, _ wait: String, muted: Bool) -> UIView {
+        func col(_ text: String, align: NSTextAlignment, bold: Bool) -> UILabel {
+            let l = UILabel(); l.text = text; l.textAlignment = align
+            l.font = muted ? UIFont.systemFont(ofSize: 11) : UIFont.monospacedDigitSystemFont(ofSize: 11, weight: bold ? .semibold : .regular)
+            l.textColor = muted ? RXNativeColor.inkSecondary : RXNativeColor.ink
+            return l
         }
+        let row = UIStackView(arrangedSubviews: [col(label, align: .left, bold: false), col(speed, align: .right, bold: true), col(bytes, align: .right, bold: true), col(iops, align: .right, bold: true), col(wait, align: .right, bold: false)])
+        row.axis = .horizontal; row.distribution = .fillEqually; row.spacing = 6
+        return row
     }
 
     private func ioDevice(for disk: ServerStatus.FileSystemInfo.FileSystemInfoElement, in status: ServerStatus) -> ServerStatus.DiskIOInfo.Device? {
@@ -516,77 +891,223 @@ private struct DetailOverviewTab: View {
         if number >= 1000 { return String(format: "%.1fK", number / 1000) }
         return "\(value)"
     }
-}
 
-/// Clean 2-row dot-matrix bar matching ServerCat's CPU activity strip.
-private struct DotMatrixHistoryBar: View {
-    let values: [Double]
+    @objc private func markRenewed() {
+        var updated = store.machineGroup[machineID]
+        updated.advanceRenewalCycle()
+        store.machineGroup.insert(updated)
+    }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let count = max(12, Int(proxy.size.width / 8))
-            let shown = Array(values.suffix(count))
-            HStack(spacing: 4) {
-                ForEach(0 ..< count, id: \.self) { index in
-                    let offset = index - (count - shown.count)
-                    let value = offset >= 0 ? shown[offset] : 0
-                    let active = offset >= 0 && value > 1
-                    let high = offset >= 0 && value >= 50
-                    VStack(spacing: 3) {
-                        Capsule()
-                            .fill(high ? Color.red : (active && value >= 25 ? Color.green : Color.primary.opacity(0.08)))
-                            .frame(width: 4, height: 8)
-                        Capsule()
-                            .fill(active ? (value >= 80 ? Color.red : Color.green) : Color.primary.opacity(0.08))
-                            .frame(width: 4, height: 8)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(height: 20)
+    @objc private func toggleVirtual() {
+        virtualExpanded.toggle()
+        render()
     }
 }
 
-private struct NetworkShareRing: View {
-    let up: Double
-    let down: Double
+private final class DotMatrixHistoryUIView: UIView {
+    private let values: [Double]
 
-    var body: some View {
+    init(values: [Double]) {
+        self.values = values
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let count = max(12, Int(rect.width / 8))
+        let shown = Array(values.suffix(count))
+        let emptyColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
+        let highColor = UIColor.systemRed.resolvedColor(with: traitCollection).cgColor
+        let okColor = UIColor.systemGreen.resolvedColor(with: traitCollection).cgColor
+        for index in 0 ..< count {
+            let offset = index - (count - shown.count)
+            let value = offset >= 0 ? shown[offset] : 0
+            let active = offset >= 0 && value > 1
+            let high = offset >= 0 && value >= 50
+            let x = CGFloat(index) * 8
+            ctx.setFillColor(high ? highColor : ((active && value >= 25) ? okColor : emptyColor))
+            ctx.addPath(UIBezierPath(roundedRect: CGRect(x: x, y: 0, width: 4, height: 8), cornerRadius: 2).cgPath)
+            ctx.fillPath()
+            ctx.setFillColor(active ? (value >= 80 ? highColor : okColor) : emptyColor)
+            ctx.addPath(UIBezierPath(roundedRect: CGRect(x: x, y: 11, width: 4, height: 8), cornerRadius: 2).cgPath)
+            ctx.fillPath()
+        }
+    }
+}
+
+private final class CleanLoadRingsUIView: UIView {
+    private let loads: [Double]
+    private let cores: Double
+
+    init(load1: Double, load5: Double, load15: Double, cores: Int) {
+        loads = [load1, load5, load15]
+        self.cores = max(1, Double(cores))
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 42), heightAnchor.constraint(equalToConstant: 42)])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radii: [CGFloat] = [18, 13, 8]
+        let track = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
+        for (idx, load) in loads.enumerated() {
+            let r = radii[idx]
+            let frac = min(1, max(0, load / cores))
+            ctx.setLineWidth(3.5)
+            ctx.setStrokeColor(track)
+            ctx.addArc(center: center, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            if frac > 0 {
+                let tint: UIColor = frac >= 0.9 ? .systemRed : (frac >= 0.7 ? .systemOrange : .systemGreen)
+                ctx.setLineCap(.round)
+                ctx.setStrokeColor(tint.resolvedColor(with: traitCollection).cgColor)
+                ctx.addArc(center: center, radius: r, startAngle: -.pi / 2, endAngle: -.pi / 2 + CGFloat(frac) * .pi * 2, clockwise: false)
+                ctx.strokePath()
+            }
+        }
+    }
+}
+
+private final class CleanRingGaugeUIView: UIView {
+    private let fraction: Double
+    private let secondaryFraction: Double
+    private let label = UILabel()
+
+    init(fraction: Double, secondaryFraction: Double, centerText: String) {
+        self.fraction = min(1, max(0, fraction))
+        self.secondaryFraction = min(1, max(0, secondaryFraction))
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 42), heightAnchor.constraint(equalToConstant: 42)])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.setNeedsDisplay()
+        }
+        label.text = centerText
+        label.font = UIFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        label.textColor = RXNativeColor.ink
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: centerXAnchor), label.centerYAnchor.constraint(equalTo: centerYAnchor)])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let r = min(rect.width, rect.height) / 2 - 3
+        ctx.setLineWidth(5)
+        ctx.setStrokeColor(UIColor.label.withAlphaComponent(0.09).resolvedColor(with: traitCollection).cgColor)
+        ctx.addArc(center: center, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        ctx.strokePath()
+        ctx.setLineCap(.round)
+        if secondaryFraction > 0 {
+            ctx.setStrokeColor(UIColor.systemGray.withAlphaComponent(0.45).resolvedColor(with: traitCollection).cgColor)
+            ctx.addArc(center: center, radius: r, startAngle: -.pi / 2, endAngle: -.pi / 2 + CGFloat(min(1, fraction + secondaryFraction)) * .pi * 2, clockwise: false)
+            ctx.strokePath()
+        }
+        if fraction > 0 {
+            let tint: UIColor = fraction >= 0.9 ? .systemRed : (fraction >= 0.75 ? .systemOrange : .systemGreen)
+            ctx.setStrokeColor(tint.resolvedColor(with: traitCollection).cgColor)
+            ctx.addArc(center: center, radius: r, startAngle: -.pi / 2, endAngle: -.pi / 2 + CGFloat(min(1, fraction)) * .pi * 2, clockwise: false)
+            ctx.strokePath()
+        }
+    }
+}
+
+private final class NetworkShareRingUIView: UIView {
+    private let up: Double
+    private let down: Double
+
+    init(up: Double, down: Double) {
+        self.up = up
+        self.down = down
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 36), heightAnchor.constraint(equalToConstant: 36)])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let r = min(rect.width, rect.height) / 2 - 3
+        ctx.setLineWidth(5)
+        ctx.setStrokeColor(UIColor.label.withAlphaComponent(0.09).resolvedColor(with: traitCollection).cgColor)
+        ctx.addArc(center: center, radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+        ctx.strokePath()
         let total = up + down
-        let upShare = total > 0 ? up / total : 0
-        ZStack {
-            Circle().stroke(Color.primary.opacity(0.09), lineWidth: 5)
-            if total > 0 {
-                Circle().trim(from: 0, to: upShare)
-                    .stroke(Color.orange, style: StrokeStyle(lineWidth: 5, lineCap: .butt))
-                    .rotationEffect(.degrees(-90))
-                Circle().trim(from: upShare, to: 1)
-                    .stroke(Color.green, style: StrokeStyle(lineWidth: 5, lineCap: .butt))
-                    .rotationEffect(.degrees(-90))
-            }
-        }
-        .frame(width: 36, height: 36)
+        guard total > 0 else { return }
+        let upAngle = CGFloat(up / total) * .pi * 2
+        ctx.setStrokeColor(UIColor.systemOrange.resolvedColor(with: traitCollection).cgColor)
+        ctx.addArc(center: center, radius: r, startAngle: -.pi / 2, endAngle: -.pi / 2 + upAngle, clockwise: false)
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.systemGreen.resolvedColor(with: traitCollection).cgColor)
+        ctx.addArc(center: center, radius: r, startAngle: -.pi / 2 + upAngle, endAngle: -.pi / 2 + .pi * 2, clockwise: false)
+        ctx.strokePath()
     }
 }
 
-private struct VerticalFillPill: View {
-    let fraction: Double
+private final class VerticalFillPillUIView: UIView {
+    private let fraction: Double
+    private let fillLayer = CALayer()
 
-    var body: some View {
-        let clamped = min(max(fraction, 0), 1)
-        ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color(uiColor: .systemBackground))
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(clamped >= 0.85 ? Color.red : Color.green)
-                .frame(height: max(4, 38 * clamped))
+    init(fraction: Double) {
+        self.fraction = min(1, max(0, fraction))
+        super.init(frame: .zero)
+        backgroundColor = RXNativeColor.window
+        layer.cornerRadius = 5
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
+        clipsToBounds = true
+        fillLayer.cornerRadius = 5
+        layer.addSublayer(fillLayer)
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 18), heightAnchor.constraint(equalToConstant: 38)])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in
+            view.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: view.traitCollection).cgColor
+            view.setNeedsLayout()
         }
-        .frame(width: 18, height: 38)
-        .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let fillH = max(4, bounds.height * CGFloat(fraction))
+        fillLayer.frame = CGRect(x: 0, y: bounds.height - fillH, width: bounds.width, height: fillH)
+        fillLayer.backgroundColor = (fraction >= 0.85 ? UIColor.systemRed : UIColor.systemGreen).resolvedColor(with: traitCollection).cgColor
     }
 }
 
@@ -671,111 +1192,147 @@ private final class MobileProcessStore: ObservableObject {
     }
 }
 
-private struct DetailProcessesTab: View {
-    @ObservedObject var session: MonitorSession
-    @ObservedObject private var model: MobileProcessStore
-    @Environment(\.serverActions) private var actions
+@MainActor
+private final class MobileProcessesViewController: UITableViewController {
+    private enum SortKey { case name, cpu, mem }
 
-    enum SortKey { case name, cpu, mem }
-    @State private var sort: SortKey = .cpu
+    private var session: MonitorSession
+    private var model: MobileProcessStore
+    private var actions: ServerActionHandlers
+    private var sortKey: SortKey = .cpu
+    private var sortedRows: [MobileProcessStore.Row] = []
+    private var cancellable: AnyCancellable?
+    private var pollTask: Task<Void, Never>?
 
-    init(session: MonitorSession, machineID: RDMachine.ID) {
+    private let sortPicker = RXMailCategoryPickerView(compact: true, scrollEnabled: true, horizontalPadding: 16)
+
+    init(session: MonitorSession, machineID: RDMachine.ID, actions: ServerActionHandlers) {
         self.session = session
         model = MobileProcessStore.of(machineID)
+        self.actions = actions
+        super.init(style: .insetGrouped)
     }
 
-    private var sorted: [MobileProcessStore.Row] {
-        switch sort {
-        case .cpu: model.rows.sorted { $0.cpu > $1.cpu }
-        case .mem: model.rows.sorted { $0.rssKB > $1.rssKB }
-        case .name: model.rows.sorted { $0.command.localizedStandardCompare($1.command) == .orderedAscending }
-        }
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func update(session next: MonitorSession, machineID: RDMachine.ID, actions: ServerActionHandlers) {
+        self.actions = actions
+        guard next.id != session.id else { return }
+        session = next
+        model = MobileProcessStore.of(machineID)
+        bind()
+        restartPolling()
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                // Table header
-                HStack(spacing: 8) {
-                    sortButton("Process", key: .name)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    sortButton("CPU%", key: .cpu)
-                        .frame(width: 64, alignment: .trailing)
-                    sortButton("Mem", key: .mem)
-                        .frame(width: 66, alignment: .trailing)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-
-                Divider().padding(.horizontal, 16)
-
-                if !model.loaded {
-                    ProgressView()
-                        .padding(.vertical, 40)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(sorted) { row in
-                            HStack(spacing: 8) {
-                                Text(row.command)
-                                    .font(.footnote.monospaced())
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text("\(Int(row.cpu.rounded()))%")
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(row.cpu >= 50 ? .orange : .primary)
-                                    .frame(width: 64, alignment: .trailing)
-                                Text(compactBytes(row.rssKB * 1024))
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 66, alignment: .trailing)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                            .contextMenu {
-                                Button("Copy PID") { actions.copy("\(row.pid)") }
-                                Button("Copy Command") { actions.copy(row.command) }
-                                Divider()
-                                Button("Kill…", role: .destructive) { sendSignal("TERM", to: row) }
-                                Button("Kill -9…", role: .destructive) { sendSignal("KILL", to: row) }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.applySoftTopEdgeEffect()
+        tableView.register(MobileProcessCell.self, forCellReuseIdentifier: "procCell")
+        sortPicker.onSelect = { [weak self] id in
+            guard let self else { return }
+            self.sortKey = switch id {
+            case "mem": .mem
+            case "name": .name
+            default: .cpu
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(14)
+            self.updateSortPicker(animated: true)
+            self.resort()
         }
-        .appleGroupedBackground()
-        .task(id: session.id) {
+        updateSortPicker(animated: false)
+
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 52))
+        sortPicker.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(sortPicker)
+        NSLayoutConstraint.activate([
+            sortPicker.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            sortPicker.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            sortPicker.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            sortPicker.heightAnchor.constraint(equalToConstant: 40),
+        ])
+        tableView.tableHeaderView = header
+        bind()
+    }
+
+    private func updateSortPicker(animated: Bool) {
+        let items: [RXMailPickerItem] = [
+            RXMailPickerItem(id: "cpu", title: String(localized: "CPU%"), systemImage: "cpu", tint: .systemOrange, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "mem", title: String(localized: "Mem"), systemImage: "memorychip", tint: .systemBlue, showsTitleWhenUnselected: true),
+            RXMailPickerItem(id: "name", title: String(localized: "Process"), systemImage: "textformat.abc", tint: .systemPurple, showsTitleWhenUnselected: true),
+        ]
+        let selected: String = switch sortKey {
+        case .cpu: "cpu"
+        case .mem: "mem"
+        case .name: "name"
+        }
+        sortPicker.configure(items: items, selectedID: selected, animated: animated)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        restartPolling()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func bind() {
+        cancellable = model.$rows
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.resort() }
+        resort()
+    }
+
+    private func restartPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                await model.refresh(session)
+                guard let self else { return }
+                await self.model.refresh(self.session)
                 try? await Task.sleep(nanoseconds: 3 * NSEC_PER_SEC)
             }
         }
     }
 
-    private func sortButton(_ title: LocalizedStringKey, key: SortKey) -> some View {
-        Button {
-            sort = key
-        } label: {
-            HStack(spacing: 3) {
-                Text(title)
-                if sort == key {
-                    Text(key == .name ? "↑" : "↓")
-                }
-            }
-            .font(.caption.weight(sort == key ? .semibold : .regular))
-            .foregroundStyle(sort == key ? .primary : .secondary)
+    private func resort() {
+        switch sortKey {
+        case .cpu: sortedRows = model.rows.sorted { $0.cpu > $1.cpu }
+        case .mem: sortedRows = model.rows.sorted { $0.rssKB > $1.rssKB }
+        case .name: sortedRows = model.rows.sorted { $0.command.localizedStandardCompare($1.command) == .orderedAscending }
         }
-        .buttonStyle(.plain)
+        tableView.reloadData()
     }
 
-    private func compactBytes(_ bytes: Double) -> String {
-        let pair = RXFormat.bytes(bytes)
-        return "\(pair.value)\(pair.unit.replacingOccurrences(of: "B", with: ""))"
+    override func numberOfSections(in _: UITableView) -> Int { 1 }
+    override func tableView(_: UITableView, numberOfRowsInSection _: Int) -> Int { sortedRows.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "procCell", for: indexPath) as! MobileProcessCell
+        cell.configure(sortedRows[indexPath.row])
+        return cell
+    }
+
+    override func tableView(_: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point _: CGPoint) -> UIContextMenuConfiguration? {
+        let row = sortedRows[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return nil }
+            let copyPID = UIAction(title: String(localized: "Copy PID"), image: UIImage(systemName: "number")) { _ in
+                self.actions.copy("\(row.pid)")
+            }
+            let copyCmd = UIAction(title: String(localized: "Copy Command"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                self.actions.copy(row.command)
+            }
+            let kill = UIAction(title: String(localized: "Kill…"), image: UIImage(systemName: "xmark.circle"), attributes: [.destructive]) { _ in
+                self.sendSignal("TERM", to: row)
+            }
+            let kill9 = UIAction(title: String(localized: "Kill -9…"), image: UIImage(systemName: "exclamationmark.octagon"), attributes: [.destructive]) { _ in
+                self.sendSignal("KILL", to: row)
+            }
+            return UIMenu(children: [copyPID, copyCmd, kill, kill9])
+        }
     }
 
     private func sendSignal(_ signal: String, to row: MobileProcessStore.Row) {
@@ -784,13 +1341,59 @@ private struct DetailProcessesTab: View {
             row.command,
             signal == "KILL" ? String(localized: "Kill -9") : String(localized: "Kill"),
             true
-        ) { confirmed in
-            guard confirmed else { return }
+        ) { [weak self] confirmed in
+            guard confirmed, let self else { return }
             Task {
-                _ = await session.run("kill -\(signal) \(row.pid) 2>&1")
-                await model.refresh(session)
+                _ = await self.session.run("kill -\(signal) \(row.pid) 2>&1")
+                await self.model.refresh(self.session)
             }
         }
+    }
+}
+
+private final class MobileProcessCell: UITableViewCell {
+    private let cmdLabel = UILabel()
+    private let cpuLabel = UILabel()
+    private let memLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+
+        cmdLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        cmdLabel.lineBreakMode = .byTruncatingMiddle
+
+        cpuLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        cpuLabel.textAlignment = .right
+        cpuLabel.widthAnchor.constraint(equalToConstant: 48).isActive = true
+
+        memLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        memLabel.textColor = .secondaryLabel
+        memLabel.textAlignment = .right
+        memLabel.widthAnchor.constraint(equalToConstant: 56).isActive = true
+
+        let stack = UIStackView(arrangedSubviews: [cmdLabel, cpuLabel, memLabel])
+        stack.spacing = 8
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(_ row: MobileProcessStore.Row) {
+        cmdLabel.text = row.command
+        cpuLabel.text = "\(Int(row.cpu.rounded()))%"
+        cpuLabel.textColor = row.cpu >= 50 ? .systemOrange : .label
+        let pair = RXFormat.bytes(row.rssKB * 1024)
+        memLabel.text = "\(pair.value)\(pair.unit.replacingOccurrences(of: "B", with: ""))"
     }
 }
 
@@ -929,143 +1532,234 @@ private final class MobileContainerStore: ObservableObject {
     }
 }
 
-private struct DetailContainersTab: View {
-    @ObservedObject var session: MonitorSession
-    @ObservedObject private var model: MobileContainerStore
-    @Environment(\.serverActions) private var actions
-    let machineID: RDMachine.ID
+@MainActor
+private final class MobileContainersViewController: UITableViewController {
+    private var session: MonitorSession
+    private var machineID: RDMachine.ID
+    private var model: MobileContainerStore
+    private var actions: ServerActionHandlers
+    private var cancellables = Set<AnyCancellable>()
+    private var pollTask: Task<Void, Never>?
+    private let emptyLabel = UILabel()
 
-    init(session: MonitorSession, machineID: RDMachine.ID) {
+    init(session: MonitorSession, machineID: RDMachine.ID, actions: ServerActionHandlers) {
         self.session = session
         self.machineID = machineID
         model = MobileContainerStore.of(machineID)
+        self.actions = actions
+        super.init(style: .insetGrouped)
     }
 
-    var body: some View {
-        Group {
-            if !model.loaded {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .appleGroupedBackground()
-            } else if let problem = model.problem {
-                ContentUnavailableView {
-                    Label("No Containers", systemImage: "shippingbox")
-                } description: {
-                    Text(problem)
-                }
-                .appleGroupedBackground()
-            } else {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(model.containers.enumerated()), id: \.element.id) { index, container in
-                            containerRow(container)
-                            if index < model.containers.count - 1 {
-                                Divider().padding(.horizontal, 16)
-                            }
-                        }
-                    }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(14)
-                }
-                .appleGroupedBackground()
-            }
-        }
-        .task(id: session.id) {
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func update(session next: MonitorSession, machineID nextID: RDMachine.ID, actions: ServerActionHandlers) {
+        self.actions = actions
+        guard next.id != session.id || nextID != machineID else { return }
+        session = next
+        machineID = nextID
+        model = MobileContainerStore.of(nextID)
+        bind()
+        restartPolling()
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.applySoftTopEdgeEffect()
+        tableView.register(MobileContainerCell.self, forCellReuseIdentifier: "containerCell")
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 84
+
+        emptyLabel.textAlignment = .center
+        emptyLabel.numberOfLines = 0
+        emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
+        emptyLabel.textColor = .secondaryLabel
+        tableView.backgroundView = emptyLabel
+        bind()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        restartPolling()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    private func bind() {
+        cancellables.removeAll()
+        model.$containers
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshUI() }
+            .store(in: &cancellables)
+        model.$problem
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshUI() }
+            .store(in: &cancellables)
+        model.$loaded
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refreshUI() }
+            .store(in: &cancellables)
+        refreshUI()
+    }
+
+    private func restartPolling() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                await model.refresh(session)
+                guard let self else { return }
+                await self.model.refresh(self.session)
                 try? await Task.sleep(nanoseconds: 5 * NSEC_PER_SEC)
             }
         }
     }
 
-    private func containerRow(_ container: MobileContainerStore.Container) -> some View {
-        let cpuVal = Double(container.cpu.replacingOccurrences(of: "%", with: "")) ?? 0
-        let memUsed = container.memory.components(separatedBy: " / ").first ?? "—"
-        let blockParts = container.blockIO.components(separatedBy: " / ")
-        let netParts = container.netIO.components(separatedBy: " / ")
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(container.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer()
-                Text(container.status)
-                    .font(.caption)
-                    .foregroundStyle(container.running && !container.unhealthy ? Color.secondary : Color.red)
-                    .lineLimit(1)
-                Menu {
-                    if container.running {
-                        Button("Restart") { runDocker("restart", container) }
-                        Button("Stop") { runDocker("stop", container) }
-                    } else {
-                        Button("Start") { runDocker("start", container) }
-                    }
-                    Divider()
-                    Button("Logs") { actions.openTerminalRunning(machineID, "docker logs -f --tail 200 \(container.name)") }
-                    Button("Shell") { actions.openTerminalRunning(machineID, "docker exec -it \(container.name) sh -c 'command -v bash >/dev/null && exec bash || exec sh'") }
-                        .disabled(!container.running)
-                    Button("Copy ID") { actions.copy(container.id) }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 24)
-                }
-            }
-
-            HStack(alignment: .center, spacing: 10) {
-                CleanRingGauge(
-                    fraction: cpuVal / 100,
-                    lineWidth: 4.5,
-                    size: 44,
-                    centerText: "\(Int(cpuVal.rounded()))%",
-                    empty: !container.running
-                )
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("MEM")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(memUsed.isEmpty ? "—" : memUsed)
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    ioMini("R", blockParts.first ?? "—")
-                    ioMini("W", blockParts.count > 1 ? blockParts[1] : "—")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .trailing, spacing: 3) {
-                    ioMini("↑", netParts.count > 1 ? netParts[1] : "—")
-                    ioMini("↓", netParts.first ?? "—")
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
+    private func refreshUI() {
+        if !model.loaded {
+            emptyLabel.text = String(localized: "Loading containers…")
+            emptyLabel.isHidden = false
+        } else if let problem = model.problem {
+            emptyLabel.text = problem
+            emptyLabel.isHidden = false
+        } else {
+            emptyLabel.isHidden = true
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        tableView.reloadData()
     }
 
-    private func ioMini(_ tag: String, _ value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(tag)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value.isEmpty ? "—" : value)
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .lineLimit(1)
+    override func numberOfSections(in _: UITableView) -> Int {
+        model.containers.isEmpty ? 0 : 1
+    }
+
+    override func tableView(_: UITableView, numberOfRowsInSection _: Int) -> Int {
+        model.containers.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "containerCell", for: indexPath) as! MobileContainerCell
+        let container = model.containers[indexPath.row]
+        cell.configure(container: container, menu: makeMenu(for: container))
+        return cell
+    }
+
+    override func tableView(_: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point _: CGPoint) -> UIContextMenuConfiguration? {
+        let container = model.containers[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            self?.makeMenu(for: container)
         }
+    }
+
+    private func makeMenu(for container: MobileContainerStore.Container) -> UIMenu {
+        var actionsList: [UIAction] = []
+        if container.running {
+            actionsList.append(UIAction(title: String(localized: "Restart"), image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                self?.runDocker("restart", container)
+            })
+            actionsList.append(UIAction(title: String(localized: "Stop"), image: UIImage(systemName: "stop.circle")) { [weak self] _ in
+                self?.runDocker("stop", container)
+            })
+        } else {
+            actionsList.append(UIAction(title: String(localized: "Start"), image: UIImage(systemName: "play.circle")) { [weak self] _ in
+                self?.runDocker("start", container)
+            })
+        }
+        let tools = UIMenu(options: .displayInline, children: [
+            UIAction(title: String(localized: "Logs"), image: UIImage(systemName: "doc.text")) { [weak self] _ in
+                guard let self else { return }
+                self.actions.openTerminalRunning(self.machineID, "docker logs -f --tail 200 \(container.name)")
+            },
+            UIAction(title: String(localized: "Shell"), image: UIImage(systemName: "terminal"), attributes: container.running ? [] : [.disabled]) { [weak self] _ in
+                guard let self else { return }
+                self.actions.openTerminalRunning(self.machineID, "docker exec -it \(container.name) sh -c 'command -v bash >/dev/null && exec bash || exec sh'")
+            },
+            UIAction(title: String(localized: "Copy ID"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                self?.actions.copy(container.id)
+            },
+        ])
+        return UIMenu(children: actionsList + [tools])
     }
 
     private func runDocker(_ verb: String, _ container: MobileContainerStore.Container) {
-        Task {
-            _ = await session.run("docker \(verb) \(container.name) 2>&1", timeout: 60)
-            await model.refresh(session)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.session.run("docker \(verb) \(container.name) 2>&1", timeout: 60)
+            await self.model.refresh(self.session)
         }
+    }
+}
+
+private final class MobileContainerCell: UITableViewCell {
+    private let dotView = UIView()
+    private let nameLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let metricsLabel = UILabel()
+    private let menuButton = UIButton(type: .system)
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+
+        dotView.layer.cornerRadius = 4
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([dotView.widthAnchor.constraint(equalToConstant: 8), dotView.heightAnchor.constraint(equalToConstant: 8)])
+
+        nameLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+
+        statusLabel.font = .preferredFont(forTextStyle: .caption1)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.numberOfLines = 0
+
+        metricsLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        metricsLabel.textColor = .secondaryLabel
+        metricsLabel.numberOfLines = 0
+
+        menuButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        menuButton.showsMenuAsPrimaryAction = true
+
+        let topRow = UIStackView(arrangedSubviews: [dotView, nameLabel, UIView(), menuButton])
+        topRow.alignment = .center
+        topRow.spacing = 8
+
+        let stack = UIStackView(arrangedSubviews: [topRow, statusLabel, metricsLabel])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    func configure(container: MobileContainerStore.Container, menu: UIMenu) {
+        let healthy = container.running && !container.unhealthy
+        dotView.backgroundColor = healthy ? .systemGreen : (container.running ? .systemOrange : .systemRed)
+        nameLabel.text = container.name
+        statusLabel.text = container.status
+        statusLabel.textColor = healthy ? .secondaryLabel : .systemRed
+        if container.running {
+            let mem = container.memory.components(separatedBy: " / ").first ?? "—"
+            metricsLabel.text = "CPU \(container.cpu.isEmpty ? "—" : container.cpu)  ·  MEM \(mem.isEmpty ? "—" : mem)  ·  NET \(container.netIO.isEmpty ? "—" : container.netIO)"
+            metricsLabel.isHidden = false
+        } else {
+            metricsLabel.isHidden = true
+        }
+        menuButton.menu = menu
+    }
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let desc = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
+        return UIFont(descriptor: desc, size: pointSize)
     }
 }

@@ -450,7 +450,7 @@ private enum Argon2 {
                 for lane in 0 ..< lanes {
                     var addressBlock = Block()
                     var inputBlock = Block()
-                    var zeroBlock = Block()
+                    let zeroBlock = Block()
                     if dataIndependent {
                         inputBlock.v[0] = UInt64(pass)
                         inputBlock.v[1] = UInt64(lane)

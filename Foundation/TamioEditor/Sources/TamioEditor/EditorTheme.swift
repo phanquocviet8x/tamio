@@ -1,5 +1,4 @@
 import Runestone
-import SwiftUI
 import TamioDesign
 import UIKit
 
@@ -27,17 +26,17 @@ final class EditorTheme: Runestone.Theme {
         )
     }
 
-    let textColor = UIColor(Color.rxInk)
+    let textColor = RXNativeColor.ink
     let gutterBackgroundColor = UIColor.clear
-    let gutterHairlineColor = UIColor(Color.rxHairline)
-    let lineNumberColor = UIColor(Color.rxInkTertiary)
-    let selectedLineBackgroundColor = UIColor(Color.rxAccent).withAlphaComponent(0.07)
-    let selectedLinesLineNumberColor = UIColor(Color.rxInk)
+    let gutterHairlineColor = RXNativeColor.hairline
+    let lineNumberColor = RXNativeColor.inkTertiary
+    let selectedLineBackgroundColor = RXNativeColor.accent.withAlphaComponent(0.07)
+    let selectedLinesLineNumberColor = RXNativeColor.ink
     let selectedLinesGutterBackgroundColor = UIColor.clear
-    let invisibleCharactersColor = UIColor(Color.rxInkTertiary).withAlphaComponent(0.6)
-    let pageGuideHairlineColor = UIColor(Color.rxHairline)
+    let invisibleCharactersColor = RXNativeColor.inkTertiary.withAlphaComponent(0.6)
+    let pageGuideHairlineColor = RXNativeColor.hairline
     let pageGuideBackgroundColor = UIColor.clear
-    let markedTextBackgroundColor = UIColor(Color.rxAccent).withAlphaComponent(0.15)
+    let markedTextBackgroundColor = RXNativeColor.accent.withAlphaComponent(0.15)
 
     // Syntax colours: muted enough for long reading, distinct in both modes.
     private let keyword = dynamic(light: hex(0x9B2393), dark: hex(0xFC5FA3))
@@ -61,7 +60,7 @@ final class EditorTheme: Runestone.Theme {
         case "function", "method": return function
         case "property", "field", "attribute", "label": return property
         case "constant": return constant
-        case "operator", "punctuation": return UIColor(Color.rxInkSecondary)
+        case "operator", "punctuation": return RXNativeColor.inkSecondary
         default: return nil
         }
     }

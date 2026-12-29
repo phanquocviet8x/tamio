@@ -6,9 +6,11 @@
 //  persisted in UserDefaults and applied live to every open terminal.
 //
 
+import Combine
 import GhosttyTerminal
 import SwiftUI
 import TamioDesign
+import UIKit
 
 @MainActor
 final class KeyboardBarStore: ObservableObject {
@@ -122,67 +124,180 @@ final class KeyboardBarStore: ObservableObject {
 }
 
 struct KeyboardBarEditorSheet: View {
-    @ObservedObject private var store = KeyboardBarStore.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var newSymbol = ""
 
     var body: some View {
-        List {
-            Section("Presets") {
-                ForEach(KeyboardBarStore.Preset.allCases) { preset in
-                    Button {
-                        store.applyPreset(preset)
-                    } label: {
-                        HStack {
-                            Text(preset.localizedTitle)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if store.codes == preset.codes {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                    }
+        KeyboardBarEditorBridge()
+            .ignoresSafeArea()
+            .navigationTitle("Keyboard Bar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .bold()
                 }
             }
+    }
+}
 
-            Section("Add Symbol Key") {
-                HStack(spacing: 10) {
-                    TextField("Symbol (e.g. $, &, ->)", text: $newSymbol)
-                        .font(.body.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    Button("Add") {
-                        store.addSymbol(newSymbol)
-                        newSymbol = ""
-                    }
-                    .appleProminentButton()
-                    .controlSize(.small)
-                    .disabled(newSymbol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+private struct KeyboardBarEditorBridge: UIViewControllerRepresentable {
+    func makeUIViewController(context _: Context) -> KeyboardBarEditorTableController {
+        KeyboardBarEditorTableController()
+    }
 
-            Section("Active Keys (Drag to Reorder)") {
-                ForEach(Array(store.codes.enumerated()), id: \.offset) { _, code in
-                    HStack {
-                        Text(KeyboardBarStore.label(for: code))
-                            .font(code.count <= 2 ? .body.monospaced() : .body)
-                        Spacer()
-                    }
+    func updateUIViewController(_: KeyboardBarEditorTableController, context _: Context) {}
+}
+
+@MainActor
+final class KeyboardBarEditorTableController: UITableViewController, UITextFieldDelegate {
+    private let store = KeyboardBarStore.shared
+    private let presets = KeyboardBarStore.Preset.allCases
+    private let symbolField = UITextField()
+    private let addButton = UIButton(type: .system)
+    private var cancellable: AnyCancellable?
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = String(localized: "Keyboard Bar")
+        tableView.applySoftTopEdgeEffect()
+        tableView.isEditing = true
+        tableView.allowsSelectionDuringEditing = true
+        tableView.keyboardDismissMode = .onDrag
+
+        symbolField.placeholder = String(localized: "Symbol (e.g. $, &, ->)")
+        symbolField.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+        symbolField.autocapitalizationType = .none
+        symbolField.autocorrectionType = .no
+        symbolField.returnKeyType = .done
+        symbolField.delegate = self
+        symbolField.addTarget(self, action: #selector(symbolChanged), for: .editingChanged)
+
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = String(localized: "Add")
+        cfg.buttonSize = .small
+        cfg.cornerStyle = .capsule
+        addButton.configuration = cfg
+        addButton.isEnabled = false
+        addButton.setContentHuggingPriority(.required, for: .horizontal)
+        addButton.addAction(UIAction { [weak self] _ in self?.addSymbolTapped() }, for: .touchUpInside)
+
+        cancellable = store.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.tableView.reloadSections(IndexSet([0, 2]), with: .none)
                 }
-                .onMove(perform: store.move)
-                .onDelete(perform: store.remove)
             }
+    }
+
+    @objc private func symbolChanged() {
+        let trimmed = (symbolField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        addButton.isEnabled = !trimmed.isEmpty
+    }
+
+    @objc private func addSymbolTapped() {
+        let text = symbolField.text ?? ""
+        store.addSymbol(text)
+        symbolField.text = ""
+        addButton.isEnabled = false
+    }
+
+    func textFieldShouldReturn(_: UITextField) -> Bool {
+        if addButton.isEnabled { addSymbolTapped() }
+        return true
+    }
+
+    override func numberOfSections(in _: UITableView) -> Int { 3 }
+
+    override func tableView(_: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch section {
+        case 0: String(localized: "Presets")
+        case 1: String(localized: "Add Symbol Key")
+        default: String(localized: "Active Keys (Drag to Reorder)")
         }
-        .listStyle(.insetGrouped)
-        .environment(\.editMode, .constant(.active))
-        .navigationTitle("Keyboard Bar")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-                    .bold()
-            }
+    }
+
+    override func tableView(_: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: presets.count
+        case 1: 1
+        default: store.codes.count
         }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if indexPath.section == 0 {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "preset") ?? UITableViewCell(style: .default, reuseIdentifier: "preset")
+            let preset = presets[indexPath.row]
+            var content = cell.defaultContentConfiguration()
+            content.text = preset.localizedTitle
+            cell.contentConfiguration = content
+            let matches = (store.codes == preset.codes)
+            cell.accessoryType = matches ? .checkmark : .none
+            cell.editingAccessoryType = matches ? .checkmark : .none
+            return cell
+        }
+        if indexPath.section == 1 {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "add") ?? {
+                let c = UITableViewCell(style: .default, reuseIdentifier: "add")
+                c.selectionStyle = .none
+                let row = UIStackView(arrangedSubviews: [symbolField, addButton])
+                row.axis = .horizontal
+                row.alignment = .center
+                row.spacing = 10
+                row.translatesAutoresizingMaskIntoConstraints = false
+                c.contentView.addSubview(row)
+                NSLayoutConstraint.activate([
+                    row.leadingAnchor.constraint(equalTo: c.contentView.layoutMarginsGuide.leadingAnchor),
+                    row.trailingAnchor.constraint(equalTo: c.contentView.layoutMarginsGuide.trailingAnchor),
+                    row.topAnchor.constraint(equalTo: c.contentView.topAnchor, constant: 8),
+                    row.bottomAnchor.constraint(equalTo: c.contentView.bottomAnchor, constant: -8),
+                ])
+                return c
+            }()
+            return cell
+        }
+        let cell = tableView.dequeueReusableCell(withIdentifier: "key") ?? UITableViewCell(style: .default, reuseIdentifier: "key")
+        let code = store.codes[indexPath.row]
+        var content = cell.defaultContentConfiguration()
+        content.text = KeyboardBarStore.label(for: code)
+        content.textProperties.font = code.count <= 2 ? .monospacedSystemFont(ofSize: 16, weight: .regular) : .preferredFont(forTextStyle: .body)
+        cell.contentConfiguration = content
+        cell.selectionStyle = .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 0 else { return }
+        store.applyPreset(presets[indexPath.row])
+    }
+
+    override func tableView(_: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        indexPath.section == 2
+    }
+
+    override func tableView(_: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        indexPath.section == 2
+    }
+
+    override func tableView(_: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        proposedDestinationIndexPath.section == 2 ? proposedDestinationIndexPath : sourceIndexPath
+    }
+
+    override func tableView(_: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        store.move(from: IndexSet(integer: sourceIndexPath.row), to: destinationIndexPath.row > sourceIndexPath.row ? destinationIndexPath.row + 1 : destinationIndexPath.row)
+    }
+
+    override func tableView(_: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
+        guard indexPath.section == 2, editingStyle == .delete else { return }
+        store.remove(at: IndexSet(integer: indexPath.row))
     }
 }

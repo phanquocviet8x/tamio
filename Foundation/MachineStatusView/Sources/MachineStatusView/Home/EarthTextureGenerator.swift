@@ -408,12 +408,12 @@ public enum EarthGeoMath {
         return ctx.makeImage()!
     }()
 
-    /// Enables crisp trilinear + 16x anisotropic filtering on a SceneKit material property.
-    public static func configureCrispSampling(_ property: SCNMaterialProperty) {
+    /// Enables crisp trilinear + anisotropic filtering on a SceneKit material property.
+    public static func configureCrispSampling(_ property: SCNMaterialProperty, maxAnisotropy: CGFloat = 16) {
         property.minificationFilter = .linear
         property.magnificationFilter = .linear
         property.mipFilter = .linear
-        property.maxAnisotropy = 16
+        property.maxAnisotropy = maxAnisotropy
     }
 
     public static func normalize(_ v: SCNVector3) -> SCNVector3 {
@@ -513,13 +513,21 @@ public enum EarthGeoMath {
 @MainActor
 public final class EarthTextureCache {
     public static let shared = EarthTextureCache()
+    /// 2048x1024 stays >2x Retina-oversampled on full-screen flight overlays;
+    /// compact dashboard globe cards pass 1024 to cut texture RAM and CoreImage cost by ~75%.
+    public nonisolated static let defaultMaxTexturePixelSize = 2048
 
-    /// Retain only the active appearance's decoded pack so toggling Dark/Light
+    /// Retain only the active appearance's decoded pack per tier so toggling Dark/Light
     /// mode never keeps two full texture sets resident in RAM.
     private var cachedPack: EarthTexturePack?
-    private var cachedIsDark: Bool?
+    private var cachedKey: CacheKey?
     private var inFlightTask: Task<EarthTexturePack, Never>?
-    private var inFlightIsDark: Bool?
+    private var inFlightKey: CacheKey?
+
+    private struct CacheKey: Equatable, Sendable {
+        let isDark: Bool
+        let maxPixelSize: Int
+    }
     #if canImport(UIKit)
         private var memoryWarningObserver: NSObjectProtocol?
     #endif
@@ -540,60 +548,67 @@ public final class EarthTextureCache {
 
     public func clearCache() {
         cachedPack = nil
-        cachedIsDark = nil
+        cachedKey = nil
     }
 
-    public func cachedTextures(isDark: Bool) -> EarthTexturePack? {
-        cachedIsDark == isDark ? cachedPack : nil
+    public func cachedTextures(isDark: Bool, maxPixelSize: Int = EarthTextureCache.defaultMaxTexturePixelSize) -> EarthTexturePack? {
+        let key = CacheKey(isDark: isDark, maxPixelSize: maxPixelSize)
+        if cachedKey == key {
+            return cachedPack
+        }
+        // A higher-resolution pack already resident in memory satisfies compact requests
+        // without triggering a second decode/CoreImage pass.
+        if let existingKey = cachedKey, existingKey.isDark == isDark, existingKey.maxPixelSize >= maxPixelSize {
+            return cachedPack
+        }
+        return nil
     }
 
     /// Loads and grades the Earth textures off `@MainActor`, deduplicating concurrent requests.
-    public func loadTexturesAsync(isDark: Bool) async -> EarthTexturePack {
-        if let existing = cachedTextures(isDark: isDark) {
+    public func loadTexturesAsync(isDark: Bool, maxPixelSize: Int = EarthTextureCache.defaultMaxTexturePixelSize) async -> EarthTexturePack {
+        if let existing = cachedTextures(isDark: isDark, maxPixelSize: maxPixelSize) {
             return existing
         }
-        if inFlightIsDark == isDark, let task = inFlightTask {
+        let key = CacheKey(isDark: isDark, maxPixelSize: maxPixelSize)
+        if inFlightKey == key, let task = inFlightTask {
             return await task.value
         }
         let task = Task.detached(priority: .userInitiated) {
-            EarthTextureLoader.build(isDark: isDark)
+            EarthTextureLoader.build(isDark: isDark, maxPixelSize: maxPixelSize)
         }
         inFlightTask = task
-        inFlightIsDark = isDark
+        inFlightKey = key
         let built = await task.value
-        if inFlightIsDark == isDark {
+        if inFlightKey == key {
             cachedPack = built
-            cachedIsDark = isDark
+            cachedKey = key
             inFlightTask = nil
-            inFlightIsDark = nil
+            inFlightKey = nil
         }
         return built
     }
 
-    public func textures(isDark: Bool) -> EarthTexturePack {
-        if let existing = cachedTextures(isDark: isDark) { return existing }
-        let built = EarthTextureLoader.build(isDark: isDark)
+    public func textures(isDark: Bool, maxPixelSize: Int = EarthTextureCache.defaultMaxTexturePixelSize) -> EarthTexturePack {
+        if let existing = cachedTextures(isDark: isDark, maxPixelSize: maxPixelSize) { return existing }
+        let built = EarthTextureLoader.build(isDark: isDark, maxPixelSize: maxPixelSize)
         cachedPack = built
-        cachedIsDark = isDark
+        cachedKey = CacheKey(isDark: isDark, maxPixelSize: maxPixelSize)
         return built
     }
 }
 
 private enum EarthTextureLoader {
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    /// 2048x1024 stays >2x Retina-oversampled on dashboard globe cards and
-    /// flight overlays while cutting texture RAM and CoreImage synthesis time by ~75%.
-    private static let maxTexturePixelSize = 2048
 
-    static func build(isDark: Bool) -> EarthTexturePack {
-        guard let dayRaw = loadBundledCGImage("earth_day"),
-              let nightRaw = loadBundledCGImage("earth_night"),
-              let specRaw = loadBundledCGImage("earth_specular")
+    static func build(isDark: Bool, maxPixelSize: Int = 2048) -> EarthTexturePack {
+        guard let dayRaw = loadBundledCGImage("earth_day", maxPixelSize: maxPixelSize),
+              let nightRaw = loadBundledCGImage("earth_night", maxPixelSize: maxPixelSize),
+              let specRaw = loadBundledCGImage("earth_specular", maxPixelSize: maxPixelSize)
         else {
             return fallbackProceduralPack(isDark: isDark)
         }
 
-        let normalRaw = loadBundledCGImage("earth_normal")
+        let normalRaw = loadBundledCGImage("earth_normal", maxPixelSize: maxPixelSize)
 
         if isDark {
             let twilight = buildTwilightDiffuse(from: dayRaw, specular: specRaw)
@@ -619,7 +634,7 @@ private enum EarthTextureLoader {
         }
     }
 
-    private static func loadBundledCGImage(_ name: String) -> CGImage? {
+    private static func loadBundledCGImage(_ name: String, maxPixelSize: Int) -> CGImage? {
         let url = Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: "Earth")
             ?? Bundle.main.url(forResource: name, withExtension: "jpg")
         guard let url,
@@ -629,7 +644,7 @@ private enum EarthTextureLoader {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: maxTexturePixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
         if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) {
             return thumb
