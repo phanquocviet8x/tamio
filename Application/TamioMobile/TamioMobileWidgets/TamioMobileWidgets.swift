@@ -219,8 +219,9 @@ struct TamioSessionLiveActivity: Widget {
                     .foregroundStyle(accent)
                     .minimumScaleFactor(0.85)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
                     .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 2.5)
                     .background(accent.opacity(0.20), in: Capsule())
                     .overlay {
                         Capsule().strokeBorder(accent.opacity(0.32), lineWidth: 0.5)
@@ -499,18 +500,8 @@ struct TamioSessionLiveActivity: Widget {
         if let cpu = state.cpuPercent, state.activeCount == 1 {
             let clamped = min(max(cpu, 0), 100)
             let tint = metricColor(for: clamped, isDark: true)
-            Gauge(value: Double(clamped), in: 0 ... 100) {
-                EmptyView()
-            } currentValueLabel: {
-                Text("\(clamped)")
-                    .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
-            }
-            .gaugeStyle(.accessoryCircularCapacity)
-            .tint(tint)
-            .scaleEffect(0.68)
-            .frame(width: 20, height: 20)
-            .padding(.trailing, 1)
+            compactCPURing(percent: clamped, tint: tint)
+                .padding(.trailing, 1)
         } else {
             Text("\(state.activeCount)")
                 .font(.caption2.weight(.bold).monospacedDigit())
@@ -623,8 +614,10 @@ private struct LockScreenLiveActivityView: View {
                             .font(.system(size: 9.5, weight: .bold))
                             .tracking(0.35)
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: true)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
                             .background(accent.opacity(p.isDark ? 0.20 : 0.13), in: Capsule())
                             .overlay {
                                 Capsule().strokeBorder(accent.opacity(p.isDark ? 0.30 : 0.24), lineWidth: 0.5)
@@ -669,18 +662,21 @@ private struct LockScreenLiveActivityView: View {
                             .contentTransition(.numericText())
                             .multilineTextAlignment(.trailing)
                             .frame(minWidth: 40, alignment: .trailing)
+                            .fixedSize(horizontal: true, vertical: true)
                     } else {
                         Text(phase == .failed ? String(localized: "Failed") : String(localized: "Done"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(accent)
+                            .fixedSize(horizontal: true, vertical: true)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 5.5)
                 .background(p.pillFill, in: Capsule())
                 .overlay {
                     Capsule().strokeBorder(p.hairline, lineWidth: 0.5)
                 }
+                .fixedSize(horizontal: true, vertical: true)
             }
 
             HStack(spacing: 8) {
@@ -980,9 +976,9 @@ private struct TamioQuickLaunchWidgetView: View {
                 }
             }
 
-            Spacer(minLength: 10)
+            Spacer(minLength: 8)
 
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Link(destination: URL(string: "tamio://servers")!) {
                     compactActionPill(
                         title: String(localized: "Servers"),
@@ -1054,25 +1050,25 @@ private struct TamioQuickLaunchWidgetView: View {
     }
 
     private func compactActionPill(title: String, symbol: String, tint: Color) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 16)
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(ink)
                 .lineLimit(1)
             Spacer(minLength: 2)
             Image(systemName: "arrow.up.right")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(secondaryInk)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6.5)
-        .background(tileFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9.5)
+        .background(tileFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(tileBorder, lineWidth: 0.6)
         }
     }
@@ -1356,6 +1352,24 @@ private func sessionBadgeIcon(
             }
             .offset(x: 2, y: 2)
     }
+}
+
+private func compactCPURing(percent: Int, tint: Color) -> some View {
+    let clamped = min(max(percent, 0), 100)
+    return ZStack {
+        Circle()
+            .stroke(.white.opacity(0.18), lineWidth: 2.2)
+        Circle()
+            .trim(from: 0, to: CGFloat(clamped) / 100)
+            .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            .rotationEffect(.degrees(-90))
+        Text("\(clamped)")
+            .font(.system(size: 7.5, weight: .bold).monospacedDigit())
+            .foregroundStyle(.white)
+            .minimumScaleFactor(0.75)
+            .lineLimit(1)
+    }
+    .frame(width: 21, height: 21)
 }
 
 private func telemetryMetricCard(
