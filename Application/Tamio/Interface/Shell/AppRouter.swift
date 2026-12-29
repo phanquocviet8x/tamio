@@ -283,6 +283,17 @@ final class AppRouter: ObservableObject {
         }
     }
 
+    /// Closes every open terminal, file transfer, and monitor session.
+    @MainActor
+    func closeAllSessions() {
+        TerminalManager.shared.closeAll()
+        FileTransferManager.shared.closeAll()
+        MonitorCenter.shared.closeAll()
+        if route.isSession {
+            route = lastPlace
+        }
+    }
+
     func openSettings(_ category: String = SettingsCategory.general) {
         settingsSelection = category
         route = .settings

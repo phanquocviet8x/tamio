@@ -392,6 +392,7 @@ struct TerminalTabSwitcherSheet: View {
     let activeID: UUID
     let onSelect: (TerminalContext) -> Void
     let onNewSession: () -> Void
+    var onCloseAll: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -399,6 +400,7 @@ struct TerminalTabSwitcherSheet: View {
             activeID: activeID,
             onSelect: onSelect,
             onNewSession: onNewSession,
+            onCloseAll: onCloseAll,
             onClose: { dismiss() }
         )
         .ignoresSafeArea()
@@ -409,10 +411,17 @@ private struct TerminalTabSwitcherBridge: UIViewControllerRepresentable {
     let activeID: UUID
     let onSelect: (TerminalContext) -> Void
     let onNewSession: () -> Void
+    let onCloseAll: (() -> Void)?
     let onClose: () -> Void
 
     func makeUIViewController(context _: Context) -> UINavigationController {
-        let vc = TerminalTabSwitcherViewController(activeID: activeID, onSelect: onSelect, onNewSession: onNewSession, onClose: onClose)
+        let vc = TerminalTabSwitcherViewController(
+            activeID: activeID,
+            onSelect: onSelect,
+            onNewSession: onNewSession,
+            onCloseAll: onCloseAll,
+            onClose: onClose
+        )
         return UINavigationController(rootViewController: vc)
     }
 
@@ -425,6 +434,7 @@ private final class TerminalTabSwitcherViewController: UIViewController, UIColle
     private let activeID: UUID
     private let onSelect: (TerminalContext) -> Void
     private let onNewSession: () -> Void
+    private let onCloseAll: (() -> Void)?
     private let onClose: () -> Void
 
     private var thumbnails: [UUID: UIImage] = [:]
@@ -441,10 +451,17 @@ private final class TerminalTabSwitcherViewController: UIViewController, UIColle
         return cv
     }()
 
-    init(activeID: UUID, onSelect: @escaping (TerminalContext) -> Void, onNewSession: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(
+        activeID: UUID,
+        onSelect: @escaping (TerminalContext) -> Void,
+        onNewSession: @escaping () -> Void,
+        onCloseAll: (() -> Void)?,
+        onClose: @escaping () -> Void
+    ) {
         self.activeID = activeID
         self.onSelect = onSelect
         self.onNewSession = onNewSession
+        self.onCloseAll = onCloseAll
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
     }
@@ -464,13 +481,7 @@ private final class TerminalTabSwitcherViewController: UIViewController, UIColle
         ])
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: String(localized: "Done"), style: .plain, target: self, action: #selector(handleDone))
-        var rightItems: [UIBarButtonItem] = [
-            UIBarButtonItem(image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(handleNew)),
-        ]
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            rightItems.append(UIBarButtonItem(image: UIImage(systemName: "macwindow.badge.plus"), style: .plain, target: self, action: #selector(handleNewWindow)))
-        }
-        navigationItem.rightBarButtonItems = rightItems
+        updateRightBarItems()
 
         captureThumbnails()
         updateTitle()
@@ -479,8 +490,57 @@ private final class TerminalTabSwitcherViewController: UIViewController, UIColle
             .sink { [weak self] _ in
                 self?.captureThumbnails()
                 self?.updateTitle()
+                self?.updateRightBarItems()
                 self?.collectionView.reloadData()
             }
+    }
+
+    private func updateRightBarItems() {
+        var rightItems: [UIBarButtonItem] = [
+            UIBarButtonItem(image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(handleNew)),
+        ]
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            rightItems.append(UIBarButtonItem(image: UIImage(systemName: "macwindow.badge.plus"), style: .plain, target: self, action: #selector(handleNewWindow)))
+        }
+        if manager.terminals.count > 1 {
+            let menu = UIMenu(children: [
+                UIAction(
+                    title: String(localized: "Close All Sessions"),
+                    image: UIImage(systemName: "xmark.circle"),
+                    attributes: .destructive
+                ) { [weak self] _ in
+                    self?.confirmCloseAllSessions()
+                },
+            ])
+            rightItems.append(UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: menu))
+        }
+        navigationItem.rightBarButtonItems = rightItems
+    }
+
+    private func confirmCloseAllSessions() {
+        let performCloseAll = { [weak self] in
+            guard let self else { return }
+            let all = self.manager.terminals
+            for term in all {
+                term.processShutdown()
+                TerminalManager.shared.end(for: term.id)
+            }
+            self.onClose()
+            self.onCloseAll?()
+        }
+        if manager.terminals.allSatisfy(\.closed) {
+            performCloseAll()
+            return
+        }
+        UIBridge.requiresConfirmation(
+            message: String(localized: "Close all open sessions?"),
+            informative: String(localized: "Anything running in them is stopped."),
+            confirmTitle: String(localized: "Close All"),
+            destructive: true
+        ) { yes in
+            guard yes else { return }
+            performCloseAll()
+        }
     }
 
     private func makeLayout() -> UICollectionViewLayout {

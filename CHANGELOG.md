@@ -13,6 +13,12 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Added
+- **Quick-close buttons and Close All Sessions on macOS and iOS.** Adds hover `×` close buttons on macOS sidebar session rows and sub-terminal rows (fading out trailing tool icons with no overlap), a Close All Sessions button and context menu on the `Sessions` header, and a `Close All Sessions` menu action across macOS sidebar menus, iPad top tab strip context menus, and the iOS tab switcher.
+
+### Fixed
+- **Fixed untappable close (`×`) buttons on the iPad top terminal tab strip.** Moved each tab's close button out of its non-interactive label stack so taps register reliably.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

@@ -90,6 +90,7 @@ struct TerminalView: View {
                 }
             },
             onCloseTab: closeSession(_:),
+            onCloseAllTabs: closeAllSessions,
             onDismissPage: { dismiss() }
         )
         .sheet(isPresented: $showsSnippets) {
@@ -105,6 +106,10 @@ struct TerminalView: View {
                     if activeContext.remoteType == .machine, activeContext.machine.isNotPlaceholder() {
                         TerminalManager.shared.begin(for: activeContext.machine.id, force: true)
                     }
+                },
+                onCloseAll: {
+                    findStates.removeAll()
+                    dismiss()
                 }
             )
         }
@@ -220,6 +225,31 @@ struct TerminalView: View {
             }
         }
     }
+
+    private func closeAllSessions() {
+        let performCloseAll = {
+            let all = manager.terminals
+            findStates.removeAll()
+            for term in all {
+                term.processShutdown()
+                TerminalManager.shared.end(for: term.id)
+            }
+            dismiss()
+        }
+        if manager.terminals.allSatisfy(\.closed) {
+            performCloseAll()
+        } else {
+            UIBridge.requiresConfirmation(
+                message: String(localized: "Close all open sessions?"),
+                informative: String(localized: "Anything running in them is stopped."),
+                confirmTitle: String(localized: "Close All"),
+                destructive: true
+            ) { yes in
+                guard yes else { return }
+                performCloseAll()
+            }
+        }
+    }
 }
 
 // MARK: - Main Session Host
@@ -240,6 +270,7 @@ private struct TerminalSessionHost: View {
     let onSwipeNext: () -> Void
     let onNewSession: () -> Void
     let onCloseTab: (TerminalContext) -> Void
+    let onCloseAllTabs: () -> Void
     let onDismissPage: () -> Void
 
     @ObservedObject private var store = TamioStore.shared
@@ -296,6 +327,7 @@ private struct TerminalSessionHost: View {
                         activeID: activeContext.id,
                         onSelect: onSwitchTab,
                         onClose: onCloseTab,
+                        onCloseAll: onCloseAllTabs,
                         onNew: onNewSession,
                         isDarkBackground: isTerminalDark
                     )
@@ -1437,6 +1469,7 @@ private struct TerminalTopTabStrip: View {
     let activeID: UUID
     let onSelect: (TerminalContext) -> Void
     let onClose: (TerminalContext) -> Void
+    let onCloseAll: () -> Void
     let onNew: () -> Void
     var isDarkBackground = true
 
@@ -1446,6 +1479,7 @@ private struct TerminalTopTabStrip: View {
             activeID: activeID,
             onSelect: onSelect,
             onClose: onClose,
+            onCloseAll: onCloseAll,
             onNew: onNew,
             isDarkBackground: isDarkBackground
         )
@@ -1458,6 +1492,7 @@ private struct TerminalTopTabStripBridge: UIViewRepresentable {
     let activeID: UUID
     let onSelect: (TerminalContext) -> Void
     let onClose: (TerminalContext) -> Void
+    let onCloseAll: () -> Void
     let onNew: () -> Void
     let isDarkBackground: Bool
 
@@ -1467,16 +1502,27 @@ private struct TerminalTopTabStripBridge: UIViewRepresentable {
 
     func updateUIView(_ uiView: TerminalTopTabStripUIView, context _: Context) {
         uiView.overrideUserInterfaceStyle = isDarkBackground ? .dark : .light
-        uiView.configure(terminals: terminals, activeID: activeID, onSelect: onSelect, onClose: onClose, onNew: onNew)
+        uiView.configure(
+            terminals: terminals,
+            activeID: activeID,
+            onSelect: onSelect,
+            onClose: onClose,
+            onCloseAll: onCloseAll,
+            onNew: onNew
+        )
     }
 }
 
 @MainActor
-private final class TerminalTopTabStripUIView: UIView {
+private final class TerminalTopTabStripUIView: UIView, UIContextMenuInteractionDelegate {
     private let scroll = UIScrollView()
     private let stack = UIStackView()
     private let addBtn = UIButton(type: .system)
     private var onNew: (() -> Void)?
+    private var onClose: ((TerminalContext) -> Void)?
+    private var onCloseAll: (() -> Void)?
+    private var tabContexts: [UIControl: TerminalContext] = [:]
+    private var tabCount = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1540,15 +1586,20 @@ private final class TerminalTopTabStripUIView: UIView {
         activeID: UUID,
         onSelect: @escaping (TerminalContext) -> Void,
         onClose: @escaping (TerminalContext) -> Void,
+        onCloseAll: @escaping () -> Void,
         onNew: @escaping () -> Void
     ) {
         self.onNew = onNew
+        self.onClose = onClose
+        self.onCloseAll = onCloseAll
+        tabCount = terminals.count
         let key = "\(activeID.uuidString)|" + terminals.map { term in
             let title = term.machine.isNotPlaceholder() ? term.machine.name : term.navigationTitle
             return "\(term.id.uuidString):\(term.closed ? 1 : 0):\(title)"
         }.joined(separator: ",")
         guard key != lastTabKey else { return }
         lastTabKey = key
+        tabContexts.removeAll()
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for term in terminals {
             let selected = (term.id == activeID)
@@ -1559,6 +1610,8 @@ private final class TerminalTopTabStripUIView: UIView {
             pill.layer.borderWidth = selected ? 0.6 : 0
             pill.layer.borderColor = UIColor.label.withAlphaComponent(0.12).cgColor
             pill.addAction(UIAction { _ in onSelect(term) }, for: .touchUpInside)
+            pill.addInteraction(UIContextMenuInteraction(delegate: self))
+            tabContexts[pill] = term
 
             let dot = UIView()
             dot.layer.cornerRadius = 3
@@ -1571,26 +1624,67 @@ private final class TerminalTopTabStripUIView: UIView {
             lbl.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
             lbl.textColor = selected ? .label : .secondaryLabel
 
-            let xBtn = UIButton(type: .system)
-            xBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold)), for: .normal)
-            xBtn.tintColor = .tertiaryLabel
-            xBtn.addAction(UIAction { _ in onClose(term) }, for: .touchUpInside)
-
-            let row = UIStackView(arrangedSubviews: [dot, lbl, xBtn])
+            // Keep `xBtn` outside the non-interactive `row` stack so taps reach it.
+            let row = UIStackView(arrangedSubviews: [dot, lbl])
             row.axis = .horizontal
             row.alignment = .center
             row.spacing = 6
             row.isUserInteractionEnabled = false
-            xBtn.isUserInteractionEnabled = true
             row.translatesAutoresizingMaskIntoConstraints = false
+
+            let xBtn = UIButton(type: .system)
+            xBtn.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold)), for: .normal)
+            xBtn.tintColor = .tertiaryLabel
+            xBtn.accessibilityLabel = String(localized: "Close Session")
+            xBtn.translatesAutoresizingMaskIntoConstraints = false
+            xBtn.addAction(UIAction { _ in onClose(term) }, for: .touchUpInside)
+
             pill.addSubview(row)
+            pill.addSubview(xBtn)
             NSLayoutConstraint.activate([
                 row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
-                row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
                 row.topAnchor.constraint(equalTo: pill.topAnchor, constant: 5),
                 row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -5),
+                xBtn.leadingAnchor.constraint(equalTo: row.trailingAnchor, constant: 4),
+                xBtn.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -4),
+                xBtn.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+                xBtn.widthAnchor.constraint(equalToConstant: 22),
+                xBtn.heightAnchor.constraint(equalToConstant: 22),
             ])
             stack.addArrangedSubview(pill)
+        }
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation _: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let pill = interaction.view as? UIControl,
+              let term = tabContexts[pill]
+        else { return nil }
+        let includeCloseAll = tabCount > 1
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            var actions: [UIAction] = [
+                UIAction(
+                    title: String(localized: "Close Session"),
+                    image: UIImage(systemName: "xmark.circle"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.onClose?(term)
+                },
+            ]
+            if includeCloseAll {
+                actions.append(
+                    UIAction(
+                        title: String(localized: "Close All Sessions"),
+                        image: UIImage(systemName: "xmark.square"),
+                        attributes: .destructive
+                    ) { _ in
+                        self?.onCloseAll?()
+                    }
+                )
+            }
+            return UIMenu(children: actions)
         }
     }
 }

@@ -332,7 +332,7 @@ private final class SidebarViewController: NSViewController {
 
         // Sessions
         if !openOwners.isEmpty {
-            addHeader(String(localized: "Sessions"))
+            addSessionsHeader(totalRoutes: router.sessionRoutes.count)
             for owner in openOwners {
                 addOwnerRow(owner, metrics: metrics, selected: selection == .owner(owner))
                 let ownerTerminals = router.terminals(of: owner)
@@ -397,6 +397,25 @@ private final class SidebarViewController: NSViewController {
         addRow(container)
     }
 
+    private func addSessionsHeader(totalRoutes: Int) {
+        let header = SidebarSessionsHeaderView(
+            title: String(localized: "Sessions"),
+            showsCloseAll: totalRoutes > 1
+        )
+        header.onCloseAll = { [weak self] in
+            self?.closeAllSessionsWithConfirmation()
+        }
+        header.menuProvider = { [weak self] in
+            guard let self else { return nil }
+            let menu = NSMenu()
+            menu.addItem(self.makeMenuItem(String(localized: "Close All Sessions")) { [weak self] in
+                self?.closeAllSessionsWithConfirmation()
+            })
+            return menu
+        }
+        addRow(header)
+    }
+
     private func addOwnerRow(_ owner: SessionOwner, metrics: SidebarMetrics, selected: Bool) {
         let rawTitle = ownerTitle(owner)
         let displayed = store.machineRedacted == .all ? "••••••" : rawTitle
@@ -415,7 +434,9 @@ private final class SidebarViewController: NSViewController {
         let row = SidebarRowView(height: metrics.rowHeight, isSelected: selected)
         row.configureOwner(title: displayed, openTools: isServer ? openTools : [], metrics: metrics, isSelected: selected)
         row.toolTip = String(localized: "\(rawTitle) · \(openTools.map(\.title).joined(separator: ", ")) open")
+        row.closeToolTip = routes.count > 1 ? String(localized: "Close All") : String(localized: "Close \(rawTitle)")
         row.onSelect = { [weak self] in self?.router.show(owner) }
+        row.onClose = { [weak self] in self?.closeOwner(owner, title: rawTitle) }
         row.menuProvider = { [weak self] in self?.makeOwnerMenu(owner, title: rawTitle) }
         addRow(row)
     }
@@ -424,9 +445,57 @@ private final class SidebarViewController: NSViewController {
         let row = SidebarRowView(height: metrics.rowHeight, isSelected: selected)
         row.configureTerminal(title: context.sidebarTitle, closed: context.closed, metrics: metrics, isSelected: selected)
         row.toolTip = context.navigationSubtitle.isEmpty ? context.sidebarTitle : context.navigationSubtitle
+        row.closeToolTip = String(localized: "Close \(context.sidebarTitle)")
         row.onSelect = { [weak self] in self?.router.route = .terminal(context.id) }
+        row.onClose = { TerminalSessionActions.close(context) }
         row.menuProvider = { [weak self] in self?.makeTerminalMenu(context) }
         addRow(row)
+    }
+
+    private func closeOwner(_ owner: SessionOwner, title: String) {
+        let routes = router.routes(of: owner)
+        guard let only = routes.first else { return }
+        if routes.count == 1 {
+            switch only {
+            case let .terminal(id):
+                if let context = terminals.sessionContexts.first(where: { $0.id == id }) {
+                    TerminalSessionActions.close(context)
+                }
+            case let .transfer(id):
+                if let context = transfers.transfers.first(where: { $0.id == id }) {
+                    FileTransferSessionActions.close(context)
+                }
+            case let .monitor(id):
+                monitors.end(id)
+            default:
+                break
+            }
+            return
+        }
+        Dialogs.requiresConfirmation(
+            message: String(localized: "Close everything open on \(title)?"),
+            confirmTitle: String(localized: "Close All"),
+            destructive: true
+        ) { confirmed in
+            if confirmed { AppRouter.shared.closeAll(owner) }
+        }
+    }
+
+    private func closeAllSessionsWithConfirmation() {
+        let hasLiveTerminal = terminals.sessionContexts.contains { !$0.closed }
+        let hasActiveTransfer = transfers.transfers.contains(where: \.isProgressRunning) || !TransferQueue.shared.active.isEmpty
+        if !hasLiveTerminal, !hasActiveTransfer {
+            AppRouter.shared.closeAllSessions()
+            return
+        }
+        Dialogs.requiresConfirmation(
+            message: String(localized: "Close all open sessions?"),
+            informative: String(localized: "Anything running in them is stopped."),
+            confirmTitle: String(localized: "Close All"),
+            destructive: true
+        ) { confirmed in
+            if confirmed { AppRouter.shared.closeAllSessions() }
+        }
     }
 
     private func addRow(_ view: NSView) {
@@ -483,6 +552,12 @@ private final class SidebarViewController: NSViewController {
                 }
             })
         }
+        if router.sessionRoutes.count > 1 {
+            if routes.count <= 1 { menu.addItem(.separator()) }
+            menu.addItem(makeMenuItem(String(localized: "Close All Sessions")) { [weak self] in
+                self?.closeAllSessionsWithConfirmation()
+            })
+        }
         return menu
     }
 
@@ -494,6 +569,11 @@ private final class SidebarViewController: NSViewController {
         }
         menu.addItem(.separator())
         menu.addItem(makeMenuItem(String(localized: "Close Terminal")) { TerminalSessionActions.close(context) })
+        if router.sessionRoutes.count > 1 {
+            menu.addItem(makeMenuItem(String(localized: "Close All Sessions")) { [weak self] in
+                self?.closeAllSessionsWithConfirmation()
+            })
+        }
         return menu
     }
 
@@ -558,11 +638,181 @@ private final class SidebarDotView: NSView {
 }
 
 @MainActor
+private final class SidebarCloseButton: NSButton {
+    var onPress: (() -> Void)?
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .inline
+        title = ""
+        image = NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Close"))?
+            .withSymbolConfiguration(.init(pointSize: 8.5, weight: .bold))
+        imagePosition = .imageOnly
+        contentTintColor = .secondaryLabelColor
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        target = self
+        action = #selector(handleClick)
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 18),
+            heightAnchor.constraint(equalToConstant: 18),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func handleClick() {
+        onPress?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered ? NSColor.labelColor.withAlphaComponent(0.14).cgColor : nil
+            contentTintColor = isHovered ? .labelColor : .secondaryLabelColor
+        }
+    }
+}
+
+@MainActor
+private final class SidebarSessionsHeaderView: NSView {
+    var onCloseAll: (() -> Void)?
+    var menuProvider: (() -> NSMenu?)?
+
+    private let closeAllButton = NSButton()
+    private var trackingArea: NSTrackingArea?
+
+    init(title: String, showsCloseAll: Bool) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .labelColor.withAlphaComponent(0.26)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 32),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+        ])
+
+        if showsCloseAll {
+            closeAllButton.isBordered = false
+            closeAllButton.title = ""
+            closeAllButton.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: String(localized: "Close All Sessions"))?
+                .withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular))
+            closeAllButton.imagePosition = .imageOnly
+            closeAllButton.contentTintColor = .labelColor.withAlphaComponent(0.32)
+            closeAllButton.toolTip = String(localized: "Close All Sessions")
+            closeAllButton.target = self
+            closeAllButton.action = #selector(handleCloseAll)
+            closeAllButton.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(closeAllButton)
+            NSLayoutConstraint.activate([
+                closeAllButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+                closeAllButton.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+                closeAllButton.widthAnchor.constraint(equalToConstant: 18),
+                closeAllButton.heightAnchor.constraint(equalToConstant: 18),
+            ])
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError() }
+
+    @objc private func handleCloseAll() {
+        onCloseAll?()
+    }
+
+    override func menu(for _: NSEvent) -> NSMenu? {
+        menuProvider?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        closeAllButton.contentTintColor = .labelColor.withAlphaComponent(0.75)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        closeAllButton.contentTintColor = .labelColor.withAlphaComponent(0.32)
+    }
+}
+
+@MainActor
 private final class SidebarRowView: NSView {
     var onSelect: (() -> Void)?
+    var onClose: (() -> Void)? {
+        didSet {
+            guard onClose != nil else { return }
+            installCloseButtonIfNeeded()
+        }
+    }
+
+    var closeToolTip: String? {
+        didSet {
+            closeButton.toolTip = closeToolTip
+            closeButton.setAccessibilityLabel(closeToolTip)
+        }
+    }
+
     var menuProvider: (() -> NSMenu?)?
 
     private let isSelected: Bool
+    private let closeButton = SidebarCloseButton()
+    private weak var trailingAccessoriesView: NSView?
+    private var titleTrailingConstraint: NSLayoutConstraint?
+    private var restingTitleTrailing: CGFloat = -10
+    private var hoverTitleTrailing: CGFloat = -28
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var hasCloseButton = false
 
     init(height: CGFloat, isSelected: Bool) {
         self.isSelected = isSelected
@@ -577,6 +827,79 @@ private final class SidebarRowView: NSView {
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
+
+    private func installCloseButtonIfNeeded() {
+        guard !hasCloseButton else { return }
+        hasCloseButton = true
+        closeButton.alphaValue = 0
+        closeButton.isHidden = true
+        closeButton.onPress = { [weak self] in self?.onClose?() }
+        addSubview(closeButton)
+        NSLayoutConstraint.activate([
+            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+        if let window {
+            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let inside = bounds.contains(local)
+            if inside != isHovered {
+                isHovered = inside
+                updateHoverState(animated: false)
+            }
+        }
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        guard onClose != nil else { return }
+        isHovered = true
+        updateHoverState(animated: true)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        guard onClose != nil else { return }
+        isHovered = false
+        updateHoverState(animated: true)
+    }
+
+    private func updateHoverState(animated: Bool) {
+        guard hasCloseButton else { return }
+        let showClose = isHovered
+        let targetTitleTrailing = showClose ? hoverTitleTrailing : restingTitleTrailing
+        if showClose { closeButton.isHidden = false }
+        let apply = {
+            self.closeButton.alphaValue = showClose ? 1 : 0
+            self.trailingAccessoriesView?.alphaValue = showClose ? 0 : 1
+            self.titleTrailingConstraint?.constant = targetTitleTrailing
+        }
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                ctx.allowsImplicitAnimation = true
+                apply()
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isHovered else { return }
+                    self.closeButton.isHidden = true
+                }
+            }
+        } else {
+            apply()
+            if !showClose { closeButton.isHidden = true }
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -672,8 +995,7 @@ private final class SidebarRowView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
-        var trailingRef = trailingAnchor
-        var trailingConst: CGFloat = -10
+        let trailingConstraint: NSLayoutConstraint
         if !openTools.isEmpty {
             let icons = NSStackView()
             icons.orientation = .horizontal
@@ -691,17 +1013,24 @@ private final class SidebarRowView: NSView {
                 icons.addArrangedSubview(iv)
             }
             addSubview(icons)
+            trailingAccessoriesView = icons
             NSLayoutConstraint.activate([
                 icons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
                 icons.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
-            trailingRef = icons.leadingAnchor
-            trailingConst = -4
+            trailingConstraint = label.trailingAnchor.constraint(lessThanOrEqualTo: icons.leadingAnchor, constant: -4)
+            restingTitleTrailing = -4
+            hoverTitleTrailing = -4
+        } else {
+            trailingConstraint = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10)
+            restingTitleTrailing = -10
+            hoverTitleTrailing = -28
         }
+        titleTrailingConstraint = trailingConstraint
 
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: metrics.nameLeading),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingRef, constant: trailingConst),
+            trailingConstraint,
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -720,11 +1049,15 @@ private final class SidebarRowView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(dot)
         addSubview(label)
+        let trailingConstraint = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10)
+        titleTrailingConstraint = trailingConstraint
+        restingTitleTrailing = -10
+        hoverTitleTrailing = -28
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: metrics.nameLeading + RX.Space.s3),
             dot.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            trailingConstraint,
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
