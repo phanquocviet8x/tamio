@@ -306,9 +306,9 @@ final class TerminalAICopilotViewController: UIViewController {
             readyContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        // Context header bar
+        // Context header bar shares the sheet's background for a seamless top surface.
         let headerBar = UIView()
-        headerBar.backgroundColor = .secondarySystemGroupedBackground
+        headerBar.backgroundColor = .clear
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         let chip = UIView()
         chip.backgroundColor = UIColor.tintColor.withAlphaComponent(0.12)
@@ -385,7 +385,7 @@ final class TerminalAICopilotViewController: UIViewController {
         ])
 
         let sep = UIView()
-        sep.backgroundColor = .separator
+        sep.backgroundColor = RXNativeColor.hairline
         sep.translatesAutoresizingMaskIntoConstraints = false
 
         setupEmptyQuickActions()

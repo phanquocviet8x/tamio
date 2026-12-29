@@ -14,7 +14,7 @@ the user. To release, rename that heading to the version and date
 ## [Unreleased]
 
 ### Fixed
-- **Fixed iOS SSH AI Copilot header bar still stretching vertically in v1.0.2/v1.0.3.** Raised the compact hugging constraints on `headerBar` and `liveStrip` from priority `200` to `900`, set `emptyScroll` and `transcriptHost` (`sizingOptions = []`) to vertical priority `50`, and removed the competing `composerHug` constraint so the header always stays `44pt` tall and the quick-action cards/transcript fill all remaining space.
+- **Fixed iOS SSH AI Copilot header bar still stretching vertically in v1.0.2/v1.0.3 and unified its background with the sheet.** Raised the compact hugging constraints on `headerBar` and `liveStrip` from priority `200` to `900`, set `emptyScroll` and `transcriptHost` (`sizingOptions = []`) to vertical priority `50`, removed the competing `composerHug` constraint so the header always stays `44pt` tall, and made `headerBar` transparent with a hairline divider so the navigation bar, context header, and body share one seamless surface in Light and Dark mode.
 
 ## [1.0.3] - 2026-12-29
 
