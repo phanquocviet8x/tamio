@@ -27,6 +27,7 @@ typedef CGSize (^NSRemoteChannelTerminalSizeBlock)(void);
 @property (nonatomic, readonly) BOOL transportFailed;
 
 @property (nonatomic, readonly, assign) int exitStatus;
+@property (atomic, assign) NSUInteger textEncoding;
 
 - (instancetype)initWithRepresentedSession:(LIBSSH2_SESSION*)representedSession
                      withRepresentedChanel:(LIBSSH2_CHANNEL*)representedChannel;

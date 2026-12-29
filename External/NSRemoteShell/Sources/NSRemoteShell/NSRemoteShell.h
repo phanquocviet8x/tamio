@@ -44,6 +44,8 @@ typedef NSArray<NSString *> * _Nullable (^NSRemoteShellHostKeyPreference)(NSStri
 @property (nonatomic, readonly, strong) NSString *remoteHost;
 @property (nonatomic, readonly, strong) NSNumber *remotePort;
 @property (nonatomic, readonly, strong) NSNumber *operationTimeout;
+/// Text encoding (NSStringEncoding) used by interactive shell channels on this session.
+@property (atomic, assign) NSUInteger textEncoding;
 
 @property (nonatomic, readonly, nullable, strong) NSString *resolvedRemoteIpAddress;
 @property (nonatomic, readonly, nullable, strong) NSString *remoteBanner;
@@ -55,6 +57,8 @@ typedef NSArray<NSString *> * _Nullable (^NSRemoteShellHostKeyPreference)(NSStri
 - (instancetype)setupConnectionHost:(NSString *)targetHost;
 - (instancetype)setupConnectionPort:(NSNumber *)targetPort;
 - (instancetype)setupConnectionTimeout:(NSNumber *)timeout;
+/// Updates text encoding (NSStringEncoding) for this session and any active shell channels.
+- (void)updateTextEncoding:(NSUInteger)encoding;
 
 /// Connects through a command instead of a TCP socket: the command is run with
 /// the host and port, and its stdin and stdout carry the SSH stream. An empty

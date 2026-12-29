@@ -156,6 +156,7 @@ static void NSRWaitForSessionSocket(LIBSSH2_SESSION * _Nullable session,
         _remoteHost = @"";
         _remotePort = @(22);
         _operationTimeout = @(8);
+        _textEncoding = NSUTF8StringEncoding;
         _proxyCommand = NULL;
         _connected = NO;
         _connectedFileTransfer = NO;
@@ -306,6 +307,21 @@ static void NSRWaitForSessionSocket(LIBSSH2_SESSION * _Nullable session,
         [self setRemotePort:targetPort];
     }
     return self;
+}
+
+- (void)updateTextEncoding:(NSUInteger)encoding {
+    self.textEncoding = encoding;
+    @synchronized (self.requestInvokations) {
+        id block = [^{
+            for (id<NSRemoteOperableObject> object in [self.operableObjects copy]) {
+                if ([(id)object isKindOfClass:[NSRemoteChannel class]]) {
+                    ((NSRemoteChannel *)object).textEncoding = encoding;
+                }
+            }
+        } copy];
+        [self.requestInvokations addObject:block];
+    }
+    [self.associatedLoop explicitRequestHandle];
 }
 
 - (instancetype)setupProxyCommand:(NSString*)command {
@@ -1526,7 +1542,12 @@ static void NSRKbdIntPasswordCallback(const char *name,
             NSString *promptText = [[NSString alloc] initWithBytes:prompts[i].text
                                                             length:prompts[i].length
                                                           encoding:NSUTF8StringEncoding];
-            if (promptText && [promptText rangeOfString:@"password" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            if (promptText && (
+                [promptText rangeOfString:@"password" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [promptText rangeOfString:@"passphrase" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [promptText rangeOfString:@"密码"].location != NSNotFound ||
+                [promptText rangeOfString:@"口令"].location != NSNotFound
+            )) {
                 isPasswordPrompt = YES;
             }
         }
@@ -1579,77 +1600,99 @@ static void NSRKbdIntPasswordCallback(const char *name,
     const char *pwd = password ? [password UTF8String] : "";
     BOOL authenticated = NO;
     long long lastRC = 0;
-    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
-    while (true) {
-        if ([date timeIntervalSinceNow] < 0) {
-            libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
-            lastRC = LIBSSH2_ERROR_TIMEOUT;
+
+    // Enterprise servers (e.g. EulerOS / OpenSSH + PAM) often take longer than
+    // 8s on reverse DNS or PAM delays during auth, and reusing a single deadline
+    // across password + keyboard-interactive caused immediate -9 timeouts.
+    NSTimeInterval prevTimeoutSec = MAX([self.operationTimeout doubleValue], 1.0);
+    NSTimeInterval authTimeoutSec = MAX(prevTimeoutSec, 15.0);
+    libssh2_session_set_timeout(session, (long)(authTimeoutSec * 1000.0));
+
+    NSString *methods = nil;
+    NSDate *listDeadline = [[NSDate alloc] initWithTimeIntervalSinceNow:authTimeoutSec];
+    BOOL listHasPassword = [self unsafeAuthListContains:@"password"
+                                            forUsername:name
+                                               deadline:listDeadline
+                                             outMethods:&methods];
+    if (libssh2_userauth_authenticated(session) != 0) {
+        authenticated = YES;
+    }
+
+    NSString *firstError = nil;
+    BOOL listHasKbdInt = NO;
+    if (methods.length > 0) {
+        NSArray<NSString *> *parts = [methods componentsSeparatedByString:@","];
+        listHasKbdInt = [parts containsObject:@"keyboard-interactive"];
+    }
+
+    // Try direct password when advertised or when the server returned no method list.
+    BOOL shouldTryPassword = !authenticated && (methods.length == 0 || listHasPassword);
+    if (shouldTryPassword) {
+        NSDate *pwdDeadline = [[NSDate alloc] initWithTimeIntervalSinceNow:authTimeoutSec];
+        while (true) {
+            if ([pwdDeadline timeIntervalSinceNow] < 0) {
+                libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
+                lastRC = LIBSSH2_ERROR_TIMEOUT;
+                break;
+            }
+            long long rc = libssh2_userauth_password_ex(session,
+                                                        name, (unsigned int)strlen(name),
+                                                        pwd, (unsigned int)strlen(pwd),
+                                                        NULL);
+            if (rc == LIBSSH2_ERROR_EAGAIN) {
+                NSRWaitForSessionSocket(session, self.associatedSocket, pwdDeadline, 50);
+                continue;
+            }
+            lastRC = rc;
+            authenticated = (rc == 0);
             break;
         }
-        long long rc = libssh2_userauth_password_ex(session,
-                                                    name, (unsigned int)strlen(name),
-                                                    pwd, (unsigned int)strlen(pwd),
-                                                    NULL);
-        if (rc == LIBSSH2_ERROR_EAGAIN) {
-            NSRWaitForSessionSocket(session, self.associatedSocket, date, 50);
-            continue;
-        }
-        lastRC = rc;
-        authenticated = (rc == 0);
-        break;
+        [self unsafeReadLastError];
+        @synchronized (self) { firstError = self.lastError; }
     }
-    [self unsafeReadLastError];
-    NSString *firstError = nil;
-    @synchronized (self) { firstError = self.lastError; }
 
     BOOL isFatalTransportError = (lastRC == LIBSSH2_ERROR_SOCKET_DISCONNECT
                                   || lastRC == LIBSSH2_ERROR_SOCKET_SEND
-                                  || lastRC == LIBSSH2_ERROR_SOCKET_RECV
-                                  || lastRC == LIBSSH2_ERROR_SOCKET_TIMEOUT
-                                  || lastRC == LIBSSH2_ERROR_TIMEOUT);
+                                  || lastRC == LIBSSH2_ERROR_SOCKET_RECV);
 
     // Some servers (e.g. OpenSSH with PAM / ChallengeResponseAuthentication)
-    // reject direct "password" auth and expect "keyboard-interactive" instead.
-    if (!authenticated && !isFatalTransportError) {
-        NSString *methods = nil;
-        BOOL supportsKbdInt = [self unsafeAuthListContains:@"keyboard-interactive"
-                                               forUsername:name
-                                                  deadline:date
-                                                outMethods:&methods];
-        if (libssh2_userauth_authenticated(session) != 0) {
-            authenticated = YES;
-        } else if (supportsKbdInt) {
-            NSRKbdIntPasswordContext ctx = { .password = pwd, .sent = NO };
-            void **slot = libssh2_session_abstract(session);
-            void *previousAbstract = slot ? *slot : NULL;
-            if (slot) { *slot = &ctx; }
-            while (true) {
-                if ([date timeIntervalSinceNow] < 0) {
-                    libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
-                    lastRC = LIBSSH2_ERROR_TIMEOUT;
-                    break;
-                }
-                int krc = libssh2_userauth_keyboard_interactive_ex(session,
-                                                                   name,
-                                                                   (unsigned int)strlen(name),
-                                                                   NSRKbdIntPasswordCallback);
-                if (krc == LIBSSH2_ERROR_EAGAIN) {
-                    NSRWaitForSessionSocket(session, self.associatedSocket, date, 50);
-                    continue;
-                }
-                lastRC = krc;
-                authenticated = (krc == 0);
+    // reject or omit direct "password" auth and expect "keyboard-interactive".
+    // Give it a fresh deadline so a slow password attempt never starves it.
+    BOOL shouldTryKbdInt = !authenticated && !isFatalTransportError && (listHasKbdInt || methods.length == 0);
+    if (shouldTryKbdInt) {
+        NSDate *kbdDeadline = [[NSDate alloc] initWithTimeIntervalSinceNow:authTimeoutSec];
+        NSRKbdIntPasswordContext ctx = { .password = pwd, .sent = NO };
+        void **slot = libssh2_session_abstract(session);
+        void *previousAbstract = slot ? *slot : NULL;
+        if (slot) { *slot = &ctx; }
+        while (true) {
+            if ([kbdDeadline timeIntervalSinceNow] < 0) {
+                libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
+                lastRC = LIBSSH2_ERROR_TIMEOUT;
                 break;
             }
-            if (slot) { *slot = previousAbstract; }
-            [self unsafeReadLastError];
-        } else if (methods.length > 0) {
-            @synchronized (self) {
-                NSString *accepted = [methods stringByReplacingOccurrencesOfString:@"," withString:@", "];
-                self.lastError = [NSString stringWithFormat:@"Authentication failed (server accepts: %@).", accepted];
+            int krc = libssh2_userauth_keyboard_interactive_ex(session,
+                                                               name,
+                                                               (unsigned int)strlen(name),
+                                                               NSRKbdIntPasswordCallback);
+            if (krc == LIBSSH2_ERROR_EAGAIN) {
+                NSRWaitForSessionSocket(session, self.associatedSocket, kbdDeadline, 50);
+                continue;
             }
+            lastRC = krc;
+            authenticated = (krc == 0);
+            break;
+        }
+        if (slot) { *slot = previousAbstract; }
+        [self unsafeReadLastError];
+    } else if (!authenticated && methods.length > 0 && !listHasPassword && !listHasKbdInt) {
+        @synchronized (self) {
+            NSString *accepted = [methods stringByReplacingOccurrencesOfString:@"," withString:@", "];
+            self.lastError = [NSString stringWithFormat:@"Authentication failed (server accepts: %@).", accepted];
         }
     }
+
+    libssh2_session_set_timeout(session, (long)(prevTimeoutSec * 1000.0));
 
     if (authenticated) {
         @synchronized (self) { self.lastError = NULL; }
@@ -1657,7 +1700,9 @@ static void NSRKbdIntPasswordCallback(const char *name,
         NSRLog(@"authenticate success");
     } else {
         @synchronized (self) {
-            if (self.lastError.length == 0) {
+            if (lastRC == LIBSSH2_ERROR_TIMEOUT || lastRC == LIBSSH2_ERROR_SOCKET_TIMEOUT) {
+                self.lastError = @"Authentication timed out while waiting for the server to respond.";
+            } else if (self.lastError.length == 0) {
                 if (firstError.length > 0) {
                     self.lastError = firstError;
                 } else {
@@ -1991,6 +2036,7 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     }
     NSRemoteChannel *channelObject = [[NSRemoteChannel alloc] initWithRepresentedSession:session
                                                                    withRepresentedChanel:channel];
+    channelObject.textEncoding = self.textEncoding;
     if (requestTerminalSize) { [channelObject setTerminalSizeChain:requestTerminalSize]; }
     if (requestWriteData) { [channelObject setRequestDataChain:requestWriteData]; }
     if (responseDataBlock) { [channelObject setReceivedDataChain:responseDataBlock]; }

@@ -48,6 +48,7 @@
         _transportFailed = NO;
         _currentTerminalSize = CGSizeMake(0, 0);
         _exitStatus = 0;
+        _textEncoding = NSUTF8StringEncoding;
         _readBuffer = NULL;
         _errorBuffer = NULL;
     }
@@ -137,9 +138,13 @@
         if (rcout > 0) {
             gotData = YES;
             drained += (size_t)rcout;
-            NSString *read = [[NSString alloc] initWithBytes:_readBuffer length:(NSUInteger)rcout encoding:NSUTF8StringEncoding];
+            NSStringEncoding encoding = (NSStringEncoding)self.textEncoding;
+            NSString *read = [[NSString alloc] initWithBytes:_readBuffer length:(NSUInteger)rcout encoding:encoding];
+            if (!read && encoding != NSUTF8StringEncoding) {
+                read = [[NSString alloc] initWithBytes:_readBuffer length:(NSUInteger)rcout encoding:NSUTF8StringEncoding];
+            }
             if (!read) {
-                // a chunk holding invalid or split UTF-8 must not be dropped nor passed as nil
+                // a chunk holding invalid or split multibyte bytes must not be dropped nor passed as nil
                 read = [[NSString alloc] initWithBytes:_readBuffer length:(NSUInteger)rcout encoding:NSISOLatin1StringEncoding];
             }
             if (read && self.receiveDataBlock) {
@@ -149,7 +154,11 @@
         if (rcerr > 0) {
             gotData = YES;
             drained += (size_t)rcerr;
-            NSString *read = [[NSString alloc] initWithBytes:_errorBuffer length:(NSUInteger)rcerr encoding:NSUTF8StringEncoding];
+            NSStringEncoding encoding = (NSStringEncoding)self.textEncoding;
+            NSString *read = [[NSString alloc] initWithBytes:_errorBuffer length:(NSUInteger)rcerr encoding:encoding];
+            if (!read && encoding != NSUTF8StringEncoding) {
+                read = [[NSString alloc] initWithBytes:_errorBuffer length:(NSUInteger)rcerr encoding:NSUTF8StringEncoding];
+            }
             if (!read) {
                 read = [[NSString alloc] initWithBytes:_errorBuffer length:(NSUInteger)rcerr encoding:NSISOLatin1StringEncoding];
             }
@@ -180,7 +189,11 @@
     if (!requestedBuffer || [requestedBuffer length] < 1) {
         return;
     }
-    NSData *data = [requestedBuffer dataUsingEncoding:NSUTF8StringEncoding];
+    NSStringEncoding encoding = (NSStringEncoding)self.textEncoding;
+    NSData *data = [requestedBuffer dataUsingEncoding:encoding];
+    if (!data && encoding != NSUTF8StringEncoding) {
+        data = [requestedBuffer dataUsingEncoding:NSUTF8StringEncoding];
+    }
     if (!data || [data length] < 1) {
         NSRLog(@"error occurred during message encode, ignoring empty data");
         return;
