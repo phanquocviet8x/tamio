@@ -938,41 +938,7 @@ struct AssistantView: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        showSkillsSheet = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.caption.weight(.semibold))
-                            Text("Browse \(skillStore.enabledSkills.count) Ops Skills")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 8)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    if assistant.conversations.count > 1 {
-                        Button {
-                            showHistorySheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.caption.weight(.semibold))
-                                Text("History (\(assistant.conversations.count))")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 8)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                browseAndHistoryRow
 
                 Label(
                     "Passwords and SSH private keys are never sent to AI.",
@@ -991,42 +957,90 @@ struct AssistantView: View {
         .appleSoftTopEdgeEffect()
     }
 
+    // MARK: - Browse & History Pills
+
+    @ViewBuilder
+    private var browseAndHistoryRow: some View {
+        let row = HStack(spacing: 10) {
+            Button {
+                showSkillsSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption.weight(.semibold))
+                    Text("Browse \(skillStore.enabledSkills.count) Ops Skills")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .appleGlassCapsule()
+            }
+            .buttonStyle(.plain)
+
+            if assistant.conversations.count > 1 {
+                Button {
+                    showHistorySheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.caption.weight(.semibold))
+                        Text("History (\(assistant.conversations.count))")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .appleGlassCapsule()
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 10) { row }
+        } else {
+            row
+        }
+    }
+
     // MARK: - Pinned Skills Strip
 
     private var pinnedSkillsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(skillStore.enabledSkills) { skill in
-                    let pinned = assistant.pinnedSkillIDs.contains(skill.id)
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            assistant.togglePinnedSkill(skill.id)
-                        }
-                    } label: {
-                        Label(skill.name, systemImage: pinned ? "checkmark.circle.fill" : skill.opsCategory.systemImage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(pinned ? Color.accentColor : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                pinned
-                                    ? Color.accentColor.opacity(0.14)
-                                    : Color(uiColor: .secondarySystemGroupedBackground),
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(
-                                        pinned ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.05),
-                                        lineWidth: 0.5
-                                    )
-                            )
+            pinnedSkillsPillsRow
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var pinnedSkillsPillsRow: some View {
+        let row = HStack(spacing: 7) {
+            ForEach(skillStore.enabledSkills) { skill in
+                let pinned = assistant.pinnedSkillIDs.contains(skill.id)
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        assistant.togglePinnedSkill(skill.id)
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    Label(skill.name, systemImage: pinned ? "checkmark.circle.fill" : skill.opsCategory.systemImage)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(pinned ? Color.accentColor : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .appleGlassCapsule(
+                            tint: pinned
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16)
+                                : nil
+                        )
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
+        }
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 7) { row }
+        } else {
+            row
         }
     }
 
@@ -1138,7 +1152,7 @@ private struct AssistantTabBarAccessoryComposer: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .frame(width: 28, height: 28)
-                        .background(Color.red, in: Circle())
+                        .glassEffect(.regular.tint(.red).interactive(), in: .circle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop Generating")
@@ -1157,9 +1171,9 @@ private struct AssistantTabBarAccessoryComposer: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(canSend ? Color.white : Color.secondary)
                         .frame(width: 28, height: 28)
-                        .background(
-                            canSend ? Color.accentColor : Color.primary.opacity(0.08),
-                            in: Circle()
+                        .glassEffect(
+                            canSend ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
+                            in: .circle
                         )
                 }
                 .buttonStyle(.plain)

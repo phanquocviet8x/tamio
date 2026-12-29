@@ -66,21 +66,13 @@ public struct AssistantSendStopButton: View {
                         .onChange(of: shouldPulse) { _, _ in syncPulse() }
                 }
 
-                Circle()
-                    .fill(isStreaming ? Color.red : (canSend ? theme.accentColor : Color.primary.opacity(0.08)))
+                sendButtonIcon
                     .frame(width: diameter, height: diameter)
-
-                if isStreaming {
-                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: compact ? 9 : 10, height: compact ? 9 : 10)
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: compact ? 12 : 13.5, weight: .bold))
-                        .foregroundStyle(canSend ? Color.white : Color.secondary)
-                        .transition(.scale.combined(with: .opacity))
-                }
+                    .modifier(SendStopGlassCircle(
+                        isStreaming: isStreaming,
+                        canSend: canSend,
+                        accentColor: theme.accentColor
+                    ))
             }
             .frame(width: diameter + 4, height: diameter + 4)
             .animation(.snappy(duration: 0.2), value: isStreaming)
@@ -94,6 +86,21 @@ public struct AssistantSendStopButton: View {
         .accessibilityLabel(isStreaming
             ? String(localized: "Stop Generating", bundle: .module)
             : String(localized: "Send", bundle: .module))
+    }
+
+    @ViewBuilder
+    private var sendButtonIcon: some View {
+        if isStreaming {
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(Color.white)
+                .frame(width: compact ? 9 : 10, height: compact ? 9 : 10)
+                .transition(.scale.combined(with: .opacity))
+        } else {
+            Image(systemName: "arrow.up")
+                .font(.system(size: compact ? 12 : 13.5, weight: .bold))
+                .foregroundStyle(canSend ? Color.white : Color.secondary)
+                .transition(.scale.combined(with: .opacity))
+        }
     }
 
     private func syncPulse() {
@@ -184,7 +191,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
         let toolsOn = convToolsEnabled && !assistant.enabledToolGroupIDs.isEmpty
         let pinnedSkillIDs = conv?.pinnedSkillIDs ?? []
 
-        HStack(spacing: compact ? 6 : 7) {
+        let bar = HStack(spacing: compact ? 6 : 7) {
             attachControl
 
             if assistant.configuration.supportsAskMode || !assistant.availableToolGroups.isEmpty {
@@ -208,7 +215,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .background(pillBackground, in: Capsule())
+                        .composerGlassCapsule(fallback: pillBackground)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "Hide Keyboard", bundle: .module))
@@ -222,9 +229,9 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                         .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
                         .foregroundStyle(isVoiceRecording ? Color.red : Color.secondary)
                         .frame(width: compact ? 26 : 30, height: compact ? 26 : 30)
-                        .background(
-                            isVoiceRecording ? Color.red.opacity(0.14) : pillBackground,
-                            in: Circle()
+                        .composerGlassCircle(
+                            tint: isVoiceRecording ? Color.red.opacity(colorScheme == .dark ? 0.30 : 0.18) : nil,
+                            fallback: isVoiceRecording ? Color.red.opacity(0.14) : pillBackground
                         )
                 }
                 .buttonStyle(.plain)
@@ -246,8 +253,21 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 )
             }
         }
-        .padding(.horizontal, compact ? 9 : 11)
-        .padding(.bottom, compact ? 8 : 9)
+        #if os(iOS)
+            if #available(iOS 26.0, *) {
+                GlassEffectContainer(spacing: compact ? 6 : 7) { bar }
+                    .padding(.horizontal, compact ? 9 : 11)
+                    .padding(.bottom, compact ? 8 : 9)
+            } else {
+                bar
+                    .padding(.horizontal, compact ? 9 : 11)
+                    .padding(.bottom, compact ? 8 : 9)
+            }
+        #else
+            bar
+                .padding(.horizontal, compact ? 9 : 11)
+                .padding(.bottom, compact ? 8 : 9)
+        #endif
     }
 
     @ViewBuilder
@@ -258,7 +278,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                     .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: compact ? 25 : 28, height: compact ? 25 : 28)
-                    .background(pillBackground, in: Circle())
+                    .composerGlassCircle(fallback: pillBackground)
             }
             .buttonStyle(.plain)
             .help(String(localized: "Attach Files or Images…", bundle: .module))
@@ -279,7 +299,7 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                     .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: compact ? 25 : 28, height: compact ? 25 : 28)
-                    .background(pillBackground, in: Circle())
+                    .composerGlassCircle(fallback: pillBackground)
             }
             #if os(macOS)
             .menuStyle(.borderlessButton)
@@ -398,7 +418,10 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
             .foregroundStyle(activeTools ? theme.accentColor : .secondary)
             .padding(.horizontal, compact ? 8 : 9)
             .padding(.vertical, compact ? 5 : 6)
-            .background(activeTools ? theme.accentFill : pillBackground, in: Capsule())
+            .composerGlassCapsule(
+                tint: activeTools ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                fallback: activeTools ? theme.accentFill : pillBackground
+            )
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
@@ -422,7 +445,10 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 .foregroundStyle(pinnedCount > 0 ? theme.accentColor : .secondary)
                 .padding(.horizontal, compact ? 8 : 9)
                 .padding(.vertical, compact ? 5 : 6)
-                .background(pinnedCount > 0 ? theme.accentFill : pillBackground, in: Capsule())
+                .composerGlassCapsule(
+                    tint: pinnedCount > 0 ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                    fallback: pinnedCount > 0 ? theme.accentFill : pillBackground
+                )
             }
             .buttonStyle(.plain)
             .help(String(localized: "Skills", bundle: .module))
@@ -451,7 +477,10 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
                 .foregroundStyle(pinnedCount > 0 ? theme.accentColor : .secondary)
                 .padding(.horizontal, compact ? 8 : 9)
                 .padding(.vertical, compact ? 5 : 6)
-                .background(pinnedCount > 0 ? theme.accentFill : pillBackground, in: Capsule())
+                .composerGlassCapsule(
+                    tint: pinnedCount > 0 ? theme.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16) : nil,
+                    fallback: pinnedCount > 0 ? theme.accentFill : pillBackground
+                )
             }
             #if os(macOS)
             .menuStyle(.borderlessButton)
@@ -488,9 +517,9 @@ public struct QuickSettingBarView<LeadingContent: View, ExtraAttachContent: View
             }
             .padding(.horizontal, 8)
             .padding(.vertical, compact ? 5 : 6)
-            .background(
-                ratio >= 0.75 ? ringColor.opacity(0.14) : pillBackground,
-                in: Capsule()
+            .composerGlassCapsule(
+                tint: ratio >= 0.75 ? ringColor.opacity(colorScheme == .dark ? 0.28 : 0.16) : nil,
+                fallback: ratio >= 0.75 ? ringColor.opacity(0.14) : pillBackground
             )
         }
         .buttonStyle(.plain)
@@ -536,5 +565,75 @@ public extension QuickSettingBarView where ExtraAttachContent == EmptyView {
             leadingContent: leadingContent,
             extraAttachContent: { EmptyView() }
         )
+    }
+}
+
+private struct SendStopGlassCircle: ViewModifier {
+    let isStreaming: Bool
+    let canSend: Bool
+    let accentColor: Color
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if os(iOS)
+            if #available(iOS 26.0, *) {
+                let tint: Color? = isStreaming ? .red : (canSend ? accentColor : nil)
+                let glass: Glass = {
+                    var g = Glass.regular
+                    if let tint { g = g.tint(tint) }
+                    if isStreaming || canSend { g = g.interactive() }
+                    return g
+                }()
+                content.glassEffect(glass, in: .circle)
+            } else {
+                content.background(
+                    isStreaming ? Color.red : (canSend ? accentColor : Color.primary.opacity(0.08)),
+                    in: Circle()
+                )
+            }
+        #else
+            content.background(
+                isStreaming ? Color.red : (canSend ? accentColor : Color.primary.opacity(0.08)),
+                in: Circle()
+            )
+        #endif
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func composerGlassCapsule(tint: Color? = nil, fallback: Color) -> some View {
+        #if os(iOS)
+            if #available(iOS 26.0, *) {
+                let glass: Glass = {
+                    var g = Glass.regular.interactive()
+                    if let tint { g = g.tint(tint) }
+                    return g
+                }()
+                glassEffect(glass, in: .capsule)
+            } else {
+                background(fallback, in: Capsule())
+            }
+        #else
+            background(fallback, in: Capsule())
+        #endif
+    }
+
+    @ViewBuilder
+    func composerGlassCircle(tint: Color? = nil, fallback: Color) -> some View {
+        #if os(iOS)
+            if #available(iOS 26.0, *) {
+                let glass: Glass = {
+                    var g = Glass.regular.interactive()
+                    if let tint { g = g.tint(tint) }
+                    return g
+                }()
+                glassEffect(glass, in: .circle)
+            } else {
+                background(fallback, in: Circle())
+            }
+        #else
+            background(fallback, in: Circle())
+        #endif
     }
 }
