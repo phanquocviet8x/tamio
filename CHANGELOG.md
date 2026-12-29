@@ -13,6 +13,8 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
 ### Added
 - **Quick-close buttons and Close All Sessions on macOS and iOS.** Adds hover `×` close buttons on macOS sidebar session rows and sub-terminal rows (fading out trailing tool icons with no overlap), a Close All Sessions button and context menu on the `Sessions` header, and a `Close All Sessions` menu action across macOS sidebar menus, iPad top tab strip context menus, and the iOS tab switcher.
 

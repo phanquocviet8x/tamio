@@ -95371,6 +95371,74 @@
           }
         }
       }
+    },
+    "Quick-Close Buttons & Close All Sessions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick-Close Buttons & Close All Sessions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クイック閉じるボタンと全セッション終了"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빠른 닫기 버튼 및 모든 세션 닫기"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷关闭按钮与关闭全部会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷關閉按鈕與關閉全部工作階段"
+          }
+        }
+      }
+    },
+    "Hover over any session or terminal row in the macOS sidebar to reveal a quick close (×) button, click the Close All Sessions action on the Sessions header or in context menus across macOS and iOS, and tap close (×) reliably on the iPad top terminal tab strip.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hover over any session or terminal row in the macOS sidebar to reveal a quick close (×) button, click the Close All Sessions action on the Sessions header or in context menus across macOS and iOS, and tap close (×) reliably on the iPad top terminal tab strip."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS サイドバーのセッションやターミナル行にカーソルを合わせるとクイック閉じる（×）ボタンが表示されます。見出しや macOS / iOS のコンテキストメニューからすべてのセッションを一括で閉じられ、iPad 上部タブバーの閉じる（×）ボタンも確実にタップできるようになりました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 사이드바의 세션 또는 터미널 행에 마우스를 올리면 빠른 닫기(×) 버튼이 표시됩니다. 섹션 헤더와 macOS/iOS 컨텍스트 메뉴에서 모든 세션을 한 번에 닫을 수 있으며, iPad 상단 탭 바의 닫기(×) 버튼 탭도 정상 동작하도록 수정했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 侧边栏将鼠标悬停于任意会话或终端行即可显示快捷关闭（×）按钮；可通过会话分组标题或 macOS/iOS 右键菜单一键关闭全部会话，同时修复了 iPad 顶部标签栏关闭（×）按钮的点击响应。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 macOS 側邊欄將滑鼠懸停於任意工作階段或終端機列即可顯示快捷關閉（×）按鈕；可透過群組標題或 macOS/iOS 右鍵選單一鍵關閉全部工作階段，同時修復了 iPad 頂部標籤列關閉（×）按鈕的點擊回應。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

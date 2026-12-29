@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.1"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,20 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "1.0.1",
+                releaseNotesURL: releaseNotesURL(for: "1.0.1"),
+                features: [
+                    WhatsNewFeature(
+                        id: "quick-close-sessions",
+                        symbol: "xmark.circle.fill",
+                        tint: .red,
+                        title: String(localized: "Quick-Close Buttons & Close All Sessions"),
+                        description: String(localized: "Hover over any session or terminal row in the macOS sidebar to reveal a quick close (×) button, click the Close All Sessions action on the Sessions header or in context menus across macOS and iOS, and tap close (×) reliably on the iPad top terminal tab strip."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "1.0.0",
                 releaseNotesURL: releaseNotesURL(for: "1.0.0"),
