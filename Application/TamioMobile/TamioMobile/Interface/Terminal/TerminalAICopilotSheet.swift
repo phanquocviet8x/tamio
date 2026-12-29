@@ -323,12 +323,16 @@ final class TerminalAICopilotViewController: UIViewController {
         chipLbl.font = .systemFont(ofSize: 12, weight: .semibold)
         chipLbl.textColor = .label
         chipLbl.lineBreakMode = .byTruncatingTail
+        chipLbl.setContentHuggingPriority(.required, for: .vertical)
+        chipLbl.setContentCompressionResistancePriority(.required, for: .vertical)
         let chipRow = UIStackView(arrangedSubviews: [termIcon, chipLbl])
         chipRow.axis = .horizontal
         chipRow.alignment = .center
         chipRow.spacing = 5
         chipRow.translatesAutoresizingMaskIntoConstraints = false
         chip.addSubview(chipRow)
+        chip.setContentHuggingPriority(.required, for: .vertical)
+        chip.setContentCompressionResistancePriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
             chipRow.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 8),
             chipRow.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -8),
@@ -352,6 +356,7 @@ final class TerminalAICopilotViewController: UIViewController {
         let spacer = UIView()
         spacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
         spacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
+        spacer.heightAnchor.constraint(equalToConstant: 0).isActive = true
         chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sshOpsBtn.setContentHuggingPriority(.required, for: .horizontal)
         sshOpsBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -367,6 +372,10 @@ final class TerminalAICopilotViewController: UIViewController {
         headerRow.alignment = .center
         headerRow.spacing = 8
         headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.setContentHuggingPriority(.required, for: .vertical)
+        headerRow.setContentCompressionResistancePriority(.required, for: .vertical)
+        headerBar.setContentHuggingPriority(.required, for: .vertical)
+        headerBar.setContentCompressionResistancePriority(.required, for: .vertical)
         headerBar.addSubview(headerRow)
         NSLayoutConstraint.activate([
             headerRow.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 14),
@@ -381,25 +390,34 @@ final class TerminalAICopilotViewController: UIViewController {
 
         setupEmptyQuickActions()
         emptyScroll.translatesAutoresizingMaskIntoConstraints = false
+        emptyScroll.contentInsetAdjustmentBehavior = .never
+        emptyScroll.setContentHuggingPriority(.fittingSizeLevel, for: .vertical)
+        emptyScroll.setContentCompressionResistancePriority(.fittingSizeLevel, for: .vertical)
         transcriptContainer.translatesAutoresizingMaskIntoConstraints = false
+        transcriptContainer.setContentHuggingPriority(.fittingSizeLevel, for: .vertical)
+        transcriptContainer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .vertical)
         liveStrip.isHidden = true
         liveStrip.translatesAutoresizingMaskIntoConstraints = false
         composerContainer.translatesAutoresizingMaskIntoConstraints = false
+        composerContainer.setContentHuggingPriority(.required, for: .vertical)
+        composerContainer.setContentCompressionResistancePriority(.required, for: .vertical)
 
         let bottomStack = UIStackView(arrangedSubviews: [liveStrip, composerContainer])
         bottomStack.axis = .vertical
         bottomStack.spacing = 0
         bottomStack.translatesAutoresizingMaskIntoConstraints = false
+        bottomStack.setContentHuggingPriority(.required, for: .vertical)
+        bottomStack.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        // Use direct constraints instead of an outer vertical UIStackView so plain
-        // container views (headerBar / liveStrip) always hug their own contents
-        // and emptyScroll / transcriptContainer always fill 100% of remaining space.
+        // Pin headerBar and liveStrip down at priority 900 (below the 999–1000
+        // vertical compression resistance of their labels and buttons) so they
+        // always beat emptyScroll / transcriptContainer (priority 50) and hug
+        // their own intrinsic height instead of stretching across the sheet.
+        // Previously priority 200 lost to UIHostingController's default 250.
         let headerHug = headerBar.heightAnchor.constraint(equalToConstant: 0)
-        headerHug.priority = UILayoutPriority(200)
+        headerHug.priority = UILayoutPriority(900)
         let liveHug = liveStrip.heightAnchor.constraint(equalToConstant: 0)
-        liveHug.priority = UILayoutPriority(200)
-        let composerHug = composerContainer.heightAnchor.constraint(equalToConstant: 0)
-        composerHug.priority = UILayoutPriority(200)
+        liveHug.priority = UILayoutPriority(900)
 
         readyContainer.addSubview(headerBar)
         readyContainer.addSubview(sep)
@@ -432,7 +450,6 @@ final class TerminalAICopilotViewController: UIViewController {
             bottomStack.trailingAnchor.constraint(equalTo: readyContainer.trailingAnchor),
             bottomStack.bottomAnchor.constraint(equalTo: readyContainer.bottomAnchor),
             liveHug,
-            composerHug,
         ])
 
         refreshToggles()
@@ -573,6 +590,9 @@ final class TerminalAICopilotViewController: UIViewController {
         } else {
             let hc = UIHostingController(rootView: transcriptRoot)
             hc.view.backgroundColor = .clear
+            hc.sizingOptions = []
+            hc.view.setContentHuggingPriority(.fittingSizeLevel, for: .vertical)
+            hc.view.setContentCompressionResistancePriority(.fittingSizeLevel, for: .vertical)
             embed(hc, in: transcriptContainer)
             transcriptHost = hc
         }
@@ -605,6 +625,8 @@ final class TerminalAICopilotViewController: UIViewController {
             let hc = UIHostingController(rootView: composerRoot)
             hc.view.backgroundColor = .clear
             hc.sizingOptions = .intrinsicContentSize
+            hc.view.setContentHuggingPriority(.required, for: .vertical)
+            hc.view.setContentCompressionResistancePriority(.required, for: .vertical)
             embed(hc, in: composerContainer)
             composerHost = hc
         }
@@ -815,10 +837,12 @@ private final class MobileLiveSSHOperationStripUIView: UIView {
         caption.text = String(localized: "Running on SSH")
         caption.font = .systemFont(ofSize: 11, weight: .semibold)
         caption.textColor = RXNativeColor.accent
+        caption.setContentHuggingPriority(.required, for: .vertical)
         caption.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         hostLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
         hostLabel.textColor = .secondaryLabel
+        hostLabel.setContentHuggingPriority(.required, for: .vertical)
         hostLabel.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         let titleRow = UIStackView(arrangedSubviews: [caption, hostLabel, UIView()])
@@ -829,6 +853,7 @@ private final class MobileLiveSSHOperationStripUIView: UIView {
         commandLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         commandLabel.textColor = .label
         commandLabel.numberOfLines = 3
+        commandLabel.setContentHuggingPriority(.required, for: .vertical)
         commandLabel.setContentCompressionResistancePriority(UILayoutPriority(999), for: .vertical)
 
         let textStack = UIStackView(arrangedSubviews: [titleRow, commandLabel])
