@@ -13,12 +13,10 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
-### Changed
-- **Improved AI composer legibility and upgraded Copilot suggestion cards and Home card terminal buttons to iOS 26 Liquid Glass.** Brightened placeholder and toolbar icon/label contrast in `IOSComposerTextView` and `QuickSettingBarView` so controls stay clear over translucent Liquid Glass sheets, wrapped SSH AI Copilot empty-state suggestions inside `RXGlassContainerView` with interactive `RXGlassSurfaceView` cards, and switched all four Home server card `>_` terminal buttons (`makeTerminalButton`) to tinted `.rxProminentGlass()` squircles.
-
 ## [1.0.4] - 2026-12-29
 
 ### Changed
+- **Improved AI composer legibility and upgraded Copilot suggestion cards and Home card terminal buttons to iOS 26 Liquid Glass.** Brightened placeholder and toolbar icon/label contrast in `IOSComposerTextView` and `QuickSettingBarView` so controls stay clear over translucent Liquid Glass sheets, wrapped SSH AI Copilot empty-state suggestions inside `RXGlassContainerView` with interactive `RXGlassSurfaceView` cards, and switched all four Home server card `>_` terminal buttons (`makeTerminalButton`) to tinted `.rxProminentGlass()` squircles.
 - **Upgraded iOS buttons, AI Assistant skills capsules, composer controls, and headers to iOS 26 Liquid Glass.** Added shared `.rxProminentGlass()` / `.rxGlass()` UIKit helpers and `.appleGlassButton()` / `.appleGlassCapsule(tint:)` SwiftUI helpers (falling back cleanly to `.filled()` / `.tinted()` / `.bordered()` on iOS 17–25) and migrated all action, filter, card, empty-state, backup, lock-screen, and What's New buttons. Refined the SSH AI Copilot header with a live status dot for connected hosts and soft tinted glass toggles complementing Done, upgraded the standalone AI Assistant toolbar, top pinned skills strip, browse/history capsules, and tab bar accessory buttons with `ellipsis`, `GlassEffectContainer`, and Liquid Glass, and upgraded `QuickSettingBarView` / `AssistantSendStopButton` (`+`, `Tools`, skills, context, voice, dismiss keyboard, send/stop) inside `AssistantUI` to interactive Liquid Glass on iOS 26+.
 
 ### Fixed
