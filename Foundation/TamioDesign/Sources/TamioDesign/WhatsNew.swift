@@ -79,7 +79,7 @@ public struct WhatsNewRelease: Identifiable, Sendable {
 
 public enum WhatsNewCatalog {
     public static var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
     }
 
     public static func releaseNotesURL(for version: String = currentAppVersion) -> URL {
@@ -100,6 +100,28 @@ public enum WhatsNewCatalog {
 
     public static var releases: [WhatsNewRelease] {
         [
+            WhatsNewRelease(
+                version: "1.0.3",
+                releaseNotesURL: releaseNotesURL(for: "1.0.3"),
+                features: [
+                    WhatsNewFeature(
+                        id: "quick-launch-widgets",
+                        symbol: "square.grid.2x2.fill",
+                        tint: .blue,
+                        title: String(localized: "Quick Launch Home & Lock Screen Widgets"),
+                        description: String(localized: "On iOS and iPadOS, added Small, Medium (2×2 Bento grid for Overview, Servers, AI Assistant, and Sessions), circular, and rectangular Lock Screen widgets with native systemGroupedBackground styling, adaptive white/dark cards, vector Tamio mark, and zero extra entitlements."),
+                        platform: .all
+                    ),
+                    WhatsNewFeature(
+                        id: "dynamic-island-live-activity",
+                        symbol: "bell.badge.fill",
+                        tint: .indigo,
+                        title: String(localized: "Redesigned Dynamic Island & Live Activities"),
+                        description: String(localized: "On iOS and iPadOS, matched Dynamic Island status rings to pure black, replaced crowded badges with a crisp 21pt circular CPU ring, added glass telemetry cards and an amber Review approval cue, fixed badge and timer clipping, and adopted adaptive Light and Dark translucent surfaces with AOD dimming."),
+                        platform: .all
+                    ),
+                ]
+            ),
             WhatsNewRelease(
                 version: "1.0.2",
                 releaseNotesURL: releaseNotesURL(for: "1.0.2"),

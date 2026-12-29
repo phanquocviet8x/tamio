@@ -95507,6 +95507,142 @@
           }
         }
       }
+    },
+    "Quick Launch Home & Lock Screen Widgets": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Launch Home & Lock Screen Widgets"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホーム・ロック画面のクイック起動ウィジェット"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "홈 및 잠금 화면 빠른 실행 위젯"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面与锁屏快捷启动小组件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主畫面與鎖定畫面快速啟動小工具"
+          }
+        }
+      }
+    },
+    "On iOS and iPadOS, added Small, Medium (2×2 Bento grid for Overview, Servers, AI Assistant, and Sessions), circular, and rectangular Lock Screen widgets with native systemGroupedBackground styling, adaptive white/dark cards, vector Tamio mark, and zero extra entitlements.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On iOS and iPadOS, added Small, Medium (2×2 Bento grid for Overview, Servers, AI Assistant, and Sessions), circular, and rectangular Lock Screen widgets with native systemGroupedBackground styling, adaptive white/dark cards, vector Tamio mark, and zero extra entitlements."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS・iPadOS に小・中サイズ（概要・サーバー・AI アシスタント・セッションの 2×2 Bento グリッド）およびロック画面の円形・長方形ウィジェットを追加しました。標準の systemGroupedBackground 背景と明暗対応カード、ベクター Tamio マークを採用し、追加のエンタイトルメントは不要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 및 iPadOS에 소형, 중형(개요, 서버, AI 어시스턴트, 세션 2×2 Bento 그리드), 원형 및 직사각형 잠금 화면 위젯을 추가했습니다. 네이티브 systemGroupedBackground 배경과 라이트/다크 카드, 벡터 Tamio 마크를 사용하며 추가 권한(entitlement)이 필요하지 않습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 与 iPadOS 上新增小号、中号（概览、服务器、AI 助手、会话 2×2 Bento 网格）以及锁屏圆形、矩形小组件，采用苹果原生 systemGroupedBackground 分组底色与明暗自适应卡片、矢量 Tamio 标志，且无需额外权限。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 與 iPadOS 上新增小號、中號（概覽、伺服器、AI 助手、工作階段 2×2 Bento 網格）以及鎖定畫面圓形與矩形小工具，採用原生 systemGroupedBackground 分組底色與深淺自適應卡片、向量 Tamio 標誌，且無需額外權限。"
+          }
+        }
+      }
+    },
+    "Redesigned Dynamic Island & Live Activities": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redesigned Dynamic Island & Live Activities"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic Island とライブアクティビティを刷新"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic Island 및 실시간 현황 디자인 개편"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全新灵动岛与实时活动界面"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全新動態島與即時動態介面"
+          }
+        }
+      }
+    },
+    "On iOS and iPadOS, matched Dynamic Island status rings to pure black, replaced crowded badges with a crisp 21pt circular CPU ring, added glass telemetry cards and an amber Review approval cue, fixed badge and timer clipping, and adopted adaptive Light and Dark translucent surfaces with AOD dimming.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On iOS and iPadOS, matched Dynamic Island status rings to pure black, replaced crowded badges with a crisp 21pt circular CPU ring, added glass telemetry cards and an amber Review approval cue, fixed badge and timer clipping, and adopted adaptive Light and Dark translucent surfaces with AOD dimming."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS・iPadOS で Dynamic Island のステータスリングを純黒に合わせ、過密だったバッジを 21pt の円形 CPU リングに置き換えました。展開表示にガラス風テレメトリカードとアンバー色の承認確認バッジを追加し、バッジやタイマーの見切れを修正して、常時表示減光と明暗半透明サーフェスに対応しました。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 및 iPadOS에서 Dynamic Island 상태 링을 순수 검정으로 맞추고 복잡한 배지를 선명한 21pt 원형 CPU 링으로 교체했습니다. 확장 영역에 유리 질감 텔레메트리 카드와 호박색 검토 알림을 추가하고 배지·타이머 잘림을 수정했으며, 라이트/다크 반투명 표면과 AOD 어두움 처리를 적용했습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 与 iPadOS 上将灵动岛状态圆环统一为纯黑底色，把拥挤角标替换为清晰的 21pt 圆形 CPU 进度环，新增玻璃感遥测小卡片与琥珀色审批提示，修复角标与计时器裁剪问题，并支持浅深色自适应半透明外观与息屏暗化。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 iOS 與 iPadOS 上將動態島狀態圓環統一為純黑底色，把擁擠角標替換為清晰的 21pt 圓形 CPU 進度環，新增玻璃感遙測小卡片與琥珀色核准提示，修復角標與計時器裁切問題，並支援深淺色自適應半透明外觀與恆亮顯示調暗。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
